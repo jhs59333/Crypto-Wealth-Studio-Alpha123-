@@ -1,0 +1,122 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root,
+[data-theme='forest'] {
+  --bg-app: #0a1410;
+  --bg-panel: #101e18;
+  --bg-card: #15261f;
+  --bg-elevated: #1b3128;
+  --bg-input: #0d1914;
+  --border-subtle: #243e33;
+  --border-strong: #325546;
+  --text-primary: #e5f0e9;
+  --text-secondary: #98b5a4;
+  --text-muted: #688574;
+  --accent: #34d399;
+  --accent-contrast: #06281c;
+  --accent-soft: rgba(52, 211, 153, 0.14);
+  --positive: #34d399;
+  --negative: #fb7185;
+  --warning: #fbbf24;
+  --info: #38bdf8;
+  color-scheme: dark;
+}
+
+[data-theme='dark'] {
+  --bg-app: #121110;
+  --bg-panel: #1a1816;
+  --bg-card: #22201d;
+  --bg-elevated: #2b2824;
+  --bg-input: #151412;
+  --border-subtle: #35312c;
+  --border-strong: #4a443d;
+  --text-primary: #f2ede4;
+  --text-secondary: #b5ab9c;
+  --text-muted: #7e766b;
+  --accent: #f59e0b;
+  --accent-contrast: #231702;
+  --accent-soft: rgba(245, 158, 11, 0.15);
+  --positive: #4ade80;
+  --negative: #f87171;
+  --warning: #fbbf24;
+  --info: #60a5fa;
+  color-scheme: dark;
+}
+
+[data-theme='paper'] {
+  --bg-app: #f3ede2;
+  --bg-panel: #faf6ee;
+  --bg-card: #ffffff;
+  --bg-elevated: #ede5d6;
+  --bg-input: #f7f2e8;
+  --border-subtle: #dcd2c0;
+  --border-strong: #c2b59e;
+  --text-primary: #242019;
+  --text-secondary: #5c5447;
+  --text-muted: #8a806f;
+  --accent: #0f766e;
+  --accent-contrast: #ffffff;
+  --accent-soft: rgba(15, 118, 110, 0.11);
+  --positive: #059669;
+  --negative: #dc2626;
+  --warning: #d97706;
+  --info: #0284c7;
+  color-scheme: light;
+}
+
+html,
+body {
+  background-color: var(--bg-app);
+  color: var(--text-primary);
+  font-family: 'Inter', 'Noto Sans TC', system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+.cws-panel {
+  background-color: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+}
+
+.cws-card {
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+}
+
+.cws-elevated {
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+}
+
+.cws-input {
+  background-color: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+}
+
+.cws-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.font-num {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom slim scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 9999px;
+}
