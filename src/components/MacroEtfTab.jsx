@@ -17,6 +17,7 @@ import {
   TIMELINE_CATALYSTS,
   US_STOCK_HEADLINES,
 } from '../data/marketSnapshot';
+import EtfFlowChart from './EtfFlowChart';
 
 function formatFlowM(val) {
   if (val === null || val === undefined) return 'Insufficient Data';
@@ -318,6 +319,15 @@ export default function MacroEtfTab() {
               </a>
             </div>
           </div>
+
+          {/* Interactive Diverging Inflow/Outflow Bar Chart */}
+          <EtfFlowChart
+            key={etfTab}
+            rows={rows}
+            etfTab={etfTab}
+            formatFlowM={formatFlowM}
+            flowColor={flowColor}
+          />
 
           <div className="overflow-x-auto">
             <table className="w-full text-xs border-collapse">
