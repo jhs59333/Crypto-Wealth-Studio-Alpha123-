@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Calendar,
+  Cloud,
   Coins,
   Download,
   Edit3,
@@ -13,6 +14,11 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import {
+  CLOUD_APPLIED_EVENT,
+  isApplyingRemote,
+  notifyLocalDataChanged,
+} from '../utils/gistSync';
 
 const STORAGE_KEY = 'cws_v17_alpha_accounts';
 const ACTIVE_ACC_KEY = 'cws_v17_alpha_active_account';
@@ -87,7 +93,7 @@ function buildDemoEntries(year, month1Based) {
   return entries;
 }
 
-export default function AlphaLedgerTab({ privacyMode }) {
+export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal }) {
   const now = new Date();
   const todayKey = formatDateKey(now.getFullYear(), now.getMonth() + 1, now.getDate());
 
@@ -117,14 +123,40 @@ export default function AlphaLedgerTab({ privacyMode }) {
   const [newAccName, setNewAccName] = useState('');
   const [showNewAccForm, setShowNewAccForm] = useState(false);
   const fileInputRef = useRef(null);
+  const accountsMountedRef = useRef(false);
+  const activeAccMountedRef = useRef(false);
 
   useEffect(() => {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(accounts));
+    if (accountsMountedRef.current && !isApplyingRemote()) {
+      notifyLocalDataChanged();
+    } else {
+      accountsMountedRef.current = true;
+    }
   }, [accounts]);
 
   useEffect(() => {
     localStorage.setItem(ACTIVE_ACC_KEY, activeAccId);
+    if (activeAccMountedRef.current && !isApplyingRemote()) {
+      notifyLocalDataChanged();
+    } else {
+      activeAccMountedRef.current = true;
+    }
   }, [activeAccId]);
+
+  useEffect(() => {
+    const onCloudApplied = (evt) => {
+      const d = evt.detail || {};
+      if (Array.isArray(d.cws_v17_alpha_accounts) && d.cws_v17_alpha_accounts.length > 0) {
+        setAccounts(d.cws_v17_alpha_accounts);
+      }
+      if (typeof d.cws_v17_alpha_active_account === 'string' && d.cws_v17_alpha_active_account) {
+        setActiveAccId(d.cws_v17_alpha_active_account);
+      }
+    };
+    window.addEventListener(CLOUD_APPLIED_EVENT, onCloudApplied);
+    return () => window.removeEventListener(CLOUD_APPLIED_EVENT, onCloudApplied);
+  }, []);
 
   const activeAccount = useMemo(
     () => accounts.find((a) => a.id === activeAccId) || accounts[0],
@@ -502,6 +534,14 @@ export default function AlphaLedgerTab({ privacyMode }) {
             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl cws-elevated hover:opacity-80"
           >
             <Download className="w-3.5 h-3.5" /> 匯出 CSV
+          </button>
+          <button
+            type="button"
+            onClick={onOpenSyncModal}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-semibold hover:opacity-90"
+            style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+          >
+            <Cloud className="w-3.5 h-3.5" /> {syncState?.label || '雲端同步'}
           </button>
         </div>
       </div>

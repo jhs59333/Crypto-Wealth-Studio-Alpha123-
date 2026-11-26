@@ -5,7 +5,18 @@ import OverviewTab from './components/OverviewTab';
 import MacroEtfTab from './components/MacroEtfTab';
 import MultiAgentTab from './components/MultiAgentTab';
 import AlphaLedgerTab from './components/AlphaLedgerTab';
+import CloudSyncModal from './components/CloudSyncModal';
 import { COINS_CONFIG } from './data/marketSnapshot';
+import {
+  CLOUD_APPLIED_EVENT,
+  LOCAL_CHANGED_EVENT,
+  SYNC_STATUS_EVENT,
+  isApplyingRemote,
+  notifyLocalDataChanged,
+  pushToGist,
+  readGistConfig,
+  smartSyncWithGist,
+} from './utils/gistSync';
 
 const TABS = [
   { id: 'overview', label: '總覽 × 深水掛單', icon: LayoutDashboard },
@@ -58,24 +69,138 @@ export default function App() {
     mode: 'ws',
     label: 'WS 主節點連線中',
   });
+  const [isSyncModalOpen, setIsSyncModalOpen] = useState(false);
+  const [syncState, setSyncState] = useState(() => {
+    const cfg = readGistConfig();
+    if (!cfg.token || !cfg.gistId) {
+      return { status: 'unconfigured', label: '雲端同步' };
+    }
+    return { status: 'synced', label: '雲端已綁定' };
+  });
 
   const wsRef = useRef(null);
   const pollTimerRef = useRef(null);
   const flashTimersRef = useRef({});
   const nodeIndexRef = useRef(0);
+  const themeMountedRef = useRef(false);
+  const privacyMountedRef = useRef(false);
+  const pushDebounceRef = useRef(null);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
     localStorage.setItem('cws_v17_theme', theme);
+    if (themeMountedRef.current && !isApplyingRemote()) {
+      notifyLocalDataChanged();
+    } else {
+      themeMountedRef.current = true;
+    }
   }, [theme]);
 
   useEffect(() => {
     localStorage.setItem('cws_v17_privacy_mode', String(privacyMode));
+    if (privacyMountedRef.current && !isApplyingRemote()) {
+      notifyLocalDataChanged();
+    } else {
+      privacyMountedRef.current = true;
+    }
   }, [privacyMode]);
 
   useEffect(() => {
     localStorage.setItem('cws_v17_active_tab', activeTab);
   }, [activeTab]);
+
+  // Listen to cloud sync pulls and update App-level settings
+  useEffect(() => {
+    const onCloudApplied = (evt) => {
+      const d = evt.detail || {};
+      if (typeof d.cws_v17_theme === 'string' && d.cws_v17_theme) {
+        setTheme(d.cws_v17_theme);
+      }
+      if (typeof d.cws_v17_privacy_mode === 'boolean') {
+        setPrivacyMode(d.cws_v17_privacy_mode);
+      }
+    };
+    const onSyncConfigChange = (evt) => {
+      const cfg = evt.detail || readGistConfig();
+      if (!cfg.token || !cfg.gistId) {
+        setSyncState({ status: 'unconfigured', label: '雲端同步' });
+      }
+    };
+    window.addEventListener(CLOUD_APPLIED_EVENT, onCloudApplied);
+    window.addEventListener(SYNC_STATUS_EVENT, onSyncConfigChange);
+    return () => {
+      window.removeEventListener(CLOUD_APPLIED_EVENT, onCloudApplied);
+      window.removeEventListener(SYNC_STATUS_EVENT, onSyncConfigChange);
+    };
+  }, []);
+
+  // Auto-pull/smart-sync on startup & when returning to mobile browser/PWA
+  const runSmartSync = useCallback(async () => {
+    const cfg = readGistConfig();
+    if (!cfg.token || !cfg.gistId || !cfg.autoSync) return;
+    setSyncState({ status: 'syncing', label: '同步中...' });
+    try {
+      const res = await smartSyncWithGist(cfg.token, cfg.gistId);
+      const timeLabel = new Date().toLocaleTimeString('zh-TW', {
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      });
+      setSyncState({
+        status: 'synced',
+        label:
+          res.action === 'pulled'
+            ? `已拉取 ${timeLabel}`
+            : res.action === 'pushed'
+            ? `已上傳 ${timeLabel}`
+            : `已同步 ${timeLabel}`,
+      });
+    } catch {
+      setSyncState({ status: 'error', label: '同步失敗' });
+    }
+  }, []);
+
+  useEffect(() => {
+    runSmartSync();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        runSmartSync();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [runSmartSync]);
+
+  // Debounced auto-push on local data edits
+  useEffect(() => {
+    const onLocalChanged = () => {
+      const cfg = readGistConfig();
+      if (!cfg.token || !cfg.gistId || !cfg.autoSync) return;
+      clearTimeout(pushDebounceRef.current);
+      setSyncState({ status: 'syncing', label: '待上傳...' });
+      pushDebounceRef.current = setTimeout(async () => {
+        const latestCfg = readGistConfig();
+        if (!latestCfg.token || !latestCfg.gistId || !latestCfg.autoSync) return;
+        setSyncState({ status: 'syncing', label: '上傳中...' });
+        try {
+          await pushToGist(latestCfg.token, latestCfg.gistId);
+          const timeLabel = new Date().toLocaleTimeString('zh-TW', {
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: false,
+          });
+          setSyncState({ status: 'synced', label: `已同步 ${timeLabel}` });
+        } catch {
+          setSyncState({ status: 'error', label: '上傳失敗' });
+        }
+      }, 1500);
+    };
+    window.addEventListener(LOCAL_CHANGED_EVENT, onLocalChanged);
+    return () => {
+      window.removeEventListener(LOCAL_CHANGED_EVENT, onLocalChanged);
+      clearTimeout(pushDebounceRef.current);
+    };
+  }, []);
 
   const applyPriceUpdate = useCallback((symbol, nextPrice, nextChange24h, source) => {
     if (!Number.isFinite(nextPrice) || nextPrice <= 0) return;
@@ -280,14 +405,39 @@ export default function App() {
         activeTab={activeTab}
         setActiveTab={setActiveTab}
         tabs={TABS}
+        syncState={syncState}
+        onOpenSyncModal={() => setIsSyncModalOpen(true)}
       />
 
       <main className="flex-1 max-w-[1440px] w-full mx-auto px-3 sm:px-5 py-5">
         {activeTab === 'overview' && <OverviewTab prices={prices} privacyMode={privacyMode} />}
         {activeTab === 'macro' && <MacroEtfTab />}
         {activeTab === 'agents' && <MultiAgentTab />}
-        {activeTab === 'alpha' && <AlphaLedgerTab privacyMode={privacyMode} />}
+        {activeTab === 'alpha' && (
+          <AlphaLedgerTab
+            privacyMode={privacyMode}
+            syncState={syncState}
+            onOpenSyncModal={() => setIsSyncModalOpen(true)}
+          />
+        )}
       </main>
+
+      <CloudSyncModal
+        isOpen={isSyncModalOpen}
+        onClose={() => setIsSyncModalOpen(false)}
+        syncState={syncState}
+        onSyncSuccess={(dir) => {
+          const timeLabel = new Date().toLocaleTimeString('zh-TW', {
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: false,
+          });
+          setSyncState({
+            status: 'synced',
+            label: dir === 'downloaded' ? `已拉取 ${timeLabel}` : `已同步 ${timeLabel}`,
+          });
+        }}
+      />
 
       <footer className="border-t py-3 text-center text-xs" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
         Crypto Wealth Studio × Alpha123 (v17 旗艦整合版) ｜ 嚴守 Evidence First 與深水掛單紀律 ｜ 本地資料持久化前綴 <code className="font-num">cws_v17_*</code>

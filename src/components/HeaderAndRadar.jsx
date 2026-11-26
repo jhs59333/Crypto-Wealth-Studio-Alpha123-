@@ -3,8 +3,11 @@ import {
   Activity,
   AlertTriangle,
   Clock,
+  Cloud,
+  CloudOff,
   Eye,
   EyeOff,
+  Loader2,
   Pause,
   Play,
   Radio,
@@ -111,6 +114,8 @@ export default function HeaderAndRadar({
   activeTab,
   setActiveTab,
   tabs,
+  syncState,
+  onOpenSyncModal,
 }) {
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -215,6 +220,30 @@ export default function HeaderAndRadar({
                 );
               })}
             </div>
+
+            {/* Cloud Gist Sync */}
+            <button
+              type="button"
+              onClick={onOpenSyncModal}
+              title="設定或執行 GitHub 私人 Gist 雲端同步"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition"
+              style={
+                syncState?.status === 'error'
+                  ? { backgroundColor: 'rgba(251, 113, 133, 0.14)', color: 'var(--negative)', borderColor: 'var(--negative)' }
+                  : syncState?.status === 'synced'
+                  ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)', borderColor: 'var(--border-strong)' }
+                  : { backgroundColor: 'var(--bg-card)', color: 'var(--text-primary)', borderColor: 'var(--border-strong)' }
+              }
+            >
+              {syncState?.status === 'syncing' ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : syncState?.status === 'error' ? (
+                <CloudOff className="w-3.5 h-3.5" />
+              ) : (
+                <Cloud className="w-3.5 h-3.5" />
+              )}
+              <span>{syncState?.label || '雲端同步'}</span>
+            </button>
 
             {/* Privacy Mask */}
             <button

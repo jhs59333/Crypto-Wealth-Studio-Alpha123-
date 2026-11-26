@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   CheckSquare,
@@ -20,6 +20,11 @@ import {
   FALLBACK_CROSS_MARKET_NEWS,
   PORTFOLIO_BASELINE,
 } from '../data/marketSnapshot';
+import {
+  CLOUD_APPLIED_EVENT,
+  isApplyingRemote,
+  notifyLocalDataChanged,
+} from '../utils/gistSync';
 
 const NEWS_FILTERS = [
   { id: 'all', label: '全部快訊' },
@@ -60,14 +65,40 @@ export default function OverviewTab({ prices, privacyMode }) {
     }
   });
   const [newTaskText, setNewTaskText] = useState('');
+  const fillsMountedRef = useRef(false);
+  const tasksMountedRef = useRef(false);
 
   useEffect(() => {
     localStorage.setItem('cws_v17_simulated_fills', JSON.stringify(simulatedFills));
+    if (fillsMountedRef.current && !isApplyingRemote()) {
+      notifyLocalDataChanged();
+    } else {
+      fillsMountedRef.current = true;
+    }
   }, [simulatedFills]);
 
   useEffect(() => {
     localStorage.setItem('cws_v17_discipline_tasks', JSON.stringify(tasks));
+    if (tasksMountedRef.current && !isApplyingRemote()) {
+      notifyLocalDataChanged();
+    } else {
+      tasksMountedRef.current = true;
+    }
   }, [tasks]);
+
+  useEffect(() => {
+    const onCloudApplied = (evt) => {
+      const d = evt.detail || {};
+      if (d.cws_v17_simulated_fills && typeof d.cws_v17_simulated_fills === 'object') {
+        setSimulatedFills(d.cws_v17_simulated_fills);
+      }
+      if (Array.isArray(d.cws_v17_discipline_tasks)) {
+        setTasks(d.cws_v17_discipline_tasks);
+      }
+    };
+    window.addEventListener(CLOUD_APPLIED_EVENT, onCloudApplied);
+    return () => window.removeEventListener(CLOUD_APPLIED_EVENT, onCloudApplied);
+  }, []);
 
   // Cross-day detection + optional keyless public news fetch
   const fetchLivePublicNews = async (force = false) => {

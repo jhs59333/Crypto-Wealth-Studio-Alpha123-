@@ -1,0 +1,287 @@
+import { DEFAULT_DISCIPLINE_TASKS } from '../data/marketSnapshot';
+
+export const GIST_CONFIG_KEY = 'cws_v17_gist_config';
+export const LOCAL_UPDATED_AT_KEY = 'cws_v17_local_updated_at';
+export const GIST_FILENAME = 'cws_v17_cloud_sync.json';
+
+export const CLOUD_APPLIED_EVENT = 'cws-cloud-sync-applied';
+export const LOCAL_CHANGED_EVENT = 'cws-local-data-changed';
+export const SYNC_STATUS_EVENT = 'cws-sync-status-changed';
+
+let applyingRemoteCount = 0;
+
+export function isApplyingRemote() {
+  return applyingRemoteCount > 0;
+}
+
+export function readGistConfig() {
+  try {
+    const raw = localStorage.getItem(GIST_CONFIG_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return {
+        token: parsed.token || '',
+        gistId: parsed.gistId || '',
+        autoSync: parsed.autoSync !== false,
+        lastSyncedAt: parsed.lastSyncedAt || '',
+        lastSyncDirection: parsed.lastSyncDirection || '',
+      };
+    }
+  } catch {
+    // ignore malformed config
+  }
+  return {
+    token: '',
+    gistId: '',
+    autoSync: true,
+    lastSyncedAt: '',
+    lastSyncDirection: '',
+  };
+}
+
+export function saveGistConfig(patch) {
+  const next = { ...readGistConfig(), ...patch };
+  localStorage.setItem(GIST_CONFIG_KEY, JSON.stringify(next));
+  window.dispatchEvent(new CustomEvent(SYNC_STATUS_EVENT, { detail: next }));
+  return next;
+}
+
+export function getLocalUpdatedAt() {
+  return localStorage.getItem(LOCAL_UPDATED_AT_KEY) || '';
+}
+
+export function notifyLocalDataChanged() {
+  if (isApplyingRemote()) return;
+  const nowIso = new Date().toISOString();
+  localStorage.setItem(LOCAL_UPDATED_AT_KEY, nowIso);
+  window.dispatchEvent(new CustomEvent(LOCAL_CHANGED_EVENT, { detail: { updatedAt: nowIso } }));
+}
+
+function safeParseJson(raw, fallback) {
+  try {
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export function collectLocalSyncPayload() {
+  const accounts = safeParseJson(localStorage.getItem('cws_v17_alpha_accounts'), null);
+  const activeAccount = localStorage.getItem('cws_v17_alpha_active_account') || 'acc-main';
+  const simulatedFills = safeParseJson(localStorage.getItem('cws_v17_simulated_fills'), {});
+  const disciplineTasks = safeParseJson(
+    localStorage.getItem('cws_v17_discipline_tasks'),
+    DEFAULT_DISCIPLINE_TASKS
+  );
+  const theme = localStorage.getItem('cws_v17_theme') || 'forest';
+  const privacyMode = localStorage.getItem('cws_v17_privacy_mode') === 'true';
+
+  const updatedAt = getLocalUpdatedAt() || new Date().toISOString();
+  return {
+    schemaVersion: 'cws_v17_sync_1',
+    updatedAt,
+    data: {
+      cws_v17_alpha_accounts: accounts,
+      cws_v17_alpha_active_account: activeAccount,
+      cws_v17_simulated_fills: simulatedFills,
+      cws_v17_discipline_tasks: disciplineTasks,
+      cws_v17_theme: theme,
+      cws_v17_privacy_mode: privacyMode,
+    },
+  };
+}
+
+function countAlphaEntries(accounts) {
+  if (!Array.isArray(accounts)) return 0;
+  return accounts.reduce((sum, acc) => sum + Object.keys(acc?.entries || {}).length, 0);
+}
+
+export function applyCloudSyncData(cloudPayload) {
+  if (!cloudPayload || typeof cloudPayload !== 'object' || !cloudPayload.data) {
+    throw new Error('雲端資料格式無效');
+  }
+  const d = cloudPayload.data;
+  applyingRemoteCount += 1;
+  try {
+    if (Array.isArray(d.cws_v17_alpha_accounts) && d.cws_v17_alpha_accounts.length > 0) {
+      localStorage.setItem('cws_v17_alpha_accounts', JSON.stringify(d.cws_v17_alpha_accounts));
+    }
+    if (typeof d.cws_v17_alpha_active_account === 'string' && d.cws_v17_alpha_active_account) {
+      localStorage.setItem('cws_v17_alpha_active_account', d.cws_v17_alpha_active_account);
+    }
+    if (d.cws_v17_simulated_fills && typeof d.cws_v17_simulated_fills === 'object') {
+      localStorage.setItem('cws_v17_simulated_fills', JSON.stringify(d.cws_v17_simulated_fills));
+    }
+    if (Array.isArray(d.cws_v17_discipline_tasks)) {
+      localStorage.setItem('cws_v17_discipline_tasks', JSON.stringify(d.cws_v17_discipline_tasks));
+    }
+    if (typeof d.cws_v17_theme === 'string' && d.cws_v17_theme) {
+      localStorage.setItem('cws_v17_theme', d.cws_v17_theme);
+    }
+    if (typeof d.cws_v17_privacy_mode === 'boolean') {
+      localStorage.setItem('cws_v17_privacy_mode', String(d.cws_v17_privacy_mode));
+    }
+    if (cloudPayload.updatedAt) {
+      localStorage.setItem(LOCAL_UPDATED_AT_KEY, cloudPayload.updatedAt);
+    }
+    window.dispatchEvent(new CustomEvent(CLOUD_APPLIED_EVENT, { detail: d }));
+  } finally {
+    // Allow microtask/effects in the same tick to observe applyingRemoteCount
+    setTimeout(() => {
+      applyingRemoteCount = Math.max(0, applyingRemoteCount - 1);
+    }, 50);
+  }
+}
+
+async function githubGistRequest(path, token, options = {}) {
+  const cleanToken = (token || '').trim();
+  if (!cleanToken) throw new Error('請先輸入 GitHub Token');
+
+  const res = await fetch(`https://api.github.com${path}`, {
+    cache: 'no-store',
+    ...options,
+    headers: {
+      Accept: 'application/vnd.github+json',
+      Authorization: `Bearer ${cleanToken}`,
+      'X-GitHub-Api-Version': '2022-11-28',
+      ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+      ...(options.headers || {}),
+    },
+  });
+
+  if (!res.ok) {
+    let msg = `GitHub API 錯誤 (${res.status})`;
+    try {
+      const errJson = await res.json();
+      if (errJson?.message) msg = `${msg}: ${errJson.message}`;
+    } catch {
+      // ignore
+    }
+    if (res.status === 401) throw new Error('Token 無效或已過期，請重新確認 gist 權限');
+    if (res.status === 404) throw new Error('找不到該 Gist ID，或 Token 無權限存取');
+    throw new Error(msg);
+  }
+
+  return res.json();
+}
+
+export async function findExistingSyncGist(token) {
+  const list = await githubGistRequest('/gists?per_page=50', token);
+  if (!Array.isArray(list)) return null;
+  return list.find((g) => g.files && Object.prototype.hasOwnProperty.call(g.files, GIST_FILENAME)) || null;
+}
+
+export async function createPrivateGist(token) {
+  const payload = collectLocalSyncPayload();
+  const created = await githubGistRequest('/gists', token, {
+    method: 'POST',
+    body: JSON.stringify({
+      description: 'Crypto Wealth Studio x Alpha123 Private Cloud Sync',
+      public: false,
+      files: {
+        [GIST_FILENAME]: {
+          content: JSON.stringify(payload, null, 2),
+        },
+      },
+    }),
+  });
+  const nowIso = new Date().toISOString();
+  saveGistConfig({
+    token: token.trim(),
+    gistId: created.id,
+    lastSyncedAt: nowIso,
+    lastSyncDirection: 'upload',
+  });
+  return { gistId: created.id, updatedAt: payload.updatedAt };
+}
+
+async function readPayloadFromGistObject(gistObj) {
+  const file = gistObj?.files?.[GIST_FILENAME];
+  if (!file) {
+    throw new Error(`此 Gist 內未找到 ${GIST_FILENAME}`);
+  }
+  let rawContent = file.content;
+  if (file.truncated && file.raw_url) {
+    const rawRes = await fetch(file.raw_url, { cache: 'no-store' });
+    if (!rawRes.ok) throw new Error('無法讀取完整雲端檔案');
+    rawContent = await rawRes.text();
+  }
+  return JSON.parse(rawContent);
+}
+
+export async function pullFromGist(token, gistId) {
+  const cleanId = (gistId || '').trim();
+  if (!cleanId) throw new Error('請先填入或自動偵測 Gist ID');
+  const gistObj = await githubGistRequest(`/gists/${cleanId}`, token);
+  const cloudPayload = await readPayloadFromGistObject(gistObj);
+  applyCloudSyncData(cloudPayload);
+  const nowIso = new Date().toISOString();
+  saveGistConfig({
+    token: token.trim(),
+    gistId: cleanId,
+    lastSyncedAt: nowIso,
+    lastSyncDirection: 'download',
+  });
+  return cloudPayload;
+}
+
+export async function pushToGist(token, gistId) {
+  const cleanId = (gistId || '').trim();
+  if (!cleanId) throw new Error('請先填入或建立 Gist ID');
+  const payload = collectLocalSyncPayload();
+  await githubGistRequest(`/gists/${cleanId}`, token, {
+    method: 'PATCH',
+    body: JSON.stringify({
+      files: {
+        [GIST_FILENAME]: {
+          content: JSON.stringify(payload, null, 2),
+        },
+      },
+    }),
+  });
+  const nowIso = new Date().toISOString();
+  saveGistConfig({
+    token: token.trim(),
+    gistId: cleanId,
+    lastSyncedAt: nowIso,
+    lastSyncDirection: 'upload',
+  });
+  return payload;
+}
+
+export async function smartSyncWithGist(token, gistId) {
+  const cleanId = (gistId || '').trim();
+  if (!cleanId) return { action: 'skipped' };
+
+  const gistObj = await githubGistRequest(`/gists/${cleanId}`, token);
+  const cloudPayload = await readPayloadFromGistObject(gistObj);
+  const localPayload = collectLocalSyncPayload();
+
+  const cloudMs = cloudPayload?.updatedAt ? new Date(cloudPayload.updatedAt).getTime() : 0;
+  const localRawTime = getLocalUpdatedAt();
+  const localMs = localRawTime ? new Date(localRawTime).getTime() : 0;
+
+  const localCount = countAlphaEntries(localPayload.data.cws_v17_alpha_accounts);
+  const cloudCount = countAlphaEntries(cloudPayload?.data?.cws_v17_alpha_accounts);
+
+  // If this device has never modified local data (or is empty while cloud has data), pull cloud
+  if ((!localRawTime && cloudCount > 0) || (localCount === 0 && cloudCount > 0) || cloudMs > localMs + 1000) {
+    applyCloudSyncData(cloudPayload);
+    saveGistConfig({
+      lastSyncedAt: new Date().toISOString(),
+      lastSyncDirection: 'download',
+    });
+    return { action: 'pulled', updatedAt: cloudPayload.updatedAt };
+  }
+
+  if (localMs > cloudMs + 1000) {
+    await pushToGist(token, cleanId);
+    return { action: 'pushed', updatedAt: localPayload.updatedAt };
+  }
+
+  saveGistConfig({
+    lastSyncedAt: new Date().toISOString(),
+    lastSyncDirection: 'up-to-date',
+  });
+  return { action: 'up-to-date', updatedAt: cloudPayload.updatedAt };
+}
