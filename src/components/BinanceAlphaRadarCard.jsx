@@ -351,12 +351,21 @@ export default function BinanceAlphaRadarCard({ compact = false }) {
                 Arkham 標籤 <ExternalLink className="w-3 h-3" />
               </a>
               <a
-                href="https://alpha123.uk"
+                href="https://alpha123.uk/zh/"
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg font-semibold hover:opacity-85"
+                style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+              >
+                alpha123.uk 中文版 <ExternalLink className="w-3 h-3" />
+              </a>
+              <a
+                href="https://x.com/alpha123uk"
                 target="_blank"
                 rel="noreferrer"
                 className="inline-flex items-center gap-1 px-2 py-1 rounded-lg cws-elevated hover:opacity-85"
               >
-                alpha123.uk <ExternalLink className="w-3 h-3" />
+                @alpha123uk (開搶前20分推播) <ExternalLink className="w-3 h-3" />
               </a>
             </div>
           )}
@@ -478,10 +487,21 @@ export default function BinanceAlphaRadarCard({ compact = false }) {
         </div>
       )}
 
-      {/* Official Verified Announcements Summary (strictly Evidence First, no misdated placeholders) */}
-      <div className="cws-elevated rounded-xl p-3 text-xs space-y-1">
-        <div className="font-semibold">
-          每日 09:00 官方公告掃描狀態（檢查時間：{BINANCE_ALPHA_UPCOMING?.checkedAt || 'Insufficient Data'}）
+      {/* Official Verified Announcements Summary + alpha123.uk access note */}
+      <div className="cws-elevated rounded-xl p-3 text-xs space-y-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="font-semibold">
+            alpha123.uk 日曆與每日 09:00 掃描狀態（檢查：{BINANCE_ALPHA_UPCOMING?.checkedAt || 'Insufficient Data'}）
+          </span>
+          <a
+            href="https://alpha123.uk/zh/"
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1 underline font-semibold"
+            style={{ color: 'var(--accent)' }}
+          >
+            開啟 alpha123.uk/zh/ 即時日曆 <ExternalLink className="w-3 h-3" />
+          </a>
         </div>
         {officialItems.length > 0 ? (
           <ul className="list-disc list-inside space-y-1" style={{ color: 'var(--text-secondary)' }}>
@@ -493,8 +513,7 @@ export default function BinanceAlphaRadarCard({ compact = false }) {
           </ul>
         ) : (
           <p style={{ color: 'var(--text-muted)' }}>
-            {BINANCE_ALPHA_UPCOMING?.statusNote ||
-              '目前尚未從公開搜尋索引查獲「確認年份與確切幾點」的明日官方預告；建議直接使用上方鏈上地址轉帳雷達＋alpha123.uk 即時判斷空投備貨動向。'}
+            說明：實測 <code className="font-num">alpha123.uk/api/data</code> 受 Cloudflare 反爬蟲防護（伺服器抓取回傳 403 Forbidden），無法透過背景自動繞過驗證；請直接點擊上方「alpha123.uk 中文版」查看今日與即將到來空投表，並搭配本頁「鏈上地址空投雷達」實時監控 <code className="font-num">0x93dE</code> 等地址異動。
           </p>
         )}
       </div>
