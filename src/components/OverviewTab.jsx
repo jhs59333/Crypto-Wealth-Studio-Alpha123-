@@ -25,6 +25,7 @@ import {
   isApplyingRemote,
   notifyLocalDataChanged,
 } from '../utils/gistSync';
+import BinanceAlphaRadarCard from './BinanceAlphaRadarCard';
 
 const NEWS_FILTERS = [
   { id: 'all', label: '全部快訊' },
@@ -560,6 +561,9 @@ export default function OverviewTab({ prices, privacyMode }) {
           )}
         </div>
       </div>
+
+      {/* Section 2.5: Binance Alpha Upcoming Launch Radar */}
+      <BinanceAlphaRadarCard compact />
 
       {/* Section 3: Cross-Market 5 News Alerts + Pre-Battle Discipline Checklist */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
