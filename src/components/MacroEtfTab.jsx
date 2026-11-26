@@ -1,9 +1,10 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Activity,
   AlertOctagon,
   BarChart3,
   CalendarClock,
+  ExternalLink,
   Flame,
   Globe,
   TrendingDown,
@@ -11,16 +12,34 @@ import {
 } from 'lucide-react';
 import {
   ETF_AND_ONCHAIN,
+  ETF_DAILY_FLOW_TABLE,
   MACRO_ANCHORS,
   TIMELINE_CATALYSTS,
   US_STOCK_HEADLINES,
 } from '../data/marketSnapshot';
 
+function formatFlowM(val) {
+  if (val === null || val === undefined) return 'Insufficient Data';
+  if (val === 0) return '$0.0M';
+  const sign = val > 0 ? '+' : '-';
+  return `${sign}$${Math.abs(val).toFixed(1)}M`;
+}
+
+function flowColor(val) {
+  if (val === null || val === undefined) return 'var(--text-muted)';
+  if (val > 0) return 'var(--positive)';
+  if (val < 0) return 'var(--negative)';
+  return 'var(--text-secondary)';
+}
+
 export default function MacroEtfTab() {
+  const [etfTab, setEtfTab] = useState('btc');
   const bearProgressPct = Math.min(
     100,
     Math.round((ETF_AND_ONCHAIN.bearMarketDay / ETF_AND_ONCHAIN.bearCycleTotalAvgDays) * 100)
   );
+  const rows = etfTab === 'btc' ? ETF_DAILY_FLOW_TABLE.btc : ETF_DAILY_FLOW_TABLE.eth;
+  const totalRecentM = rows.reduce((sum, r) => sum + (typeof r.totalM === 'number' ? r.totalM : 0), 0);
 
   return (
     <div className="space-y-5">
@@ -248,6 +267,111 @@ export default function MacroEtfTab() {
           <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
             熊市進入後段（第 400+ 天）且情緒落至極度恐慌（11）時，歷史上為分批吸籌高勝率區，但仍須防範 ETF 贖回潮引發的最後一跌。
           </p>
+        </div>
+
+        {/* Daily Spot ETF Net Flow Breakdown Table */}
+        <div className="cws-card rounded-xl p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold flex items-center gap-2">
+                美國現貨 {etfTab === 'btc' ? 'BTC' : 'ETH'} ETF 每日淨流向明細表（單位：百萬美元 $M）
+              </h3>
+              <p className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                來源：{ETF_DAILY_FLOW_TABLE.source} ｜ 更新：{ETF_DAILY_FLOW_TABLE.updatedAt}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <div className="cws-elevated rounded-xl p-1 flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setEtfTab('btc')}
+                  className="px-3 py-1 rounded-lg font-semibold transition"
+                  style={
+                    etfTab === 'btc'
+                      ? { backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }
+                      : { color: 'var(--text-secondary)' }
+                  }
+                >
+                  ₿ BTC ETF 明細
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEtfTab('eth')}
+                  className="px-3 py-1 rounded-lg font-semibold transition"
+                  style={
+                    etfTab === 'eth'
+                      ? { backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }
+                      : { color: 'var(--text-secondary)' }
+                  }
+                >
+                  Ξ ETH ETF 明細
+                </button>
+              </div>
+              <a
+                href={etfTab === 'btc' ? 'https://farside.co.uk/btc/' : 'https://farside.co.uk/eth/'}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl cws-elevated hover:opacity-85"
+              >
+                Farside 原表 <ExternalLink className="w-3 h-3" />
+              </a>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs border-collapse">
+              <thead>
+                <tr className="border-b text-left" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
+                  <th className="py-2 px-2">日期</th>
+                  <th className="py-2 px-2 text-right">當日總淨流</th>
+                  <th className="py-2 px-2 text-right">{etfTab === 'btc' ? 'IBIT (貝萊德)' : 'ETHA (貝萊德)'}</th>
+                  <th className="py-2 px-2 text-right">{etfTab === 'btc' ? 'FBTC (富達)' : 'FETH (富達)'}</th>
+                  <th className="py-2 px-2 text-right">{etfTab === 'btc' ? 'Grayscale (BTC/GBTC)' : 'ETHE (灰度)'}</th>
+                  <th className="py-2 px-2">備註 / 其他發行商</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
+                {rows.map((row) => {
+                  const isHoliday = row.status === '休市';
+                  const col1 = etfTab === 'btc' ? row.ibitM : row.ethaM;
+                  const col2 = etfTab === 'btc' ? row.fbtcM : row.fethM;
+                  const col3 = etfTab === 'btc' ? row.grayscaleM : row.etheM;
+                  return (
+                    <tr key={row.date} className={isHoliday ? 'opacity-65' : 'hover:bg-white/[0.02]'}>
+                      <td className="py-2 px-2 font-num font-semibold whitespace-nowrap">{row.date}</td>
+                      <td className="py-2 px-2 text-right font-num font-bold whitespace-nowrap" style={{ color: flowColor(row.totalM) }}>
+                        {isHoliday ? '休市 (無交易)' : formatFlowM(row.totalM)}
+                      </td>
+                      <td className="py-2 px-2 text-right font-num whitespace-nowrap" style={{ color: flowColor(col1) }}>
+                        {isHoliday ? '—' : formatFlowM(col1)}
+                      </td>
+                      <td className="py-2 px-2 text-right font-num whitespace-nowrap" style={{ color: flowColor(col2) }}>
+                        {isHoliday ? '—' : formatFlowM(col2)}
+                      </td>
+                      <td className="py-2 px-2 text-right font-num whitespace-nowrap" style={{ color: flowColor(col3) }}>
+                        {isHoliday ? '—' : formatFlowM(col3)}
+                      </td>
+                      <td className="py-2 px-2 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                        {row.note}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+              <tfoot>
+                <tr className="border-t-2 font-bold" style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-elevated)' }}>
+                  <td className="py-2 px-2">近期交易日合計</td>
+                  <td className="py-2 px-2 text-right font-num" style={{ color: flowColor(totalRecentM) }}>
+                    {formatFlowM(totalRecentM)}
+                  </td>
+                  <td colSpan={4} className="py-2 px-2 text-[11px] font-normal" style={{ color: 'var(--text-muted)' }}>
+                    註：美股 ETF 流向採 T+1 結算公布（例如 11/25 數據於台灣時間 11/26 下午前彙總完成）；遇美股休市日顯示無交易。
+                  </td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
         </div>
       </div>
     </div>
