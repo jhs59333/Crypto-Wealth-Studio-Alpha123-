@@ -249,6 +249,22 @@ export async function pushToGist(token, gistId) {
   return payload;
 }
 
+export function countLocalAlphaEntries() {
+  const payload = collectLocalSyncPayload();
+  return countAlphaEntries(payload?.data?.cws_v17_alpha_accounts);
+}
+
+export async function inspectSyncGist(token, gistId) {
+  const cleanId = (gistId || '').trim();
+  if (!cleanId) throw new Error('請先填入 Gist ID');
+  const gistObj = await githubGistRequest(`/gists/${cleanId}`, token);
+  const cloudPayload = await readPayloadFromGistObject(gistObj);
+  return {
+    cloudPayload,
+    cloudCount: countAlphaEntries(cloudPayload?.data?.cws_v17_alpha_accounts),
+  };
+}
+
 export async function smartSyncWithGist(token, gistId) {
   const cleanId = (gistId || '').trim();
   if (!cleanId) return { action: 'skipped' };
@@ -263,6 +279,12 @@ export async function smartSyncWithGist(token, gistId) {
 
   const localCount = countAlphaEntries(localPayload.data.cws_v17_alpha_accounts);
   const cloudCount = countAlphaEntries(cloudPayload?.data?.cws_v17_alpha_accounts);
+
+  // Never let an empty cloud snapshot overwrite existing local entries on a newly-bound device
+  if (cloudCount === 0 && localCount > 0) {
+    await pushToGist(token, cleanId);
+    return { action: 'pushed', updatedAt: localPayload.updatedAt };
+  }
 
   // If this device has never modified local data (or is empty while cloud has data), pull cloud
   if ((!localRawTime && cloudCount > 0) || (localCount === 0 && cloudCount > 0) || cloudMs > localMs + 1000) {

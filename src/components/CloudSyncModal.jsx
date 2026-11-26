@@ -14,8 +14,10 @@ import {
   X,
 } from 'lucide-react';
 import {
+  countLocalAlphaEntries,
   createPrivateGist,
   findExistingSyncGist,
+  inspectSyncGist,
   pullFromGist,
   pushToGist,
   readGistConfig,
@@ -58,17 +60,44 @@ export default function CloudSyncModal({ isOpen, onClose, syncState, onSyncSucce
       if (!found) {
         setFeedback({
           type: 'info',
-          text: '尚未在您的帳號找到現有的同步 Gist；若這是第一台設定的裝置，請直接點「建立私人 Gist 並上傳」。',
+          text: '尚未在您的帳號找到現有的同步 Gist；若這是第一台設定的裝置，請直接點「建立新私人 Gist 並上傳」。',
         });
         return;
       }
       setGistId(found.id);
       persistInputs({ gistId: found.id });
+
+      const localCount = countLocalAlphaEntries();
+      const { cloudCount } = await inspectSyncGist(token, found.id);
+
+      if (cloudCount === 0 && localCount > 0) {
+        await pushToGist(token, found.id);
+        onSyncSuccess?.('uploaded');
+        setFeedback({
+          type: 'success',
+          text: `已綁定 Gist (${found.id.slice(0, 8)}…)！偵測到雲端尚無記帳資料而本機已有 ${localCount} 筆紀錄，已安全將本機資料上傳至雲端（手機重新整理即可看到）。`,
+        });
+        return;
+      }
+
+      if (localCount > 0 && cloudCount > 0) {
+        const confirmPull = window.confirm(
+          `本機已有 ${localCount} 筆 Alpha 記帳，雲端 Gist 也有 ${cloudCount} 筆。\n\n按「確定」＝以雲端覆蓋本機\n按「取消」＝保留本機（接著可點「立即上傳」覆寫雲端）`
+        );
+        if (!confirmPull) {
+          setFeedback({
+            type: 'info',
+            text: `已綁定 Gist (${found.id.slice(0, 8)}…) 並保留本機 ${localCount} 筆紀錄；若要以本機為主同步到手機，請點下方「立即上傳（覆寫雲端）」。`,
+          });
+          return;
+        }
+      }
+
       await pullFromGist(token, found.id);
       onSyncSuccess?.('downloaded');
       setFeedback({
         type: 'success',
-        text: `已自動偵測並綁定 Gist (${found.id.slice(0, 8)}…)，並將雲端最新記帳資料同步至本機！`,
+        text: `已自動偵測並綁定 Gist (${found.id.slice(0, 8)}…)，並將雲端最新記帳資料（${cloudCount} 筆）同步至本機！`,
       });
     } catch (err) {
       setFeedback({ type: 'error', text: err.message });
