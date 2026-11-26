@@ -1,24 +1,32 @@
 export const ONCHAIN_KEYS_STORAGE = 'cws_v17_onchain_api_keys';
 export const ONCHAIN_WATCHLIST_STORAGE = 'cws_v17_onchain_watchlist';
+const ONCHAIN_WATCHLIST_VER_KEY = 'cws_v17_onchain_watchlist_ver';
+const WATCHLIST_SCHEMA_VERSION = '2026-11-27-v2';
 
 export const DEFAULT_ALPHA_WATCHLIST = [
   {
-    id: 'watch-binance-alpha-hot',
-    label: 'Binance Alpha 分發／熱錢包 (社群實測)',
-    address: '0x93dEb693b170d56BdDe1B0a5222B14c0F885d976',
-    note: '實測曾於 ETH 鏈轉出 TANSSI / PFVS / OBOL 至代理合約；BSC 亦常為項目方打幣節點',
-  },
-  {
-    id: 'watch-binance-alpha-proxy',
-    label: 'Binance Wallet 關聯 ERC1967Proxy 合約',
-    address: '0xC739Cb39e1Da7208b40A1761478E9fCB2C865912',
-    note: '接收 0x93dE 轉入多筆 Alpha 代幣的代理合約',
+    id: 'watch-binance-alpha2-proxy',
+    label: 'Binance: Alpha 2.0 Proxy (即時活躍)',
+    address: '0x73D8bD54F7Cf5FAb43fE4Ef40A62D390644946Db',
+    note: 'BscScan / Arkham 標記之 Binance: Alpha 2.0 Router Proxy（實測 ETH/BSC 持續高頻活躍）',
   },
   {
     id: 'watch-binance-alpha-router',
     label: 'Binance Alpha 2.0 Router (BSC)',
     address: '0x6aba0315493b7e6989041C91181337b662fB1b90',
     note: 'BscScan 標記之 Binance Alpha 2.0 路由合約',
+  },
+  {
+    id: 'watch-binance-alpha-hot',
+    label: 'Alpha 舊分發錢包 (11/09 ETH 已遷移)',
+    address: '0x93dEb693b170d56BdDe1B0a5222B14c0F885d976',
+    note: 'ETH 端已於 11/09 將 TANSSI/PFVS/OBOL 轉往 0xC739；僅留作 BSC 交叉比對',
+  },
+  {
+    id: 'watch-binance-alpha-proxy',
+    label: 'ETH 遷移目標合約 (ERC1967Proxy)',
+    address: '0xC739Cb39e1Da7208b40A1761478E9fCB2C865912',
+    note: '11/09 接收 0x93dE 轉入多筆 Alpha 代幣的代理合約',
   },
 ];
 
@@ -79,14 +87,33 @@ export function saveOnchainKeys(keys) {
 
 export function readWatchlist() {
   try {
+    const savedVer = localStorage.getItem(ONCHAIN_WATCHLIST_VER_KEY);
     const raw = localStorage.getItem(ONCHAIN_WATCHLIST_STORAGE);
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        if (savedVer === WATCHLIST_SCHEMA_VERSION) {
+          return parsed;
+        }
+        // Upgrade once to prepend the newer active Binance Alpha 2.0 Proxy while keeping user's custom addresses
+        const defaultAddrs = new Set(DEFAULT_ALPHA_WATCHLIST.map((d) => d.address.toLowerCase()));
+        const customOnly = parsed.filter((p) => p?.address && !defaultAddrs.has(p.address.toLowerCase()));
+        const merged = [...DEFAULT_ALPHA_WATCHLIST, ...customOnly];
+        localStorage.setItem(ONCHAIN_WATCHLIST_STORAGE, JSON.stringify(merged));
+        localStorage.setItem(ONCHAIN_WATCHLIST_VER_KEY, WATCHLIST_SCHEMA_VERSION);
+        return merged;
+      }
     }
   } catch {
     // ignore
   }
+  localStorage.setItem(ONCHAIN_WATCHLIST_VER_KEY, WATCHLIST_SCHEMA_VERSION);
+  return DEFAULT_ALPHA_WATCHLIST;
+}
+
+export function resetWatchlistToDefaults() {
+  localStorage.setItem(ONCHAIN_WATCHLIST_VER_KEY, WATCHLIST_SCHEMA_VERSION);
+  localStorage.setItem(ONCHAIN_WATCHLIST_STORAGE, JSON.stringify(DEFAULT_ALPHA_WATCHLIST));
   return DEFAULT_ALPHA_WATCHLIST;
 }
 

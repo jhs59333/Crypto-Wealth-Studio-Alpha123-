@@ -20,6 +20,7 @@ import {
   isLikelySpamTransfer,
   readOnchainKeys,
   readWatchlist,
+  resetWatchlistToDefaults,
   saveOnchainKeys,
   saveWatchlist,
 } from '../utils/onchainAlpha';
@@ -267,6 +268,18 @@ export default function BinanceAlphaRadarCard({ compact = false }) {
             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl cws-elevated hover:opacity-85"
           >
             <Plus className="w-3.5 h-3.5" /> 新增監控地址
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const reset = resetWatchlistToDefaults();
+              setWatchlist(reset);
+              setSelectedAddr(reset[0]?.address || '');
+            }}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl cws-elevated hover:opacity-85"
+            title="還原最新預設監控名單"
+          >
+            <RefreshCw className="w-3 h-3" /> 還原預設
           </button>
         </div>
 
