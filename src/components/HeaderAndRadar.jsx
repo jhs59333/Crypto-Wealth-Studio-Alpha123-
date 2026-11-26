@@ -19,10 +19,12 @@ import {
   Sun,
   Moon,
   Trees,
+  Zap,
 } from 'lucide-react';
 import { COINS_CONFIG, CORRIDOR_THRESHOLDS, RADAR_EVENTS, SNAPSHOT_META } from '../data/marketSnapshot';
 
 const THEME_OPTIONS = [
+  { id: 'cyber', label: '賽博', icon: Zap },
   { id: 'forest', label: '森綠', icon: Trees },
   { id: 'dark', label: '暖夜', icon: Moon },
   { id: 'paper', label: '暖紙', icon: Sun },
@@ -157,6 +159,16 @@ export default function HeaderAndRadar({
                   style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
                 >
                   {SNAPSHOT_META.version} 旗艦整合版
+                </span>
+                <span
+                  className="hidden sm:inline-flex items-center gap-1 font-num text-[10px] font-bold tracking-wider px-2 py-0.5 rounded border"
+                  style={{
+                    borderColor: 'var(--border-strong)',
+                    color: 'var(--positive)',
+                    backgroundColor: 'rgba(0, 245, 160, 0.08)',
+                  }}
+                >
+                  HUD // ONLINE
                 </span>
               </div>
               <p className="text-xs" style={{ color: 'var(--text-muted)' }}>

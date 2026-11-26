@@ -53,7 +53,12 @@ function buildInitialPrices() {
 
 export default function App() {
   const [theme, setTheme] = useState(() => {
-    return localStorage.getItem('cws_v17_theme') || 'forest';
+    if (!localStorage.getItem('cws_v17_cyber_init')) {
+      localStorage.setItem('cws_v17_cyber_init', '1');
+      localStorage.setItem('cws_v17_theme', 'cyber');
+      return 'cyber';
+    }
+    return localStorage.getItem('cws_v17_theme') || 'cyber';
   });
   const [privacyMode, setPrivacyMode] = useState(() => {
     return localStorage.getItem('cws_v17_privacy_mode') === 'true';
