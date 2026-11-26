@@ -12,53 +12,10 @@ export const SNAPSHOT_META = {
 };
 
 export const BINANCE_ALPHA_UPCOMING = {
-  checkedAt: '2026-11-26 17:40 (UTC+8)',
-  items: [
-    {
-      id: 'alpha-upcoming-next',
-      token: '明日 (11/27) 及近期新幣上線預告',
-      symbol: 'PENDING',
-      launchTimeUtc8: 'Insufficient Data（截至 11/26 17:40 官方尚未公布明日確切上線時間）',
-      countdownIso: null,
-      status: '待官方公告',
-      pointsThreshold: 'Insufficient Data（近期常態門檻約 200–250+ 分，FCFS 先到先得）',
-      mechanism: '每日 09:00 自動搜尋最新上線幣種與台灣時間幾點開搶；盤中突發可直連 alpha123.uk 確認',
-      source: 'Binance Alpha / alpha123.uk',
-    },
-    {
-      id: 'alpha-20261126-magma',
-      token: 'Magma Finance（第三輪空投）',
-      symbol: 'MAGMA',
-      launchTimeUtc8: '2026-11-26 ~16:00 (UTC+8)（開盤時段微調後已開放）',
-      countdownIso: null,
-      status: '今日進行中 / 已開放',
-      pointsThreshold: '250 Alpha 積分可領 120 MAGMA（領取扣 15 分，每 5 分鐘門檻降 5 分）',
-      mechanism: 'FCFS 先到先得，須於 24 小時內至幣安 Alpha 活動頁面手動確認領取',
-      source: 'BlockBeats / Cnyes (2026-11-26)',
-    },
-    {
-      id: 'alpha-20261126-predict',
-      token: 'predict.fun（Prime Sale 分配 / 退款窗口）',
-      symbol: 'PREDICT',
-      launchTimeUtc8: '2026-11-26 17:00 (UTC+8) 截止（09:00 UTC）',
-      countdownIso: null,
-      status: '今日事件',
-      pointsThreshold: 'Binance Wallet Prime Sale 參與用戶',
-      mechanism: '上線時程延後調整並開放分配／退款提交，正式開盤時間待官方另行公告',
-      source: 'Binance Official / CryptoTicker (2026-11-26)',
-    },
-    {
-      id: 'alpha-20261127-pieverse',
-      token: 'PIEVERSE 交易競賽',
-      symbol: 'PIEVERSE',
-      launchTimeUtc8: '2026-11-27 活動截止（具體 UTC+8 時分 Insufficient Data）',
-      countdownIso: null,
-      status: '明日截止',
-      pointsThreshold: '交易量競賽（總獎池 $200k）',
-      mechanism: '11/20–11/27 期間透過 Binance Alpha 累積合格交易量分潤獎池',
-      source: 'Binance Official (2026-11)',
-    },
-  ],
+  checkedAt: '2026-11-26 18:40 (UTC+8)',
+  statusNote:
+    '已移除年份混雜的舊文章資料。目前官方尚未透過搜尋索引公開確切的未來幾點開搶排程，已全面啟用上方「鏈上地址空投雷達（0x93dE / 0xC739 / 0x6aba）」即時讀取真實轉帳與未開盤新幣異動。',
+  items: [],
 };
 
 export const COINS_CONFIG = [
