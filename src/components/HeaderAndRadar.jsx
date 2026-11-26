@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Cloud,
   CloudOff,
@@ -118,6 +120,7 @@ export default function HeaderAndRadar({
   onOpenSyncModal,
 }) {
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [mobileRadarOpen, setMobileRadarOpen] = useState(false);
 
   useEffect(() => {
     const timer = setInterval(() => setNowMs(Date.now()), 1000);
@@ -126,9 +129,14 @@ export default function HeaderAndRadar({
 
   const btcPrice = prices.BTC?.price ?? COINS_CONFIG[0].fallbackPrice;
   const ethPrice = prices.ETH?.price ?? COINS_CONFIG[1].fallbackPrice;
+  const btcChg = prices.BTC?.change24h ?? COINS_CONFIG[0].fallbackChange24h;
+  const ethChg = prices.ETH?.change24h ?? COINS_CONFIG[1].fallbackChange24h;
 
   return (
-    <header className="sticky top-0 z-30 backdrop-blur-md border-b" style={{ backgroundColor: 'color-mix(in srgb, var(--bg-app) 92%, transparent)', borderColor: 'var(--border-subtle)' }}>
+    <header
+      className="lg:sticky lg:top-0 z-30 border-b"
+      style={{ backgroundColor: 'var(--bg-app)', borderColor: 'var(--border-subtle)' }}
+    >
       <div className="max-w-[1440px] mx-auto px-3 sm:px-5 pt-3 pb-2 space-y-3">
         {/* Row 1: Brand + Controls */}
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -262,6 +270,37 @@ export default function HeaderAndRadar({
           </div>
         </div>
 
+        {/* Mobile Compact Ticker & Radar Toggle (prevents header from filling phone screen) */}
+        <div className="lg:hidden">
+          <button
+            type="button"
+            onClick={() => setMobileRadarOpen((v) => !v)}
+            className="w-full cws-card rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-xs"
+          >
+            <div className="flex items-center gap-3 overflow-x-auto whitespace-nowrap font-num">
+              <span>
+                <strong>BTC</strong> ${btcPrice.toLocaleString('en-US', { maximumFractionDigits: 0 })}{' '}
+                <span style={{ color: btcChg >= 0 ? 'var(--positive)' : 'var(--negative)' }}>
+                  {btcChg >= 0 ? '+' : ''}{Number(btcChg).toFixed(2)}%
+                </span>
+              </span>
+              <span style={{ color: 'var(--border-strong)' }}>|</span>
+              <span>
+                <strong>ETH</strong> ${ethPrice.toLocaleString('en-US', { maximumFractionDigits: 0 })}{' '}
+                <span style={{ color: ethChg >= 0 ? 'var(--positive)' : 'var(--negative)' }}>
+                  {ethChg >= 0 ? '+' : ''}{Number(ethChg).toFixed(2)}%
+                </span>
+              </span>
+            </div>
+            <span className="inline-flex items-center gap-1 shrink-0 font-semibold" style={{ color: 'var(--accent)' }}>
+              <span>{mobileRadarOpen ? '收合報價雷達' : '6幣・雷達'}</span>
+              {mobileRadarOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+            </span>
+          </button>
+        </div>
+
+        {/* Row 2 & 3: 6-Coin Live Ticker + Tactical Radar (always visible on lg+, toggleable on mobile) */}
+        <div className={`${mobileRadarOpen ? 'block' : 'hidden'} lg:block space-y-3`}>
         {/* Row 2: 6-Coin 1s Live Ticker */}
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
           {COINS_CONFIG.map((coin) => {
@@ -355,6 +394,7 @@ export default function HeaderAndRadar({
             <CorridorBar symbol="BTC" price={btcPrice} config={CORRIDOR_THRESHOLDS.BTC} />
             <CorridorBar symbol="ETH" price={ethPrice} config={CORRIDOR_THRESHOLDS.ETH} />
           </div>
+        </div>
         </div>
 
         {/* Row 4: Main Tabs */}
