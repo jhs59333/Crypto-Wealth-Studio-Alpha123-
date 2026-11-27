@@ -13,7 +13,6 @@ import {
   ShieldAlert,
   Trash2,
 } from 'lucide-react';
-import { BINANCE_ALPHA_UPCOMING } from '../data/marketSnapshot';
 import {
   CHAIN_CONFIGS,
   fetchOnchainAlphaTransfers,
@@ -142,7 +141,6 @@ export default function BinanceAlphaRadarCard({ compact = false }) {
   const activeWatch = watchlist.find((w) => w.address === selectedAddr) || watchlist[0];
   const chainCfg = CHAIN_CONFIGS[selectedChain];
   const visibleRows = compact ? filteredItems.slice(0, 5) : filteredItems.slice(0, 15);
-  const officialItems = BINANCE_ALPHA_UPCOMING?.items || [];
 
   return (
     <div className="cws-panel rounded-2xl p-4 sm:p-5 space-y-4">
@@ -499,37 +497,6 @@ export default function BinanceAlphaRadarCard({ compact = false }) {
           </div>
         </div>
       )}
-
-      {/* Official Verified Announcements Summary + alpha123.uk access note */}
-      <div className="cws-elevated rounded-xl p-3 text-xs space-y-1.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="font-semibold">
-            alpha123.uk 日曆與每日 09:00 掃描狀態（檢查：{BINANCE_ALPHA_UPCOMING?.checkedAt || 'Insufficient Data'}）
-          </span>
-          <a
-            href="https://alpha123.uk/zh/"
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-1 underline font-semibold"
-            style={{ color: 'var(--accent)' }}
-          >
-            開啟 alpha123.uk/zh/ 即時日曆 <ExternalLink className="w-3 h-3" />
-          </a>
-        </div>
-        {officialItems.length > 0 ? (
-          <ul className="list-disc list-inside space-y-1" style={{ color: 'var(--text-secondary)' }}>
-            {officialItems.map((it) => (
-              <li key={it.id}>
-                <strong>{it.symbol}</strong>（{it.token}）— {it.launchTimeUtc8} ｜ {it.source}
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p style={{ color: 'var(--text-muted)' }}>
-            說明：實測 <code className="font-num">alpha123.uk/api/data</code> 受 Cloudflare 反爬蟲防護（伺服器抓取回傳 403 Forbidden），無法透過背景自動繞過驗證；請直接點擊上方「alpha123.uk 中文版」查看今日與即將到來空投表，並搭配本頁「鏈上地址空投雷達」實時監控 <code className="font-num">0x93dE</code> 等地址異動。
-          </p>
-        )}
-      </div>
     </div>
   );
 }

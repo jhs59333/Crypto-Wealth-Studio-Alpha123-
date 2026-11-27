@@ -130,44 +130,66 @@ export default function OverviewTab({ prices, privacyMode }) {
 
     try {
       setNewsSyncMeta((prev) => ({ ...prev, status: 'loading' }));
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 5000);
-      const res = await fetch('https://min-api.cryptocompare.com/data/v2/news/?lang=EN', {
-        signal: controller.signal,
-      });
-      clearTimeout(timeout);
-      if (!res.ok) throw new Error('HTTP error');
-      const json = await res.json();
-      const raw = Array.isArray(json?.Data) ? json.Data.slice(0, 5) : [];
-      const mapped = raw.map((item, idx) => ({
-        id: `live-cc-${item.id || idx}`,
-        category: 'crypto',
-        categoryLabel: '🌐 每小時即時快訊',
-        source: item.source_info?.name || item.source || 'CryptoCompare',
-        publishedAt: new Date((item.published_on || nowMs / 1000) * 1000).toLocaleString('zh-TW', {
-          timeZone: 'Asia/Taipei',
-          month: '2-digit',
-          day: '2-digit',
-          hour: '2-digit',
-          minute: '2-digit',
-          hour12: false,
-        }),
-        tickers: ['$BTC', '$ETH'],
-        sentiment: '中性警戒',
-        title: item.title,
-        transmission: '免金鑰公開 API 每小時自動更新；請對照上方中文精選判讀深水掛單影響。',
-        url: item.url,
-      }));
+      let mapped = [];
+      let sourcesLabel = '';
+
+      // 1. Prefer Vercel serverless /api/live-news (aggregates CoinDesk, Cointelegraph, OKX without CORS)
+      try {
+        const res = await fetch('/api/live-news', { cache: 'no-store', signal: AbortSignal.timeout(6000) });
+        const ct = res.headers.get('content-type') || '';
+        if (res.ok && ct.includes('application/json')) {
+          const json = await res.json();
+          if (Array.isArray(json?.items) && json.items.length > 0) {
+            mapped = json.items;
+            sourcesLabel = Array.isArray(json.sources) ? json.sources.join(' / ') : 'Live RSS';
+          }
+        }
+      } catch {
+        // fallback below when running locally without Vercel serverless
+      }
+
+      // 2. Local dev fallback via CORS-enabled rss2json (CoinDesk RSS)
+      if (mapped.length === 0) {
+        const rssRes = await fetch(
+          'https://api.rss2json.com/v1/api.json?rss_url=https%3A%2F%2Fwww.coindesk.com%2Farc%2Foutboundfeeds%2Frss%2F',
+          { signal: AbortSignal.timeout(6000) }
+        );
+        if (rssRes.ok) {
+          const rssJson = await rssRes.json();
+          const raw = Array.isArray(rssJson?.items) ? rssJson.items.slice(0, 5) : [];
+          mapped = raw.map((item, idx) => ({
+            id: `live-cd-${idx}-${item.pubDate || idx}`,
+            category: 'crypto',
+            categoryLabel: '🌐 每小時即時快訊',
+            source: 'CoinDesk',
+            publishedAt: new Date(item.pubDate || nowMs).toLocaleString('zh-TW', {
+              timeZone: 'Asia/Taipei',
+              month: '2-digit',
+              day: '2-digit',
+              hour: '2-digit',
+              minute: '2-digit',
+              hour12: false,
+            }),
+            tickers: ['$BTC', '$ETH'],
+            sentiment: '中性警戒',
+            title: item.title,
+            transmission: '免金鑰公開 RSS 每小時自動抓取最新頭條；點擊標題可開啟原文並對照中文精選判讀。',
+            url: item.link,
+          }));
+          sourcesLabel = 'CoinDesk';
+        }
+      }
+
       if (mapped.length > 0) {
         setLiveNewsItems(mapped);
         localStorage.setItem('cws_v17_news_fetched_at', String(nowMs));
         localStorage.setItem('cws_v17_live_news_cache', JSON.stringify(mapped));
-        setNewsSyncMeta({ status: 'live-synced', timeLabel: fmtUtc8(nowMs) });
+        setNewsSyncMeta({ status: 'live-synced', timeLabel: fmtUtc8(nowMs), sources: sourcesLabel });
       } else {
-        setNewsSyncMeta({ status: 'fallback', timeLabel: '' });
+        setNewsSyncMeta({ status: 'fallback', timeLabel: '', sources: '' });
       }
     } catch {
-      setNewsSyncMeta({ status: 'fallback', timeLabel: '' });
+      setNewsSyncMeta({ status: 'fallback', timeLabel: '', sources: '' });
     }
   };
 
@@ -249,7 +271,7 @@ export default function OverviewTab({ prices, privacyMode }) {
       newsFilter === 'all'
         ? FALLBACK_CROSS_MARKET_NEWS
         : FALLBACK_CROSS_MARKET_NEWS.filter((n) => n.category === newsFilter);
-    return newsFilter === 'all' || newsFilter === 'crypto' ? [...base, ...liveNewsItems] : base;
+    return newsFilter === 'all' || newsFilter === 'crypto' ? [...liveNewsItems, ...base] : base;
   }, [newsFilter, liveNewsItems]);
 
   const posBtc = PORTFOLIO_BASELINE.positions.BTC;
@@ -275,6 +297,13 @@ export default function OverviewTab({ prices, privacyMode }) {
 
   const btcPnl = btcValue - btcCostBasis;
   const ethPnl = ethValue - ethCostBasis;
+
+  const btcGapQty = Math.max(0, (posBtc.target || 0) - btcTotalHeld);
+  const ethGapQty = Math.max(0, (posEth.target || 0) - ethTotalHeld);
+  const btcGapMarketCost = btcGapQty * btcPrice;
+  const ethGapMarketCost = ethGapQty * ethPrice;
+  const totalGapMarketCost = btcGapMarketCost + ethGapMarketCost;
+  const cashAfterGapBuy = orderCalculations.remainingCashAfterFills - totalGapMarketCost;
 
   const toggleTask = (id) => {
     setTasks((prev) => prev.map((t) => (t.id === id ? { ...t, checked: !t.checked } : t)));
@@ -318,11 +347,19 @@ export default function OverviewTab({ prices, privacyMode }) {
               <div>• OKX 獨立帳戶：RWA 鐵三角 ONDO/HBAR/LINK ${PORTFOLIO_BASELINE.okxDailyDca}/天</div>
             </div>
           </div>
-          <div className="cws-elevated rounded-xl px-3 py-2 text-xs flex items-center justify-between">
-            <span style={{ color: 'var(--text-muted)' }}>扣除模擬已成交後現金</span>
-            <span className="font-num font-bold" style={{ color: 'var(--accent)' }}>
-              {maskValue(privacyMode, `$${orderCalculations.remainingCashAfterFills.toFixed(2)} U`)}
-            </span>
+          <div className="cws-elevated rounded-xl px-3 py-2 text-xs space-y-1">
+            <div className="flex items-center justify-between">
+              <span style={{ color: 'var(--text-muted)' }}>即時市價買齊缺口總需</span>
+              <span className="font-num font-bold" style={{ color: 'var(--warning)' }}>
+                {maskValue(privacyMode, `$${totalGapMarketCost.toFixed(2)} U`)}
+              </span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span style={{ color: 'var(--text-muted)' }}>扣除模擬已成交後現金</span>
+              <span className="font-num font-bold" style={{ color: 'var(--accent)' }}>
+                {maskValue(privacyMode, `$${orderCalculations.remainingCashAfterFills.toFixed(2)} U`)}
+              </span>
+            </div>
           </div>
         </div>
 
@@ -351,11 +388,19 @@ export default function OverviewTab({ prices, privacyMode }) {
               style={{ width: `${Math.min(100, (btcTotalHeld / posBtc.target) * 100)}%`, backgroundColor: 'var(--accent)' }}
             />
           </div>
-          <div className="text-xs flex items-center justify-between">
-            <span style={{ color: 'var(--text-muted)' }}>未實現損益</span>
-            <span className="font-num font-semibold" style={{ color: btcPnl >= 0 ? 'var(--positive)' : 'var(--negative)' }}>
-              {maskValue(privacyMode, `${btcPnl >= 0 ? '+' : ''}$${btcPnl.toFixed(2)} U`)}
-            </span>
+          <div className="text-xs space-y-1">
+            <div className="flex items-center justify-between">
+              <span style={{ color: 'var(--text-muted)' }}>未實現損益</span>
+              <span className="font-num font-semibold" style={{ color: btcPnl >= 0 ? 'var(--positive)' : 'var(--negative)' }}>
+                {maskValue(privacyMode, `${btcPnl >= 0 ? '+' : ''}$${btcPnl.toFixed(2)} U`)}
+              </span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span style={{ color: 'var(--text-muted)' }}>即時補齊缺口 ({btcGapQty.toFixed(5)})</span>
+              <span className="font-num font-semibold" style={{ color: 'var(--warning)' }}>
+                {maskValue(privacyMode, `$${btcGapMarketCost.toFixed(2)} U`)}
+              </span>
+            </div>
           </div>
         </div>
 
@@ -384,11 +429,19 @@ export default function OverviewTab({ prices, privacyMode }) {
               style={{ width: `${Math.min(100, (ethTotalHeld / posEth.target) * 100)}%`, backgroundColor: 'var(--info)' }}
             />
           </div>
-          <div className="text-xs flex items-center justify-between">
-            <span style={{ color: 'var(--text-muted)' }}>未實現損益</span>
-            <span className="font-num font-semibold" style={{ color: ethPnl >= 0 ? 'var(--positive)' : 'var(--negative)' }}>
-              {maskValue(privacyMode, `${ethPnl >= 0 ? '+' : ''}$${ethPnl.toFixed(2)} U`)}
-            </span>
+          <div className="text-xs space-y-1">
+            <div className="flex items-center justify-between">
+              <span style={{ color: 'var(--text-muted)' }}>未實現損益</span>
+              <span className="font-num font-semibold" style={{ color: ethPnl >= 0 ? 'var(--positive)' : 'var(--negative)' }}>
+                {maskValue(privacyMode, `${ethPnl >= 0 ? '+' : ''}$${ethPnl.toFixed(2)} U`)}
+              </span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span style={{ color: 'var(--text-muted)' }}>即時補齊缺口 ({ethGapQty.toFixed(4)})</span>
+              <span className="font-num font-semibold" style={{ color: 'var(--warning)' }}>
+                {maskValue(privacyMode, `$${ethGapMarketCost.toFixed(2)} U`)}
+              </span>
+            </div>
           </div>
         </div>
 
@@ -436,6 +489,15 @@ export default function OverviewTab({ prices, privacyMode }) {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 text-xs">
+            <div className="rounded-xl px-3 py-1.5 bg-amber-500/15 border border-amber-500/30 text-amber-300 font-semibold">
+              <span>即時購買缺口總價：</span>
+              <span className="font-num font-bold">
+                {maskValue(privacyMode, `$${totalGapMarketCost.toFixed(2)} U`)}
+              </span>
+              <span className="ml-1.5 text-[11px] opacity-85">
+                ({cashAfterGapBuy >= 0 ? `買齊後剩 $${cashAfterGapBuy.toFixed(0)} U` : `現金尚缺 $${Math.abs(cashAfterGapBuy).toFixed(0)} U`})
+              </span>
+            </div>
             <div className="cws-elevated rounded-xl px-3 py-1.5">
               <span style={{ color: 'var(--text-muted)' }}>現價一次打完：</span>
               <span className="font-num font-bold">{maskValue(privacyMode, `$${orderCalculations.totalMarketCost.toFixed(2)} U`)}</span>
@@ -593,7 +655,7 @@ export default function OverviewTab({ prices, privacyMode }) {
                 每小時自動更新 · 跨市場焦點快訊
               </h2>
               <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                每 60 分鐘自動抓取免金鑰公開新聞 API，結合關鍵時段中文戰情判讀（
+                每 60 分鐘自動抓取公開 RSS/公告（{newsSyncMeta.sources || 'CoinDesk / OKX'}），結合關鍵時段中文戰情判讀（
                 {newsSyncMeta.status === 'live-synced' || newsSyncMeta.status === 'cached-hourly'
                   ? `最近同步 ${newsSyncMeta.timeLabel || '--:--'} UTC+8`
                   : '已載入中文戰情精選備援'}

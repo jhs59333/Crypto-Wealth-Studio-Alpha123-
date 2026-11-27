@@ -123,6 +123,44 @@ async function loadWorkspaceSnapshot() {
 
 let newsCache = { fetchedAtMs: 0, liveItems: [], liveMode: 'snapshot-only' };
 
+function decodeRssText(str) {
+  return String(str || '')
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&#x27;/g, "'")
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function parseRssFeedItems(xml, sourceName) {
+  const items = [];
+  const matches = xml.match(/<item[\s>][\s\S]*?<\/item>/gi) || [];
+  for (let i = 0; i < matches.length && items.length < 4; i += 1) {
+    const block = matches[i];
+    const titleMatch = block.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+    const linkMatch = block.match(/<link[^>]*>([\s\S]*?)<\/link>/i);
+    const dateMatch = block.match(/<pubDate[^>]*>([\s\S]*?)<\/pubDate>/i);
+    const title = titleMatch ? decodeRssText(titleMatch[1]) : '';
+    if (!title) continue;
+    const ts = dateMatch ? Date.parse(decodeRssText(dateMatch[1])) : Date.now();
+    items.push({
+      id: `rss-${sourceName.toLowerCase()}-${i}-${ts || i}`,
+      source: sourceName,
+      publishedTs: Number.isFinite(ts) ? ts : Date.now(),
+      publishedAt: new Date(Number.isFinite(ts) ? ts : Date.now()).toISOString(),
+      title,
+      categories: 'Crypto',
+      url: linkMatch ? decodeRssText(linkMatch[1]) : '',
+    });
+  }
+  return items;
+}
+
 async function fetchHourlyLiveNews(fallbackNews, force = false) {
   const TTL_MS = 60 * 60 * 1000;
   const nowMs = Date.now();
@@ -135,42 +173,60 @@ async function fetchHourlyLiveNews(fallbackNews, force = false) {
     };
   }
 
-  let liveItems = [];
-  let liveMode = 'snapshot-only';
-  try {
-    const res = await fetch('https://min-api.cryptocompare.com/data/v2/news/?lang=EN', {
+  const tasks = await Promise.allSettled([
+    fetch('https://www.coindesk.com/arc/outboundfeeds/rss/', {
+      headers: { 'User-Agent': 'CryptoWealthStudio/17.0' },
+      signal: AbortSignal.timeout(5000),
+    }).then((r) => (r.ok ? r.text() : '')).then((xml) => parseRssFeedItems(xml, 'CoinDesk')),
+    fetch('https://cointelegraph.com/rss', {
+      headers: { 'User-Agent': 'CryptoWealthStudio/17.0' },
+      signal: AbortSignal.timeout(5000),
+    }).then((r) => (r.ok ? r.text() : '')).then((xml) => parseRssFeedItems(xml, 'Cointelegraph')),
+    fetch('https://www.okx.com/api/v5/support/announcements?page=1', {
       headers: { Accept: 'application/json' },
       signal: AbortSignal.timeout(5000),
-    });
-    if (res.ok) {
-      const json = await res.json();
-      const raw = Array.isArray(json?.Data) ? json.Data.slice(0, 8) : [];
-      liveItems = raw.map((item, idx) => ({
-        id: `live-cc-${item.id || idx}`,
-        source: item.source_info?.name || item.source || 'CryptoCompare',
-        publishedAt: new Date((item.published_on || nowMs / 1000) * 1000).toISOString(),
-        title: item.title || '',
-        categories: item.categories || '',
-        url: item.url || '',
-      }));
-      if (liveItems.length > 0) {
-        liveMode = 'cryptocompare-hourly';
-      }
-    }
-  } catch {
-    // keep snapshot fallback
+    }).then((r) => (r.ok ? r.json() : null)).then((j) =>
+      (j?.data?.[0]?.details || []).slice(0, 2).map((d, idx) => ({
+        id: `okx-${idx}-${d.pTime || idx}`,
+        source: 'OKX Official',
+        publishedTs: Number(d.pTime || nowMs),
+        publishedAt: new Date(Number(d.pTime || nowMs)).toISOString(),
+        title: d.title || '',
+        categories: 'Exchange',
+        url: d.url || '',
+      }))
+    ),
+  ]);
+
+  const liveItems = [];
+  const sources = [];
+  if (tasks[0].status === 'fulfilled' && tasks[0].value.length > 0) {
+    liveItems.push(...tasks[0].value);
+    sources.push('CoinDesk');
   }
+  if (tasks[1].status === 'fulfilled' && tasks[1].value.length > 0) {
+    liveItems.push(...tasks[1].value);
+    sources.push('Cointelegraph');
+  }
+  if (tasks[2].status === 'fulfilled' && tasks[2].value.length > 0) {
+    liveItems.push(...tasks[2].value);
+    sources.push('OKX');
+  }
+
+  liveItems.sort((a, b) => (b.publishedTs || 0) - (a.publishedTs || 0));
+  const trimmed = liveItems.slice(0, 8);
+  const liveMode = trimmed.length > 0 ? sources.join('+') : 'snapshot-only';
 
   newsCache = {
     fetchedAtMs: nowMs,
-    liveItems,
+    liveItems: trimmed,
     liveMode,
   };
 
   return {
     fetchedAt: new Date(nowMs).toISOString(),
     liveMode,
-    liveItems,
+    liveItems: trimmed,
     curatedItems: fallbackNews,
   };
 }
