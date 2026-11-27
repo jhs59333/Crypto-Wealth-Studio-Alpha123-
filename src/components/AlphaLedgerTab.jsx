@@ -19,7 +19,6 @@ import {
   isApplyingRemote,
   notifyLocalDataChanged,
 } from '../utils/gistSync';
-import BinanceAlphaRadarCard from './BinanceAlphaRadarCard';
 
 const STORAGE_KEY = 'cws_v17_alpha_accounts';
 const ACTIVE_ACC_KEY = 'cws_v17_alpha_active_account';
@@ -546,9 +545,6 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
           </button>
         </div>
       </div>
-
-      {/* Binance Alpha Upcoming Token Launches & Exact UTC+8 Schedule */}
-      <BinanceAlphaRadarCard />
 
       {/* Top 5 KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
