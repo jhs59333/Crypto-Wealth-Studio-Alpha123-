@@ -1,0 +1,12 @@
+{
+  "name": "crypto-wealth-studio",
+  "displayName": "Crypto Wealth Studio × Alpha123",
+  "version": "1.0.0",
+  "description": "Antigravity side-pane MCP App for Crypto Wealth Studio × Alpha123: live 6-coin quotes, on-chain Alpha airdrop radar, 4-Agent macro brief, and one-click chat sync.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "打開 Crypto Wealth Studio 側邊欄戰情室",
+    "查詢最新 6 幣即時報價與深水掛單觸價距離",
+    "掃描 Binance Alpha 2.0 Proxy (0x73D8bD) 最新鏈上轉帳並同步 4-Agent 報告"
+  ]
+}

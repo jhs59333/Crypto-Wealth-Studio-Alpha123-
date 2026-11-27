@@ -56,7 +56,7 @@ export default function OverviewTab({ prices, privacyMode }) {
   const [copiedId, setCopiedId] = useState(null);
   const [newsFilter, setNewsFilter] = useState('all');
   const [liveNewsItems, setLiveNewsItems] = useState([]);
-  const [newsSyncMeta, setNewsSyncMeta] = useState({ status: 'fallback', date: '' });
+  const [newsSyncMeta, setNewsSyncMeta] = useState({ status: 'fallback', timeLabel: '' });
   const [tasks, setTasks] = useState(() => {
     try {
       const saved = localStorage.getItem('cws_v17_discipline_tasks');
@@ -101,17 +101,26 @@ export default function OverviewTab({ prices, privacyMode }) {
     return () => window.removeEventListener(CLOUD_APPLIED_EVENT, onCloudApplied);
   }, []);
 
-  // Cross-day detection + optional keyless public news fetch
+  // Hourly auto-refresh (60m TTL) + optional keyless public news fetch
   const fetchLivePublicNews = async (force = false) => {
-    const todayStr = new Date().toISOString().slice(0, 10);
-    const cachedDate = localStorage.getItem('cws_v17_news_date');
+    const NEWS_TTL_MS = 60 * 60 * 1000;
+    const nowMs = Date.now();
+    const fmtUtc8 = (ms) =>
+      new Date(ms).toLocaleTimeString('zh-TW', {
+        timeZone: 'Asia/Taipei',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      });
+
+    const cachedAtRaw = Number(localStorage.getItem('cws_v17_news_fetched_at') || '0');
     const cachedList = localStorage.getItem('cws_v17_live_news_cache');
-    if (!force && cachedDate === todayStr && cachedList) {
+    if (!force && cachedAtRaw > 0 && nowMs - cachedAtRaw < NEWS_TTL_MS && cachedList) {
       try {
         const parsed = JSON.parse(cachedList);
         if (Array.isArray(parsed) && parsed.length > 0) {
           setLiveNewsItems(parsed);
-          setNewsSyncMeta({ status: 'cached-today', date: todayStr });
+          setNewsSyncMeta({ status: 'cached-hourly', timeLabel: fmtUtc8(cachedAtRaw) });
           return;
         }
       } catch {
@@ -120,46 +129,54 @@ export default function OverviewTab({ prices, privacyMode }) {
     }
 
     try {
-      setNewsSyncMeta({ status: 'loading', date: todayStr });
+      setNewsSyncMeta((prev) => ({ ...prev, status: 'loading' }));
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 4000);
+      const timeout = setTimeout(() => controller.abort(), 5000);
       const res = await fetch('https://min-api.cryptocompare.com/data/v2/news/?lang=EN', {
         signal: controller.signal,
       });
       clearTimeout(timeout);
       if (!res.ok) throw new Error('HTTP error');
       const json = await res.json();
-      const raw = Array.isArray(json?.Data) ? json.Data.slice(0, 3) : [];
+      const raw = Array.isArray(json?.Data) ? json.Data.slice(0, 5) : [];
       const mapped = raw.map((item, idx) => ({
         id: `live-cc-${item.id || idx}`,
         category: 'crypto',
-        categoryLabel: '🌐 即時英文快訊',
+        categoryLabel: '🌐 每小時即時快訊',
         source: item.source_info?.name || item.source || 'CryptoCompare',
-        publishedAt: new Date((item.published_on || Date.now() / 1000) * 1000)
-          .toISOString()
-          .slice(0, 16)
-          .replace('T', ' '),
+        publishedAt: new Date((item.published_on || nowMs / 1000) * 1000).toLocaleString('zh-TW', {
+          timeZone: 'Asia/Taipei',
+          month: '2-digit',
+          day: '2-digit',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false,
+        }),
         tickers: ['$BTC', '$ETH'],
         sentiment: '中性警戒',
         title: item.title,
-        transmission: '免金鑰公開 API 跨日抓取頭條；請對照上方 5 則中文精選判讀深水掛單影響。',
+        transmission: '免金鑰公開 API 每小時自動更新；請對照上方中文精選判讀深水掛單影響。',
         url: item.url,
       }));
       if (mapped.length > 0) {
         setLiveNewsItems(mapped);
-        localStorage.setItem('cws_v17_news_date', todayStr);
+        localStorage.setItem('cws_v17_news_fetched_at', String(nowMs));
         localStorage.setItem('cws_v17_live_news_cache', JSON.stringify(mapped));
-        setNewsSyncMeta({ status: 'live-synced', date: todayStr });
+        setNewsSyncMeta({ status: 'live-synced', timeLabel: fmtUtc8(nowMs) });
       } else {
-        setNewsSyncMeta({ status: 'fallback', date: todayStr });
+        setNewsSyncMeta({ status: 'fallback', timeLabel: '' });
       }
     } catch {
-      setNewsSyncMeta({ status: 'fallback', date: todayStr });
+      setNewsSyncMeta({ status: 'fallback', timeLabel: '' });
     }
   };
 
   useEffect(() => {
     fetchLivePublicNews(false);
+    const timer = setInterval(() => {
+      fetchLivePublicNews(false);
+    }, 5 * 60 * 1000);
+    return () => clearInterval(timer);
   }, []);
 
   const btcPrice = prices.BTC?.price ?? 61850;
@@ -573,10 +590,14 @@ export default function OverviewTab({ prices, privacyMode }) {
             <div>
               <h2 className="text-base font-bold flex items-center gap-2">
                 <Newspaper className="w-4 h-4" style={{ color: 'var(--accent)' }} />
-                每日自動更新 · 跨市場 5 則焦點快訊
+                每小時自動更新 · 跨市場焦點快訊
               </h2>
               <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                跨日自動嘗試抓取免金鑰公開新聞 API，並結合每日 09:00 中文精選傳導判讀（{newsSyncMeta.status === 'live-synced' || newsSyncMeta.status === 'cached-today' ? '已同步今日即時頭條' : '已載入中文戰情精選備援'}）
+                每 60 分鐘自動抓取免金鑰公開新聞 API，結合關鍵時段中文戰情判讀（
+                {newsSyncMeta.status === 'live-synced' || newsSyncMeta.status === 'cached-hourly'
+                  ? `最近同步 ${newsSyncMeta.timeLabel || '--:--'} UTC+8`
+                  : '已載入中文戰情精選備援'}
+                ）
               </p>
             </div>
             <button
@@ -624,7 +645,20 @@ export default function OverviewTab({ prices, privacyMode }) {
                     {item.sentiment}
                   </span>
                 </div>
-                <h3 className="text-sm font-semibold leading-snug">{item.title}</h3>
+                <h3 className="text-sm font-semibold leading-snug">
+                  {item.url ? (
+                    <a
+                      href={item.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="hover:underline"
+                    >
+                      {item.title}
+                    </a>
+                  ) : (
+                    item.title
+                  )}
+                </h3>
                 <div className="flex flex-wrap gap-1.5">
                   {item.tickers.map((tk) => (
                     <span key={tk} className="font-num text-[11px] px-1.5 py-0.5 rounded" style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}>

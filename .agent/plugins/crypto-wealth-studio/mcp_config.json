@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "cws": {
+      "command": "node",
+      "args": ["${PLUGIN_ROOT}/server/index.mjs", "--data-dir=${PLUGIN_ROOT}/.data"],
+      "env": {
+        "CWS_WORKSPACE_ROOT": "d:/Gemini Crypto"
+      }
+    }
+  }
+}
