@@ -14,7 +14,7 @@
 
 2. **產出當日 4-Agent 總經智庫存檔**：
    - 在 `src/data/marketSnapshot.js` 的 `FOUR_AGENT_ARCHIVES` 新增當日日期鍵（例如 `'YYYY-MM-DD'`），保留既有歷史日期存檔。
-   - 完整填入 `agent4`（9 大章節，確保情境權重總和為 `100%`）與 `agents`（`dove` / `hawk` / `neutral` 三方獨立報告與 Confidence 評級），並更新 `MACRO_CHECKLIST_10`、`SNAPSHOT_META.updatedAt` 與 `SNAPSHOT_META.bearMarketDay`。
+   - 完整填入 `agent4`（9 大章節，確保情境權重總和為 `100%`）與 `agents`（`dove` / `hawk` / `neutral` 三方獨立報告與 Confidence 評級），並更新 `MACRO_CHECKLIST_10`、`SNAPSHOT_META.baselineDate`（當日日期 `YYYY/MM/DD`）、`SNAPSHOT_META.updatedAt` 與 `SNAPSHOT_META.bearMarketDay`（同步檢查 Header 顯示的 `戰情基準 ｜ 數據同步 ｜ 熊市第 N 天` 是否皆已更新至當日）。
 
 3. **驗證並推送 GitHub（自動觸發 Vercel 同步更新）**：
    - 執行 `npm run build` 確認 0 錯誤。

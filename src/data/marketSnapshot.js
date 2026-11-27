@@ -7,7 +7,7 @@
 export const SNAPSHOT_META = {
   version: 'v17.0',
   updatedAt: '2026-11-27 11:40 (UTC+8)',
-  baselineDate: '2026/11/25',
+  baselineDate: '2026/11/27',
   bearMarketDay: 417,
 };
 
