@@ -161,6 +161,21 @@ function parseRssFeedItems(xml, sourceName) {
   return items;
 }
 
+async function translateTitleZhTw(text) {
+  const raw = String(text || '').trim();
+  if (!raw || /[\u4e00-\u9fff]/.test(raw)) return raw;
+  try {
+    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=zh-TW&dt=t&q=${encodeURIComponent(raw)}`;
+    const res = await fetch(url, { signal: AbortSignal.timeout(4000) });
+    if (!res.ok) return raw;
+    const json = await res.json();
+    const parts = Array.isArray(json?.[0]) ? json[0].map((s) => s?.[0] || '').join('') : '';
+    return parts.trim() || raw;
+  } catch {
+    return raw;
+  }
+}
+
 async function fetchHourlyLiveNews(fallbackNews, force = false) {
   const TTL_MS = 60 * 60 * 1000;
   const nowMs = Date.now();
@@ -173,48 +188,43 @@ async function fetchHourlyLiveNews(fallbackNews, force = false) {
     };
   }
 
+  const gQuery = encodeURIComponent('比特幣 OR 以太幣 OR 聯準會 OR 美股');
   const tasks = await Promise.allSettled([
+    fetch('https://www.blocktempo.com/feed/', {
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; CryptoWealthStudio/17.0)' },
+      signal: AbortSignal.timeout(5500),
+    }).then((r) => (r.ok ? r.text() : '')).then((xml) => parseRssFeedItems(xml, '動區動趨')),
+    fetch('https://abmedia.io/feed', {
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; CryptoWealthStudio/17.0)' },
+      signal: AbortSignal.timeout(5500),
+    }).then((r) => (r.ok ? r.text() : '')).then((xml) => parseRssFeedItems(xml, '鏈新聞')),
+    fetch(`https://news.google.com/rss/search?q=${gQuery}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant`, {
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; CryptoWealthStudio/17.0)' },
+      signal: AbortSignal.timeout(5500),
+    }).then((r) => (r.ok ? r.text() : '')).then((xml) => parseRssFeedItems(xml, 'Google財經')),
     fetch('https://www.coindesk.com/arc/outboundfeeds/rss/', {
-      headers: { 'User-Agent': 'CryptoWealthStudio/17.0' },
-      signal: AbortSignal.timeout(5000),
-    }).then((r) => (r.ok ? r.text() : '')).then((xml) => parseRssFeedItems(xml, 'CoinDesk')),
-    fetch('https://cointelegraph.com/rss', {
-      headers: { 'User-Agent': 'CryptoWealthStudio/17.0' },
-      signal: AbortSignal.timeout(5000),
-    }).then((r) => (r.ok ? r.text() : '')).then((xml) => parseRssFeedItems(xml, 'Cointelegraph')),
-    fetch('https://www.okx.com/api/v5/support/announcements?page=1', {
-      headers: { Accept: 'application/json' },
-      signal: AbortSignal.timeout(5000),
-    }).then((r) => (r.ok ? r.json() : null)).then((j) =>
-      (j?.data?.[0]?.details || []).slice(0, 2).map((d, idx) => ({
-        id: `okx-${idx}-${d.pTime || idx}`,
-        source: 'OKX Official',
-        publishedTs: Number(d.pTime || nowMs),
-        publishedAt: new Date(Number(d.pTime || nowMs)).toISOString(),
-        title: d.title || '',
-        categories: 'Exchange',
-        url: d.url || '',
-      }))
-    ),
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; CryptoWealthStudio/17.0)' },
+      signal: AbortSignal.timeout(5500),
+    }).then((r) => (r.ok ? r.text() : '')).then((xml) => parseRssFeedItems(xml, 'CoinDesk(譯)')),
   ]);
 
-  const liveItems = [];
+  const rawItems = [];
   const sources = [];
-  if (tasks[0].status === 'fulfilled' && tasks[0].value.length > 0) {
-    liveItems.push(...tasks[0].value);
-    sources.push('CoinDesk');
-  }
-  if (tasks[1].status === 'fulfilled' && tasks[1].value.length > 0) {
-    liveItems.push(...tasks[1].value);
-    sources.push('Cointelegraph');
-  }
-  if (tasks[2].status === 'fulfilled' && tasks[2].value.length > 0) {
-    liveItems.push(...tasks[2].value);
-    sources.push('OKX');
-  }
+  const names = ['動區動趨', '鏈新聞', 'Google財經', 'CoinDesk'];
+  tasks.forEach((t, idx) => {
+    if (t.status === 'fulfilled' && t.value.length > 0) {
+      rawItems.push(...t.value);
+      sources.push(names[idx]);
+    }
+  });
 
-  liveItems.sort((a, b) => (b.publishedTs || 0) - (a.publishedTs || 0));
-  const trimmed = liveItems.slice(0, 8);
+  rawItems.sort((a, b) => (b.publishedTs || 0) - (a.publishedTs || 0));
+  const trimmed = await Promise.all(
+    rawItems.slice(0, 8).map(async (item) => ({
+      ...item,
+      title: await translateTitleZhTw(item.title),
+    }))
+  );
   const liveMode = trimmed.length > 0 ? sources.join('+') : 'snapshot-only';
 
   newsCache = {

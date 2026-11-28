@@ -7,6 +7,7 @@ function decodeEntities(str) {
     .replace(/&quot;/g, '"')
     .replace(/&#39;/g, "'")
     .replace(/&#x27;/g, "'")
+    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
     .replace(/<[^>]+>/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -18,10 +19,61 @@ function extractTag(block, tag) {
   return m ? decodeEntities(m[1]) : '';
 }
 
-function parseRssItems(xml, sourceName, defaultCategory = 'crypto') {
+function hasChinese(text) {
+  return /[\u4e00-\u9fff]/.test(String(text || ''));
+}
+
+async function translateToZhTw(text) {
+  const raw = String(text || '').trim();
+  if (!raw || hasChinese(raw)) return raw;
+  try {
+    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=zh-TW&dt=t&q=${encodeURIComponent(raw)}`;
+    const res = await fetch(url, { signal: AbortSignal.timeout(4000) });
+    if (!res.ok) return raw;
+    const json = await res.json();
+    const parts = Array.isArray(json?.[0]) ? json[0].map((seg) => seg?.[0] || '').join('') : '';
+    return parts.trim() || raw;
+  } catch {
+    return raw;
+  }
+}
+
+function classifyNews(title) {
+  const t = String(title || '');
+  if (/聯準會|Fed|FOMC|利率|降息|升息|通膨|CPI|PCE|非農|美債|殖利率|美元|原油|油價|黃金|關稅/i.test(t)) {
+    return { category: 'macro', categoryLabel: '🏦 總經央行' };
+  }
+  if (/美股|那斯達克|納斯達克|標普|S&P|Nasdaq|輝達|NVIDIA|蘋果|微軟|特斯拉|AI股|半導體|道瓊/i.test(t)) {
+    return { category: 'tech', categoryLabel: '📈 美股科技' };
+  }
+  return { category: 'crypto', categoryLabel: '🪙 加密快訊' };
+}
+
+function detectSentiment(title) {
+  const t = String(title || '');
+  if (/大漲|飆|反彈|創新高|流入|買盤|突破|通過|利多|回溫|強彈/i.test(t)) return '偏多';
+  if (/暴跌|重挫|失血|流出|跌破|遇襲|升溫|警告|風險|清算|凍結|駭/i.test(t)) return '偏空';
+  return '中性警戒';
+}
+
+function detectTickers(title) {
+  const t = String(title || '');
+  const found = [];
+  if (/比特幣|BTC|Bitcoin/i.test(t)) found.push('$BTC');
+  if (/以太幣|以太坊|ETH|Ethereum/i.test(t)) found.push('$ETH');
+  if (/ETF|IBIT|ETHA/i.test(t)) found.push('$ETF');
+  if (/美股|標普|S&P|SPX/i.test(t)) found.push('$SPX');
+  if (/那斯達克|Nasdaq|NDX/i.test(t)) found.push('$NDX');
+  if (/聯準會|Fed|利率|美債|US10Y/i.test(t)) found.push('$US10Y');
+  if (/油價|原油|Brent/i.test(t)) found.push('$OIL');
+  if (/幣安|Binance|Alpha/i.test(t)) found.push('$BNB');
+  return found.length > 0 ? found.slice(0, 3) : ['$CRYPTO'];
+}
+
+function parseRssItems(xml, sourceName, maxCount = 4) {
   const items = [];
   const itemMatches = xml.match(/<item[\s>][\s\S]*?<\/item>/gi) || [];
-  for (let i = 0; i < itemMatches.length && items.length < 6; i += 1) {
+  for (let i = 0; i < itemMatches.length && items.length < maxCount; i += 1) {
     const block = itemMatches[i];
     const title = extractTag(block, 'title');
     const link = extractTag(block, 'link');
@@ -29,9 +81,7 @@ function parseRssItems(xml, sourceName, defaultCategory = 'crypto') {
     if (!title) continue;
     const ts = pubDate ? Date.parse(pubDate) : Date.now();
     items.push({
-      id: `rss-${sourceName.toLowerCase().replace(/\s+/g, '-')}-${i}-${ts || i}`,
-      category: defaultCategory,
-      categoryLabel: '🌐 每小時即時快訊',
+      id: `rss-${sourceName.toLowerCase().replace(/[^a-z0-9]/g, '')}-${i}-${ts || i}`,
       source: sourceName,
       publishedTs: Number.isFinite(ts) ? ts : Date.now(),
       publishedAt: new Date(Number.isFinite(ts) ? ts : Date.now()).toLocaleString('zh-TW', {
@@ -42,27 +92,24 @@ function parseRssItems(xml, sourceName, defaultCategory = 'crypto') {
         minute: '2-digit',
         hour12: false,
       }),
-      tickers: ['$BTC', '$ETH'],
-      sentiment: '中性警戒',
-      title,
-      transmission: '免金鑰公開 RSS 每小時自動抓取最新頭條；點擊標題可開啟原文並對照中文精選判讀。',
+      rawTitle: title,
       url: link || '',
     });
   }
   return items;
 }
 
-async function fetchRssFeed(url, sourceName, category = 'crypto') {
+async function fetchRssFeed(url, sourceName, maxCount = 4) {
   const res = await fetch(url, {
     headers: {
-      'User-Agent': 'CryptoWealthStudio/17.0',
+      'User-Agent': 'Mozilla/5.0 (compatible; CryptoWealthStudio/17.0)',
       Accept: 'application/rss+xml, application/xml, text/xml, */*',
     },
-    signal: AbortSignal.timeout(5000),
+    signal: AbortSignal.timeout(5500),
   });
   if (!res.ok) throw new Error(`${sourceName} HTTP ${res.status}`);
   const xml = await res.text();
-  return parseRssItems(xml, sourceName, category);
+  return parseRssItems(xml, sourceName, maxCount);
 }
 
 async function fetchOkxAnnouncements() {
@@ -73,13 +120,11 @@ async function fetchOkxAnnouncements() {
   if (!res.ok) throw new Error(`OKX HTTP ${res.status}`);
   const json = await res.json();
   const details = json?.data?.[0]?.details || [];
-  return details.slice(0, 3).map((d, i) => {
+  return details.slice(0, 2).map((d, i) => {
     const ts = Number(d.pTime || Date.now());
     return {
       id: `okx-ann-${ts}-${i}`,
-      category: 'crypto',
-      categoryLabel: '📢 交易所公告',
-      source: 'OKX Official',
+      source: 'OKX 官方公告',
       publishedTs: Number.isFinite(ts) ? ts : Date.now(),
       publishedAt: new Date(Number.isFinite(ts) ? ts : Date.now()).toLocaleString('zh-TW', {
         timeZone: 'Asia/Taipei',
@@ -89,45 +134,69 @@ async function fetchOkxAnnouncements() {
         minute: '2-digit',
         hour12: false,
       }),
-      tickers: ['$OKX', '$CRYPTO'],
-      sentiment: '中性警戒',
-      title: d.title || '',
-      transmission: 'OKX 官方最新公告即時同步，協助追蹤新幣上線與平台規則異動。',
+      rawTitle: d.title || '',
       url: d.url || '',
     };
   });
 }
 
 export default async function handler(req, res) {
-  res.setHeader('Cache-Control', 's-maxage=300, stale-while-revalidate=600');
+  const isForce = String(req?.query?.force || '') === '1';
+  res.setHeader(
+    'Cache-Control',
+    isForce ? 'no-store' : 's-maxage=300, stale-while-revalidate=600'
+  );
 
+  const googleZhQuery = encodeURIComponent('比特幣 OR 以太幣 OR 聯準會 OR 美股');
   const tasks = await Promise.allSettled([
-    fetchRssFeed('https://www.coindesk.com/arc/outboundfeeds/rss/', 'CoinDesk'),
-    fetchRssFeed('https://cointelegraph.com/rss', 'Cointelegraph'),
+    fetchRssFeed('https://www.blocktempo.com/feed/', '動區動趨 BlockTempo', 4),
+    fetchRssFeed('https://abmedia.io/feed', '鏈新聞 ABMedia', 3),
+    fetchRssFeed(
+      `https://news.google.com/rss/search?q=${googleZhQuery}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant`,
+      'Google 新聞財經',
+      3
+    ),
+    fetchRssFeed('https://www.coindesk.com/arc/outboundfeeds/rss/', 'CoinDesk (譯)', 2),
     fetchOkxAnnouncements(),
   ]);
 
-  const combined = [];
+  const rawCombined = [];
   const activeSources = [];
+  const labels = ['動區動趨', '鏈新聞', 'Google財經', 'CoinDesk', 'OKX公告'];
 
-  if (tasks[0].status === 'fulfilled' && tasks[0].value.length > 0) {
-    combined.push(...tasks[0].value.slice(0, 3));
-    activeSources.push('CoinDesk');
-  }
-  if (tasks[1].status === 'fulfilled' && tasks[1].value.length > 0) {
-    combined.push(...tasks[1].value.slice(0, 3));
-    activeSources.push('Cointelegraph');
-  }
-  if (tasks[2].status === 'fulfilled' && tasks[2].value.length > 0) {
-    combined.push(...tasks[2].value.slice(0, 2));
-    activeSources.push('OKX');
-  }
+  tasks.forEach((t, idx) => {
+    if (t.status === 'fulfilled' && Array.isArray(t.value) && t.value.length > 0) {
+      rawCombined.push(...t.value);
+      activeSources.push(labels[idx]);
+    }
+  });
 
-  combined.sort((a, b) => (b.publishedTs || 0) - (a.publishedTs || 0));
+  rawCombined.sort((a, b) => (b.publishedTs || 0) - (a.publishedTs || 0));
+  const topRaw = rawCombined.slice(0, 8);
+
+  const translatedItems = await Promise.all(
+    topRaw.map(async (item) => {
+      const zhTitle = await translateToZhTw(item.rawTitle);
+      const cls = classifyNews(zhTitle);
+      return {
+        id: item.id,
+        category: cls.category,
+        categoryLabel: cls.categoryLabel,
+        source: item.source,
+        publishedTs: item.publishedTs,
+        publishedAt: item.publishedAt,
+        tickers: detectTickers(zhTitle),
+        sentiment: detectSentiment(zhTitle),
+        title: zhTitle,
+        transmission: '每小時自動彙整繁體中文財經／加密快訊（英文來源已自動中文化）；點擊標題可開啟原文。',
+        url: item.url,
+      };
+    })
+  );
 
   return res.status(200).json({
     fetchedAt: new Date().toISOString(),
     sources: activeSources,
-    items: combined.slice(0, 8),
+    items: translatedItems,
   });
 }

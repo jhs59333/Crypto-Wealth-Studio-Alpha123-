@@ -100,9 +100,11 @@ export default function OverviewTab({ prices, privacyMode }) {
     return () => window.removeEventListener(CLOUD_APPLIED_EVENT, onCloudApplied);
   }, []);
 
-  // Hourly auto-refresh (60m TTL) + optional keyless public news fetch
+  // Hourly auto-refresh (60m TTL) + Chinese-first keyless live news fetch
   const fetchLivePublicNews = async (force = false) => {
     const NEWS_TTL_MS = 60 * 60 * 1000;
+    const CACHE_TIME_KEY = 'cws_v17_news_fetched_at_zh_v2';
+    const CACHE_DATA_KEY = 'cws_v17_live_news_cache_zh_v2';
     const nowMs = Date.now();
     const fmtUtc8 = (ms) =>
       new Date(ms).toLocaleTimeString('zh-TW', {
@@ -112,14 +114,18 @@ export default function OverviewTab({ prices, privacyMode }) {
         hour12: false,
       });
 
-    const cachedAtRaw = Number(localStorage.getItem('cws_v17_news_fetched_at') || '0');
-    const cachedList = localStorage.getItem('cws_v17_live_news_cache');
+    const cachedAtRaw = Number(localStorage.getItem(CACHE_TIME_KEY) || '0');
+    const cachedList = localStorage.getItem(CACHE_DATA_KEY);
     if (!force && cachedAtRaw > 0 && nowMs - cachedAtRaw < NEWS_TTL_MS && cachedList) {
       try {
         const parsed = JSON.parse(cachedList);
         if (Array.isArray(parsed) && parsed.length > 0) {
           setLiveNewsItems(parsed);
-          setNewsSyncMeta({ status: 'cached-hourly', timeLabel: fmtUtc8(cachedAtRaw) });
+          setNewsSyncMeta({
+            status: 'cached-hourly',
+            timeLabel: fmtUtc8(cachedAtRaw),
+            sources: '動區 / 鏈新聞 / Google財經',
+          });
           return;
         }
       } catch {
@@ -132,35 +138,36 @@ export default function OverviewTab({ prices, privacyMode }) {
       let mapped = [];
       let sourcesLabel = '';
 
-      // 1. Prefer Vercel serverless /api/live-news (aggregates CoinDesk, Cointelegraph, OKX without CORS)
+      // 1. Prefer Vercel serverless /api/live-news (Chinese RSS + auto-translated English sources)
       try {
-        const res = await fetch('/api/live-news', { cache: 'no-store', signal: AbortSignal.timeout(6000) });
+        const endpoint = force ? '/api/live-news?force=1' : '/api/live-news';
+        const res = await fetch(endpoint, { cache: 'no-store', signal: AbortSignal.timeout(7000) });
         const ct = res.headers.get('content-type') || '';
         if (res.ok && ct.includes('application/json')) {
           const json = await res.json();
           if (Array.isArray(json?.items) && json.items.length > 0) {
             mapped = json.items;
-            sourcesLabel = Array.isArray(json.sources) ? json.sources.join(' / ') : 'Live RSS';
+            sourcesLabel = Array.isArray(json.sources) ? json.sources.join(' / ') : '即時中文快訊';
           }
         }
       } catch {
         // fallback below when running locally without Vercel serverless
       }
 
-      // 2. Local dev fallback via CORS-enabled rss2json (CoinDesk RSS)
+      // 2. Local dev fallback via CORS-enabled rss2json (BlockTempo zh-TW RSS)
       if (mapped.length === 0) {
         const rssRes = await fetch(
-          'https://api.rss2json.com/v1/api.json?rss_url=https%3A%2F%2Fwww.coindesk.com%2Farc%2Foutboundfeeds%2Frss%2F',
+          'https://api.rss2json.com/v1/api.json?rss_url=https%3A%2F%2Fwww.blocktempo.com%2Ffeed%2F',
           { signal: AbortSignal.timeout(6000) }
         );
         if (rssRes.ok) {
           const rssJson = await rssRes.json();
-          const raw = Array.isArray(rssJson?.items) ? rssJson.items.slice(0, 5) : [];
+          const raw = Array.isArray(rssJson?.items) ? rssJson.items.slice(0, 6) : [];
           mapped = raw.map((item, idx) => ({
-            id: `live-cd-${idx}-${item.pubDate || idx}`,
+            id: `live-bt-${idx}-${item.pubDate || idx}`,
             category: 'crypto',
-            categoryLabel: '🌐 每小時即時快訊',
-            source: 'CoinDesk',
+            categoryLabel: '🪙 中文即時快訊',
+            source: '動區動趨 BlockTempo',
             publishedAt: new Date(item.pubDate || nowMs).toLocaleString('zh-TW', {
               timeZone: 'Asia/Taipei',
               month: '2-digit',
@@ -172,17 +179,17 @@ export default function OverviewTab({ prices, privacyMode }) {
             tickers: ['$BTC', '$ETH'],
             sentiment: '中性警戒',
             title: item.title,
-            transmission: '免金鑰公開 RSS 每小時自動抓取最新頭條；點擊標題可開啟原文並對照中文精選判讀。',
+            transmission: '繁體中文 RSS 每小時自動抓取最新頭條；點擊標題可開啟原文。',
             url: item.link,
           }));
-          sourcesLabel = 'CoinDesk';
+          sourcesLabel = '動區動趨';
         }
       }
 
       if (mapped.length > 0) {
         setLiveNewsItems(mapped);
-        localStorage.setItem('cws_v17_news_fetched_at', String(nowMs));
-        localStorage.setItem('cws_v17_live_news_cache', JSON.stringify(mapped));
+        localStorage.setItem(CACHE_TIME_KEY, String(nowMs));
+        localStorage.setItem(CACHE_DATA_KEY, JSON.stringify(mapped));
         setNewsSyncMeta({ status: 'live-synced', timeLabel: fmtUtc8(nowMs), sources: sourcesLabel });
       } else {
         setNewsSyncMeta({ status: 'fallback', timeLabel: '', sources: '' });
@@ -266,11 +273,14 @@ export default function OverviewTab({ prices, privacyMode }) {
   };
 
   const filteredNews = useMemo(() => {
-    const base =
+    const combined =
       newsFilter === 'all'
-        ? FALLBACK_CROSS_MARKET_NEWS
-        : FALLBACK_CROSS_MARKET_NEWS.filter((n) => n.category === newsFilter);
-    return newsFilter === 'all' || newsFilter === 'crypto' ? [...liveNewsItems, ...base] : base;
+        ? [...liveNewsItems, ...FALLBACK_CROSS_MARKET_NEWS]
+        : [
+            ...liveNewsItems.filter((n) => (n.category || 'crypto') === newsFilter),
+            ...FALLBACK_CROSS_MARKET_NEWS.filter((n) => n.category === newsFilter),
+          ];
+    return combined;
   }, [newsFilter, liveNewsItems]);
 
   const posBtc = PORTFOLIO_BASELINE.positions.BTC;
@@ -651,7 +661,7 @@ export default function OverviewTab({ prices, privacyMode }) {
                 每小時自動更新 · 跨市場焦點快訊
               </h2>
               <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                每 60 分鐘自動抓取公開 RSS/公告（{newsSyncMeta.sources || 'CoinDesk / OKX'}），結合關鍵時段中文戰情判讀（
+                每 60 分鐘自動抓取最新中文快訊（{newsSyncMeta.sources || '動區 / 鏈新聞 / Google財經'}），英文來源自動中文化（
                 {newsSyncMeta.status === 'live-synced' || newsSyncMeta.status === 'cached-hourly'
                   ? `最近同步 ${newsSyncMeta.timeLabel || '--:--'} UTC+8`
                   : '已載入中文戰情精選備援'}
