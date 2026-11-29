@@ -170,7 +170,7 @@ export default function HeaderAndRadar({
 
   return (
     <header
-      className="lg:sticky lg:top-0 z-30 border-b"
+      className="relative z-30 border-b"
       style={{ backgroundColor: 'var(--bg-app)', borderColor: 'var(--border-subtle)' }}
     >
       <div className="max-w-[1440px] mx-auto px-3 sm:px-5 pt-3 pb-2 space-y-3">
