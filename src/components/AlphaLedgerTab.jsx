@@ -1,6 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Calendar,
+  Check,
+  ChevronDown,
+  ChevronUp,
   Cloud,
   Coins,
   Download,
@@ -22,9 +25,55 @@ import {
 
 const STORAGE_KEY = 'cws_v17_alpha_accounts';
 const ACTIVE_ACC_KEY = 'cws_v17_alpha_active_account';
+const AUTO_BAL_KEY = 'cws_v17_alpha_auto_balance';
 
 const POWER2_AMOUNTS = [4096, 8192, 16384, 32768, 65536, 131072, 262144];
 const WEEKDAY_LABELS = ['日', '一', '二', '三', '四', '五', '六'];
+
+function csvCell(v) {
+  const s = String(v ?? '');
+  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+function computeAccountRolling15(acc, anchorDate, autoBalanceUnlogged) {
+  const entries = acc?.entries || {};
+  const hasAnyEntry = Object.keys(entries).length > 0;
+  let grossPts = 0;
+  let totalDeducted = 0;
+  let expiringTomorrowPts = 0;
+
+  for (let offset = 0; offset < 15; offset += 1) {
+    const d = new Date(anchorDate);
+    d.setDate(anchorDate.getDate() - offset);
+    const key = formatDateKey(d.getFullYear(), d.getMonth() + 1, d.getDate());
+    const e = entries[key];
+    let dayGross = 0;
+    let dayDeduct = 0;
+
+    if (e) {
+      const eff = Number(e.actualVolume || 0) * (Number(e.multiplier) || 1);
+      const tPts = calcTradePts(eff);
+      const bPts = Number(e.balancePts ?? acc.defaultBalancePts ?? 0);
+      dayGross = eff > 0 ? tPts + bPts : bPts;
+      dayDeduct = Number(e.claimDeductPts || 0);
+    } else if (autoBalanceUnlogged && hasAnyEntry) {
+      dayGross = Number(acc.defaultBalancePts ?? 0);
+    }
+
+    grossPts += dayGross;
+    totalDeducted += dayDeduct;
+    if (offset === 14) {
+      expiringTomorrowPts = dayGross - dayDeduct;
+    }
+  }
+
+  return {
+    netPts: grossPts - totalDeducted,
+    grossPts,
+    totalDeducted,
+    expiringTomorrowPts,
+  };
+}
 
 function getDaysInMonth(year, month1Based) {
   return new Date(year, month1Based, 0).getDate();
@@ -69,6 +118,7 @@ function buildDemoEntries(year, month1Based) {
       multiplier: 4,
       balancePts: 2,
       wearCost: 3.4,
+      claimDeductPts: d === prevDays ? 15 : 0,
       airdropName: d === prevDays ? 'ALPHA-INIT' : '',
       airdropIncome: d === prevDays ? 48.0 : 0,
     };
@@ -86,6 +136,7 @@ function buildDemoEntries(year, month1Based) {
       multiplier: mult,
       balancePts: 2,
       wearCost: Number((actualVol * 0.00021).toFixed(2)),
+      claimDeductPts: isDrop ? 15 : 0,
       airdropName: isDrop ? (d === 6 ? 'SIGN' : d === 14 ? 'PORT3' : 'SOON') : '',
       airdropIncome: isDrop ? (d === 22 ? 68.5 : 54.0) : 0,
     };
@@ -122,9 +173,19 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
   const [modalDay, setModalDay] = useState(null);
   const [newAccName, setNewAccName] = useState('');
   const [showNewAccForm, setShowNewAccForm] = useState(false);
+  const [renamingAccId, setRenamingAccId] = useState(null);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [autoBalanceUnlogged, setAutoBalanceUnlogged] = useState(() => {
+    return localStorage.getItem(AUTO_BAL_KEY) === 'true';
+  });
+  const [matrixOpen, setMatrixOpen] = useState(() => accounts.length > 1);
   const fileInputRef = useRef(null);
   const accountsMountedRef = useRef(false);
   const activeAccMountedRef = useRef(false);
+
+  useEffect(() => {
+    localStorage.setItem(AUTO_BAL_KEY, String(autoBalanceUnlogged));
+  }, [autoBalanceUnlogged]);
 
   useEffect(() => {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(accounts));
@@ -183,7 +244,9 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
       const effectiveVolume = actualVolume * multiplier;
       const tradePts = calcTradePts(effectiveVolume);
       const balancePts = entry ? Number(entry.balancePts ?? activeAccount.defaultBalancePts) : 0;
-      const totalPts = entry && actualVolume > 0 ? tradePts + balancePts : entry ? balancePts : 0;
+      const grossPts = entry && actualVolume > 0 ? tradePts + balancePts : entry ? balancePts : 0;
+      const claimDeductPts = entry ? Number(entry.claimDeductPts || 0) : 0;
+      const totalPts = grossPts - claimDeductPts;
       const wearCost = Number(entry?.wearCost || 0);
       const airdropIncome = Number(entry?.airdropIncome || 0);
       const netProfit = airdropIncome - wearCost;
@@ -200,6 +263,8 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
         effectiveVolume,
         tradePts,
         balancePts,
+        grossPts,
+        claimDeductPts,
         totalPts,
         wearCost,
         airdropIncome,
@@ -214,6 +279,7 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
     let totalActualVol = 0;
     let totalEffectiveVol = 0;
     let totalPts = 0;
+    let totalDeductedPts = 0;
     let totalWear = 0;
     let totalAirdrop = 0;
     let airdropCount = 0;
@@ -223,9 +289,10 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
       totalActualVol += slot.actualVolume;
       totalEffectiveVol += slot.effectiveVolume;
       totalPts += slot.totalPts;
+      totalDeductedPts += slot.claimDeductPts;
       totalWear += slot.wearCost;
       totalAirdrop += slot.airdropIncome;
-      if (slot.airdropIncome > 0 || slot.airdropName) airdropCount += 1;
+      if (slot.airdropIncome > 0 || slot.airdropName || slot.claimDeductPts > 0) airdropCount += 1;
     }
 
     const wearBps = totalActualVol > 0 ? (totalWear / totalActualVol) * 10000 : 0;
@@ -235,6 +302,7 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
       totalActualVol,
       totalEffectiveVol,
       totalPts,
+      totalDeductedPts,
       totalWear,
       wearBps,
       totalAirdrop,
@@ -243,29 +311,89 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
     };
   }, [daySlots31]);
 
-  // Cross-month 15-day rolling points calculation
-  const rolling15Pts = useMemo(() => {
+  // Cross-month 15-day rolling points calculation (with -15 claim deduction & T-14 expiring warning)
+  const rolling15Info = useMemo(() => {
     const isCurrentMonth =
       yearNum === now.getFullYear() && monthNum === now.getMonth() + 1;
     const anchorDate = isCurrentMonth
       ? new Date(yearNum, monthNum - 1, now.getDate())
       : new Date(yearNum, monthNum - 1, validDaysInMonth);
+    const anchorDateKey = formatDateKey(
+      anchorDate.getFullYear(),
+      anchorDate.getMonth() + 1,
+      anchorDate.getDate()
+    );
+    const stats = computeAccountRolling15(activeAccount, anchorDate, autoBalanceUnlogged);
+    return {
+      ...stats,
+      anchorDateKey,
+      isCurrentMonth,
+    };
+  }, [activeAccount, yearNum, monthNum, validDaysInMonth, autoBalanceUnlogged]);
 
-    let sum = 0;
-    for (let offset = 0; offset < 15; offset++) {
-      const d = new Date(anchorDate);
-      d.setDate(anchorDate.getDate() - offset);
-      const key = formatDateKey(d.getFullYear(), d.getMonth() + 1, d.getDate());
-      const e = activeAccount.entries[key];
-      if (e) {
-        const eff = Number(e.actualVolume || 0) * (e.multiplier || 1);
-        const tPts = calcTradePts(eff);
-        const bPts = Number(e.balancePts ?? activeAccount.defaultBalancePts ?? 0);
-        sum += eff > 0 ? tPts + bPts : bPts;
+  // All-account matrix + cumulative all-time ROI
+  const allAccountMatrix = useMemo(() => {
+    const todayAnchor = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const monthPrefix = `${selectedMonth}-`;
+    const rows = accounts.map((acc) => {
+      const entries = acc.entries || {};
+      const todayEntry = entries[todayKey];
+      const todayDone = Boolean(todayEntry && Number(todayEntry.actualVolume || 0) > 0);
+      const r15 = computeAccountRolling15(acc, todayAnchor, autoBalanceUnlogged);
+
+      let monthNetProfit = 0;
+      let allTimeWear = 0;
+      let allTimeAirdrop = 0;
+      let allTimeAirdropCount = 0;
+
+      for (const [dk, e] of Object.entries(entries)) {
+        const wear = Number(e?.wearCost || 0);
+        const drop = Number(e?.airdropIncome || 0);
+        allTimeWear += wear;
+        allTimeAirdrop += drop;
+        if (drop > 0 || e?.airdropName || Number(e?.claimDeductPts || 0) > 0) {
+          allTimeAirdropCount += 1;
+        }
+        if (dk.startsWith(monthPrefix)) {
+          monthNetProfit += drop - wear;
+        }
       }
-    }
-    return sum;
-  }, [activeAccount, yearNum, monthNum, validDaysInMonth]);
+
+      return {
+        id: acc.id,
+        name: acc.name,
+        todayDone,
+        rolling15Net: r15.netPts,
+        expiringTomorrow: r15.expiringTomorrowPts,
+        monthNetProfit,
+        allTimeWear,
+        allTimeAirdrop,
+        allTimeAirdropCount,
+        allTimeNetProfit: allTimeAirdrop - allTimeWear,
+      };
+    });
+
+    const totals = rows.reduce(
+      (acc, r) => ({
+        todayDoneCount: acc.todayDoneCount + (r.todayDone ? 1 : 0),
+        monthNetProfit: acc.monthNetProfit + r.monthNetProfit,
+        allTimeWear: acc.allTimeWear + r.allTimeWear,
+        allTimeAirdrop: acc.allTimeAirdrop + r.allTimeAirdrop,
+        allTimeAirdropCount: acc.allTimeAirdropCount + r.allTimeAirdropCount,
+        allTimeNetProfit: acc.allTimeNetProfit + r.allTimeNetProfit,
+      }),
+      {
+        todayDoneCount: 0,
+        monthNetProfit: 0,
+        allTimeWear: 0,
+        allTimeAirdrop: 0,
+        allTimeAirdropCount: 0,
+        allTimeNetProfit: 0,
+      }
+    );
+
+    return { rows, totals };
+  }, [accounts, selectedMonth, todayKey, autoBalanceUnlogged]);
 
   const updateEntry = (dateKey, patch) => {
     if (!dateKey) return;
@@ -277,6 +405,7 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
           multiplier: 4,
           balancePts: acc.defaultBalancePts ?? 2,
           wearCost: 0,
+          claimDeductPts: 0,
           airdropName: '',
           airdropIncome: 0,
         };
@@ -329,12 +458,40 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
 
   const handleDeleteAccount = (id) => {
     if (accounts.length <= 1) return;
+    const targetAcc = accounts.find((a) => a.id === id);
+    if (
+      !window.confirm(
+        `確定要刪除帳號「${targetAcc?.name || id}」及其所有記帳紀錄嗎？此動作會同步更新雲端備份。`
+      )
+    ) {
+      return;
+    }
     const remaining = accounts.filter((a) => a.id !== id);
     setAccounts(remaining);
     if (activeAccId === id) setActiveAccId(remaining[0].id);
   };
 
+  const handleRenameSubmit = (e) => {
+    e.preventDefault();
+    const trimmed = renameDraft.trim();
+    if (!trimmed || !renamingAccId) {
+      setRenamingAccId(null);
+      return;
+    }
+    setAccounts((prev) =>
+      prev.map((acc) => (acc.id === renamingAccId ? { ...acc, name: trimmed } : acc))
+    );
+    setRenamingAccId(null);
+  };
+
   const handleLoadDemo = () => {
+    if (
+      !window.confirm(
+        `確定要在「${activeAccount.name}」載入 ${selectedMonth} 示範數據嗎？這會覆蓋本月及上月底對應日期的紀錄。`
+      )
+    ) {
+      return;
+    }
     const demo = buildDemoEntries(yearNum, monthNum);
     setAccounts((prev) =>
       prev.map((acc) =>
@@ -364,12 +521,37 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
     reader.onload = (ev) => {
       try {
         const parsed = JSON.parse(String(ev.target?.result || ''));
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          setAccounts(parsed);
-          setActiveAccId(parsed[0].id);
+        const isValid =
+          Array.isArray(parsed) &&
+          parsed.length > 0 &&
+          parsed.every(
+            (acc) =>
+              acc &&
+              typeof acc.id === 'string' &&
+              typeof acc.name === 'string' &&
+              acc.entries &&
+              typeof acc.entries === 'object' &&
+              !Array.isArray(acc.entries)
+          );
+        if (!isValid) {
+          window.alert('JSON 格式不符：必須為包含 id、name、entries 的帳號陣列。');
+          return;
         }
+        const entryCount = parsed.reduce(
+          (sum, acc) => sum + Object.keys(acc.entries || {}).length,
+          0
+        );
+        if (
+          !window.confirm(
+            `確定要還原這份備份嗎？（共 ${parsed.length} 個帳號、${entryCount} 筆紀錄，將取代目前本機所有帳號資料）`
+          )
+        ) {
+          return;
+        }
+        setAccounts(parsed);
+        setActiveAccId(parsed[0].id);
       } catch {
-        // ignore invalid json
+        window.alert('無法解析 JSON 檔案，請確認備份檔未損毀。');
       }
     };
     reader.readAsText(file);
@@ -377,7 +559,21 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
   };
 
   const handleExportCsv = () => {
-    const header = ['日期', '星期', '倍率', '實刷額', '有效刷量', '交易分', '餘額分', '總積分', '磨損U', '空投項目', '空投收入U', '當日淨利U'];
+    const header = [
+      '日期',
+      '星期',
+      '倍率',
+      '實刷額',
+      '有效刷量',
+      '交易分',
+      '餘額分',
+      '領獎扣分',
+      '淨積分',
+      '磨損U',
+      '空投項目',
+      '空投收入U',
+      '當日淨利U',
+    ];
     const rows = daySlots31
       .filter((s) => s.isValid)
       .map((s) => [
@@ -388,13 +584,14 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
         s.effectiveVolume,
         s.tradePts,
         s.balancePts,
+        s.claimDeductPts,
         s.totalPts,
         s.wearCost,
         s.airdropName,
         s.airdropIncome,
         s.netProfit.toFixed(2),
       ]);
-    const csv = [header, ...rows].map((r) => r.join(',')).join('\n');
+    const csv = [header, ...rows].map((r) => r.map(csvCell).join(',')).join('\n');
     const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -414,10 +611,11 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
     if (!slot.isValid) return;
     setModalDay(slot.day);
     setModalDraft({
-      actualVolume: slot.actualVolume || 16384,
+      actualVolume: slot.entry ? Number(slot.entry.actualVolume ?? 0) : 16384,
       multiplier: slot.multiplier || 4,
       balancePts: slot.entry ? slot.balancePts : activeAccount.defaultBalancePts ?? 2,
       wearCost: slot.wearCost || 0,
+      claimDeductPts: slot.entry ? Number(slot.entry.claimDeductPts || 0) : 0,
       airdropName: slot.airdropName || '',
       airdropIncome: slot.airdropIncome || 0,
     });
@@ -430,6 +628,7 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
       multiplier: Number(modalDraft.multiplier) || 1,
       balancePts: Number(modalDraft.balancePts) || 0,
       wearCost: Number(modalDraft.wearCost) || 0,
+      claimDeductPts: Number(modalDraft.claimDeductPts) || 0,
       airdropName: modalDraft.airdropName || '',
       airdropIncome: Number(modalDraft.airdropIncome) || 0,
     });
@@ -446,28 +645,72 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
           </span>
           {accounts.map((acc) => (
             <div key={acc.id} className="inline-flex items-center">
-              <button
-                type="button"
-                onClick={() => setActiveAccId(acc.id)}
-                className="px-3 py-1.5 rounded-xl text-xs font-semibold transition"
-                style={
-                  acc.id === activeAccount.id
-                    ? { backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }
-                    : { backgroundColor: 'var(--bg-elevated)', color: 'var(--text-secondary)' }
-                }
-              >
-                {acc.name}
-              </button>
-              {accounts.length > 1 && acc.id === activeAccount.id && (
-                <button
-                  type="button"
-                  onClick={() => handleDeleteAccount(acc.id)}
-                  title="刪除此帳號"
-                  className="ml-1 p-1 rounded hover:opacity-75"
-                  style={{ color: 'var(--text-muted)' }}
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
+              {renamingAccId === acc.id ? (
+                <form onSubmit={handleRenameSubmit} className="inline-flex items-center gap-1">
+                  <input
+                    type="text"
+                    value={renameDraft}
+                    onChange={(e) => setRenameDraft(e.target.value)}
+                    autoFocus
+                    className="cws-input rounded-lg px-2 py-1 text-xs w-28"
+                  />
+                  <button
+                    type="submit"
+                    title="確認更名"
+                    className="p-1 rounded"
+                    style={{ color: 'var(--positive)' }}
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRenamingAccId(null)}
+                    className="p-1 rounded"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </form>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setActiveAccId(acc.id)}
+                    className="px-3 py-1.5 rounded-xl text-xs font-semibold transition"
+                    style={
+                      acc.id === activeAccount.id
+                        ? { backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }
+                        : { backgroundColor: 'var(--bg-elevated)', color: 'var(--text-secondary)' }
+                    }
+                  >
+                    {acc.name}
+                  </button>
+                  {acc.id === activeAccount.id && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRenamingAccId(acc.id);
+                        setRenameDraft(acc.name);
+                      }}
+                      title="重新命名此帳號"
+                      className="ml-1 p-1 rounded hover:opacity-75"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                  {accounts.length > 1 && acc.id === activeAccount.id && (
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteAccount(acc.id)}
+                      title="刪除此帳號"
+                      className="ml-0.5 p-1 rounded hover:opacity-75"
+                      style={{ color: 'var(--negative)' }}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </>
               )}
             </div>
           ))}
@@ -499,6 +742,17 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
+          <label
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl cws-elevated cursor-pointer"
+            title="開啟後，近 15 日滾動積分中未手動存檔的日子會自動計入該帳號預設餘額分"
+          >
+            <input
+              type="checkbox"
+              checked={autoBalanceUnlogged}
+              onChange={(e) => setAutoBalanceUnlogged(e.target.checked)}
+            />
+            <span>未登錄日補預設餘額分</span>
+          </label>
           <input
             type="month"
             value={selectedMonth}
@@ -546,17 +800,158 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
         </div>
       </div>
 
+      {/* All-Account Overview Matrix & Cumulative All-Time ROI */}
+      <div className="cws-panel rounded-2xl p-4 space-y-3">
+        <button
+          type="button"
+          onClick={() => setMatrixOpen((v) => !v)}
+          className="w-full flex flex-wrap items-center justify-between gap-2 text-left"
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-sm font-bold flex items-center gap-2">
+              <Users className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+              全帳號總覽矩陣 & 歷史累計 ROI（{accounts.length} 帳號）
+            </span>
+            <span className="font-num text-xs px-2 py-0.5 rounded-full cws-elevated">
+              今日已刷 {allAccountMatrix.totals.todayDoneCount}/{accounts.length}
+            </span>
+            <span
+              className="font-num text-xs font-bold px-2 py-0.5 rounded-full"
+              style={{
+                backgroundColor:
+                  allAccountMatrix.totals.allTimeNetProfit >= 0
+                    ? 'rgba(52, 211, 153, 0.14)'
+                    : 'rgba(251, 113, 133, 0.14)',
+                color:
+                  allAccountMatrix.totals.allTimeNetProfit >= 0
+                    ? 'var(--positive)'
+                    : 'var(--negative)',
+              }}
+            >
+              歷史累計總淨利 {mask(`${allAccountMatrix.totals.allTimeNetProfit >= 0 ? '+' : ''}$${allAccountMatrix.totals.allTimeNetProfit.toFixed(2)} U`)}
+            </span>
+          </div>
+          <span className="inline-flex items-center gap-1 text-xs" style={{ color: 'var(--text-muted)' }}>
+            {matrixOpen ? '收合矩陣' : '展開矩陣'}
+            {matrixOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+          </span>
+        </button>
+
+        {matrixOpen && (
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs border-collapse">
+              <thead>
+                <tr className="border-b" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
+                  <th className="py-2 px-2 text-left">帳號</th>
+                  <th className="py-2 px-2 text-center">今日進度</th>
+                  <th className="py-2 px-2 text-right">今日 15 日淨積分</th>
+                  <th className="py-2 px-2 text-right">明日過期 (T-14)</th>
+                  <th className="py-2 px-2 text-right">{selectedMonth} 淨利</th>
+                  <th className="py-2 px-2 text-right">累計空投</th>
+                  <th className="py-2 px-2 text-right">累計磨損</th>
+                  <th className="py-2 px-2 text-right">歷史累計總淨利</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
+                {allAccountMatrix.rows.map((r) => {
+                  const isActive = r.id === activeAccount.id;
+                  return (
+                    <tr
+                      key={r.id}
+                      onClick={() => setActiveAccId(r.id)}
+                      className="cursor-pointer hover:bg-white/[0.03] transition"
+                      style={isActive ? { backgroundColor: 'var(--accent-soft)' } : undefined}
+                    >
+                      <td className="py-2 px-2 font-semibold">
+                        {r.name} {isActive && <span className="text-[10px] ml-1" style={{ color: 'var(--accent)' }}>● 當前</span>}
+                      </td>
+                      <td className="py-2 px-2 text-center">
+                        <span
+                          className={`text-[10px] px-2 py-0.5 rounded-full font-semibold ${
+                            r.todayDone
+                              ? 'bg-emerald-500/15 text-emerald-400'
+                              : 'bg-amber-500/15 text-amber-300'
+                          }`}
+                        >
+                          {r.todayDone ? '今日已刷' : '待刷'}
+                        </span>
+                      </td>
+                      <td className="py-2 px-2 text-right font-num font-bold" style={{ color: 'var(--accent)' }}>
+                        {r.rolling15Net} 分
+                      </td>
+                      <td className="py-2 px-2 text-right font-num" style={{ color: r.expiringTomorrow > 0 ? 'var(--warning)' : 'var(--text-muted)' }}>
+                        {r.expiringTomorrow > 0 ? `-${r.expiringTomorrow} 分` : '0'}
+                      </td>
+                      <td
+                        className="py-2 px-2 text-right font-num font-semibold"
+                        style={{ color: r.monthNetProfit >= 0 ? 'var(--positive)' : 'var(--negative)' }}
+                      >
+                        {mask(`${r.monthNetProfit >= 0 ? '+' : ''}$${r.monthNetProfit.toFixed(2)}`)}
+                      </td>
+                      <td className="py-2 px-2 text-right font-num" style={{ color: 'var(--positive)' }}>
+                        {mask(`+$${r.allTimeAirdrop.toFixed(2)}`)} ({r.allTimeAirdropCount}次)
+                      </td>
+                      <td className="py-2 px-2 text-right font-num" style={{ color: 'var(--negative)' }}>
+                        {mask(`-$${r.allTimeWear.toFixed(2)}`)}
+                      </td>
+                      <td
+                        className="py-2 px-2 text-right font-num font-bold"
+                        style={{ color: r.allTimeNetProfit >= 0 ? 'var(--positive)' : 'var(--negative)' }}
+                      >
+                        {mask(`${r.allTimeNetProfit >= 0 ? '+' : ''}$${r.allTimeNetProfit.toFixed(2)} U`)}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+              {accounts.length > 1 && (
+                <tfoot>
+                  <tr className="border-t-2 font-bold" style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-elevated)' }}>
+                    <td className="py-2 px-2">全帳號合計</td>
+                    <td className="py-2 px-2 text-center font-num">{allAccountMatrix.totals.todayDoneCount}/{accounts.length}</td>
+                    <td colSpan={2} />
+                    <td
+                      className="py-2 px-2 text-right font-num"
+                      style={{ color: allAccountMatrix.totals.monthNetProfit >= 0 ? 'var(--positive)' : 'var(--negative)' }}
+                    >
+                      {mask(`${allAccountMatrix.totals.monthNetProfit >= 0 ? '+' : ''}$${allAccountMatrix.totals.monthNetProfit.toFixed(2)}`)}
+                    </td>
+                    <td className="py-2 px-2 text-right font-num" style={{ color: 'var(--positive)' }}>
+                      {mask(`+$${allAccountMatrix.totals.allTimeAirdrop.toFixed(2)}`)}
+                    </td>
+                    <td className="py-2 px-2 text-right font-num" style={{ color: 'var(--negative)' }}>
+                      {mask(`-$${allAccountMatrix.totals.allTimeWear.toFixed(2)}`)}
+                    </td>
+                    <td
+                      className="py-2 px-2 text-right font-num"
+                      style={{ color: allAccountMatrix.totals.allTimeNetProfit >= 0 ? 'var(--positive)' : 'var(--negative)' }}
+                    >
+                      {mask(`${allAccountMatrix.totals.allTimeNetProfit >= 0 ? '+' : ''}$${allAccountMatrix.totals.allTimeNetProfit.toFixed(2)} U`)}
+                    </td>
+                  </tr>
+                </tfoot>
+              )}
+            </table>
+          </div>
+        )}
+      </div>
+
       {/* Top 5 KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
         <div className="cws-card rounded-2xl p-4 space-y-1">
           <div className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
-            近 15 日滾動積分（跨月精算）
+            {rolling15Info.isCurrentMonth
+              ? '近 15 日滾動淨積分'
+              : `15 日滾動淨積分 (截至 ${rolling15Info.anchorDateKey})`}
           </div>
           <div className="font-num text-2xl font-bold" style={{ color: 'var(--accent)' }}>
-            {rolling15Pts} <span className="text-xs font-normal">分</span>
+            {rolling15Info.netPts} <span className="text-xs font-normal">分</span>
           </div>
-          <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-            自動回溯跨月連續 15 日積分
+          <div className="text-[11px] font-num" style={{ color: 'var(--text-muted)' }}>
+            毛分 {rolling15Info.grossPts} · 領獎扣 -{rolling15Info.totalDeducted} ｜ 明日過期{' '}
+            <span style={{ color: rolling15Info.expiringTomorrowPts > 0 ? 'var(--warning)' : 'inherit' }}>
+              {rolling15Info.expiringTomorrowPts > 0 ? `-${rolling15Info.expiringTomorrowPts}` : '0'} 分
+            </span>
           </div>
         </div>
 
@@ -715,7 +1110,11 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
                       <div className="flex justify-between font-num">
                         <span style={{ color: 'var(--text-muted)' }}>積分</span>
                         <span className="font-bold" style={{ color: 'var(--accent)' }}>
-                          {slot.tradePts}+{slot.balancePts}={slot.totalPts}
+                          {slot.tradePts}+{slot.balancePts}
+                          {slot.claimDeductPts > 0 && (
+                            <span style={{ color: 'var(--negative)' }}>-{slot.claimDeductPts}</span>
+                          )}
+                          ={slot.totalPts}
                         </span>
                       </div>
                       <div className="flex justify-between font-num">
@@ -758,6 +1157,7 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
                   <th className="py-2 px-2 text-right">實刷額 (U)</th>
                   <th className="py-2 px-2 text-right">有效刷量</th>
                   <th className="py-2 px-2 text-center">交易+餘額分</th>
+                  <th className="py-2 px-2 text-center">領獎扣分</th>
                   <th className="py-2 px-2 text-right">磨損 (U)</th>
                   <th className="py-2 px-2 text-left">空投項目</th>
                   <th className="py-2 px-2 text-right">空投收入 (U)</th>
@@ -771,7 +1171,7 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
                     return (
                       <tr key={slot.day} className="opacity-45" style={{ backgroundColor: 'var(--bg-input)' }}>
                         <td className="py-2 px-2 font-num font-bold">{slot.day}</td>
-                        <td colSpan={10} className="py-2 px-2 text-center" style={{ color: 'var(--text-muted)' }}>
+                        <td colSpan={11} className="py-2 px-2 text-center" style={{ color: 'var(--text-muted)' }}>
                           非本月日期（鎖定）
                         </td>
                       </tr>
@@ -823,6 +1223,18 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
                           />
                           <span>= {slot.entry ? slot.totalPts : activeAccount.defaultBalancePts}</span>
                         </div>
+                      </td>
+                      <td className="py-1.5 px-2 text-center">
+                        <input
+                          type="number"
+                          min="0"
+                          step="15"
+                          value={slot.claimDeductPts || ''}
+                          placeholder="0"
+                          onChange={(e) => updateEntry(slot.dateKey, { claimDeductPts: Number(e.target.value) || 0 })}
+                          className="cws-input rounded px-1.5 py-0.5 w-14 text-center font-num"
+                          style={slot.claimDeductPts > 0 ? { color: 'var(--negative)' } : undefined}
+                        />
                       </td>
                       <td className="py-1.5 px-2 text-right">
                         <input
@@ -883,6 +1295,9 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
                   <td className="py-2.5 px-2 text-right font-num">{mask(`$${monthlyStats.totalActualVol.toLocaleString('en-US')}`)}</td>
                   <td className="py-2.5 px-2 text-right font-num">{mask(`$${monthlyStats.totalEffectiveVol.toLocaleString('en-US')}`)}</td>
                   <td className="py-2.5 px-2 text-center font-num" style={{ color: 'var(--accent)' }}>{monthlyStats.totalPts} 分</td>
+                  <td className="py-2.5 px-2 text-center font-num" style={{ color: 'var(--negative)' }}>
+                    {monthlyStats.totalDeductedPts > 0 ? `-${monthlyStats.totalDeductedPts}` : '0'}
+                  </td>
                   <td className="py-2.5 px-2 text-right font-num" style={{ color: 'var(--negative)' }}>
                     {mask(`-$${monthlyStats.totalWear.toFixed(2)}`)} ({monthlyStats.wearBps.toFixed(2)}‱)
                   </td>
@@ -1025,8 +1440,8 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
               </div>
             </div>
 
-            {/* Wear & Airdrop */}
-            <div className="grid grid-cols-3 gap-2.5 text-xs">
+            {/* Wear, Claim Deduction & Airdrop */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
               <div>
                 <label className="block mb-1 font-semibold" style={{ color: 'var(--text-secondary)' }}>
                   當日磨損 (U)
@@ -1038,6 +1453,28 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
                   onChange={(e) => setModalDraft((d) => ({ ...d, wearCost: Number(e.target.value) || 0 }))}
                   className="cws-input rounded-xl px-2.5 py-2 w-full font-num"
                 />
+              </div>
+              <div>
+                <label className="block mb-1 font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                  領獎扣分
+                </label>
+                <div className="flex gap-1">
+                  {[0, 15, 30].map((pts) => (
+                    <button
+                      key={pts}
+                      type="button"
+                      onClick={() => setModalDraft((d) => ({ ...d, claimDeductPts: pts }))}
+                      className="flex-1 py-2 rounded-xl font-num font-bold text-xs"
+                      style={
+                        modalDraft.claimDeductPts === pts
+                          ? { backgroundColor: pts > 0 ? 'var(--negative)' : 'var(--accent)', color: pts > 0 ? '#fff' : 'var(--accent-contrast)' }
+                          : { backgroundColor: 'var(--bg-elevated)', color: 'var(--text-secondary)' }
+                      }
+                    >
+                      {pts === 0 ? '0' : `-${pts}`}
+                    </button>
+                  ))}
+                </div>
               </div>
               <div>
                 <label className="block mb-1 font-semibold" style={{ color: 'var(--text-secondary)' }}>

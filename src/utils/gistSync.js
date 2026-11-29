@@ -69,11 +69,13 @@ export function collectLocalSyncPayload() {
   const accounts = safeParseJson(localStorage.getItem('cws_v17_alpha_accounts'), null);
   const activeAccount = localStorage.getItem('cws_v17_alpha_active_account') || 'acc-main';
   const simulatedFills = safeParseJson(localStorage.getItem('cws_v17_simulated_fills'), {});
+  const portfolioState = safeParseJson(localStorage.getItem('cws_v17_portfolio_state'), null);
+  const alertConfig = safeParseJson(localStorage.getItem('cws_v17_alert_config'), null);
   const disciplineTasks = safeParseJson(
     localStorage.getItem('cws_v17_discipline_tasks'),
     DEFAULT_DISCIPLINE_TASKS
   );
-  const theme = localStorage.getItem('cws_v17_theme') || 'forest';
+  const theme = localStorage.getItem('cws_v17_theme') || 'cyber';
   const privacyMode = localStorage.getItem('cws_v17_privacy_mode') === 'true';
 
   const updatedAt = getLocalUpdatedAt() || new Date().toISOString();
@@ -84,6 +86,8 @@ export function collectLocalSyncPayload() {
       cws_v17_alpha_accounts: accounts,
       cws_v17_alpha_active_account: activeAccount,
       cws_v17_simulated_fills: simulatedFills,
+      cws_v17_portfolio_state: portfolioState,
+      cws_v17_alert_config: alertConfig,
       cws_v17_discipline_tasks: disciplineTasks,
       cws_v17_theme: theme,
       cws_v17_privacy_mode: privacyMode,
@@ -112,6 +116,12 @@ export function applyCloudSyncData(cloudPayload) {
     if (d.cws_v17_simulated_fills && typeof d.cws_v17_simulated_fills === 'object') {
       localStorage.setItem('cws_v17_simulated_fills', JSON.stringify(d.cws_v17_simulated_fills));
     }
+    if (d.cws_v17_portfolio_state && typeof d.cws_v17_portfolio_state === 'object') {
+      localStorage.setItem('cws_v17_portfolio_state', JSON.stringify(d.cws_v17_portfolio_state));
+    }
+    if (d.cws_v17_alert_config && typeof d.cws_v17_alert_config === 'object') {
+      localStorage.setItem('cws_v17_alert_config', JSON.stringify(d.cws_v17_alert_config));
+    }
     if (Array.isArray(d.cws_v17_discipline_tasks)) {
       localStorage.setItem('cws_v17_discipline_tasks', JSON.stringify(d.cws_v17_discipline_tasks));
     }
@@ -126,10 +136,10 @@ export function applyCloudSyncData(cloudPayload) {
     }
     window.dispatchEvent(new CustomEvent(CLOUD_APPLIED_EVENT, { detail: d }));
   } finally {
-    // Allow microtask/effects in the same tick to observe applyingRemoteCount
+    // Allow slow mobile re-renders/effects to complete before re-enabling local change events
     setTimeout(() => {
       applyingRemoteCount = Math.max(0, applyingRemoteCount - 1);
-    }, 50);
+    }, 300);
   }
 }
 

@@ -14,6 +14,7 @@ import {
   ETF_AND_ONCHAIN,
   ETF_DAILY_FLOW_TABLE,
   MACRO_ANCHORS,
+  SNAPSHOT_META,
   TIMELINE_CATALYSTS,
   US_STOCK_HEADLINES,
 } from '../data/marketSnapshot';
@@ -33,8 +34,16 @@ function flowColor(val) {
   return 'var(--text-secondary)';
 }
 
+function getBaselineMonthLabel() {
+  const m = String(SNAPSHOT_META?.baselineDate || '').match(/^\d{4}\/(\d{1,2})\/\d{1,2}$/);
+  return m ? `${Number(m[1])} 月累計` : '當月累計';
+}
+
 export default function MacroEtfTab() {
   const [etfTab, setEtfTab] = useState('btc');
+  const monthLabel = getBaselineMonthLabel();
+  const btcMonthlyFlow = ETF_AND_ONCHAIN.btcEtfMonthlyFlow ?? ETF_AND_ONCHAIN.btcEtfNovFlow;
+  const ethMonthlyFlow = ETF_AND_ONCHAIN.ethEtfMonthlyFlow ?? ETF_AND_ONCHAIN.ethEtfNovFlow;
   const bearProgressPct = Math.min(
     100,
     Math.round((ETF_AND_ONCHAIN.bearMarketDay / ETF_AND_ONCHAIN.bearCycleTotalAvgDays) * 100)
@@ -52,7 +61,7 @@ export default function MacroEtfTab() {
             美股 × 總經 6 大定價錨（Cross-Asset Pricing Anchors）
           </h2>
           <span className="text-xs px-2.5 py-1 rounded-full cws-elevated" style={{ color: 'var(--text-secondary)' }}>
-            公開市場基準 · 每日 09:00 同步
+            公開市場基準 · {SNAPSHOT_META?.updatedAt || '每日 09:00 同步'}
           </span>
         </div>
 
@@ -172,10 +181,10 @@ export default function MacroEtfTab() {
           {/* BTC ETF */}
           <div className="cws-card rounded-xl p-4 space-y-1.5">
             <div className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
-              美國現貨 BTC ETF（11 月累計）
+              美國現貨 BTC ETF（{monthLabel}）
             </div>
             <div className="font-num text-2xl font-bold" style={{ color: 'var(--negative)' }}>
-              {ETF_AND_ONCHAIN.btcEtfNovFlow}
+              {btcMonthlyFlow}
             </div>
             <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
               最近單日淨流向：<span className="font-num font-semibold">{ETF_AND_ONCHAIN.btcEtfLatestDay}</span>
@@ -185,10 +194,10 @@ export default function MacroEtfTab() {
           {/* ETH ETF */}
           <div className="cws-card rounded-xl p-4 space-y-1.5">
             <div className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
-              美國現貨 ETH ETF（11 月累計）
+              美國現貨 ETH ETF（{monthLabel}）
             </div>
             <div className="font-num text-2xl font-bold" style={{ color: 'var(--negative)' }}>
-              {ETF_AND_ONCHAIN.ethEtfNovFlow}
+              {ethMonthlyFlow}
             </div>
             <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
               最近單日淨流向：<span className="font-num font-semibold">{ETF_AND_ONCHAIN.ethEtfLatestDay}</span>
@@ -266,7 +275,7 @@ export default function MacroEtfTab() {
             />
           </div>
           <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-            熊市進入後段（第 400+ 天）且情緒落至極度恐慌（11）時，歷史上為分批吸籌高勝率區，但仍須防範 ETF 贖回潮引發的最後一跌。
+            熊市進入後段（第 400+ 天）且情緒落至極度恐慌（{ETF_AND_ONCHAIN.fearGreedIndex}）時，歷史上為分批吸籌高勝率區，但仍須防範 ETF 贖回潮引發的最後一跌。
           </p>
         </div>
 
@@ -376,7 +385,7 @@ export default function MacroEtfTab() {
                     {formatFlowM(totalRecentM)}
                   </td>
                   <td colSpan={4} className="py-2 px-2 text-[11px] font-normal" style={{ color: 'var(--text-muted)' }}>
-                    註：美股 ETF 流向採 T+1 結算公布（例如 11/25 數據於台灣時間 11/26 下午前彙總完成）；遇美股休市日顯示無交易。
+                    註：美股 ETF 流向採 T+1 結算公布（當日數據於台灣時間隔日下午前彙總完成）；遇美股休市日顯示無交易。
                   </td>
                 </tr>
               </tfoot>

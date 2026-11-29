@@ -227,11 +227,19 @@ async function fetchHourlyLiveNews(fallbackNews, force = false) {
   );
   const liveMode = trimmed.length > 0 ? sources.join('+') : 'snapshot-only';
 
-  newsCache = {
-    fetchedAtMs: nowMs,
-    liveItems: trimmed,
-    liveMode,
-  };
+  if (trimmed.length > 0) {
+    newsCache = {
+      fetchedAtMs: nowMs,
+      liveItems: trimmed,
+      liveMode,
+    };
+  } else {
+    newsCache = {
+      fetchedAtMs: 0,
+      liveItems: [],
+      liveMode: 'snapshot-only',
+    };
+  }
 
   return {
     fetchedAt: new Date(nowMs).toISOString(),
@@ -312,6 +320,10 @@ async function fetchLiveQuotes(coinsConfig) {
       }
     }
   } catch {
+    // fall through to OKX REST fallback
+  }
+
+  if (liveMode !== 'binance-rest') {
     try {
       const okxRes = await fetch('https://www.okx.com/api/v5/market/tickers?instType=SPOT', {
         headers: { Accept: 'application/json' },

@@ -6,8 +6,8 @@ function shortDay(dateStr) {
   return m ? `${m[1]}/${m[2]}` : dateStr;
 }
 
-function formatFlowLabel(val) {
-  if (val === null || val === undefined) return '休市';
+function formatFlowLabel(val, status) {
+  if (val === null || val === undefined) return status === '休市' ? '休市' : '待結算';
   if (val === 0) return '$0';
   const sign = val > 0 ? '+' : '-';
   return `${sign}$${Math.abs(val).toFixed(Math.abs(val) >= 100 ? 0 : 1)}M`;
@@ -17,8 +17,8 @@ export default function EtfFlowChart({ rows, etfTab, formatFlowM, flowColor }) {
   // Reverse so chart reads chronologically left (oldest) -> right (newest)
   const chronoRows = useMemo(() => [...rows].reverse(), [rows]);
   const [selectedDate, setSelectedDate] = useState(() => {
-    const latestTrade = rows.find((r) => r.status !== '休市');
-    return latestTrade?.date || rows[0]?.date || '';
+    const latestTrade = rows.find((r) => typeof r.totalM === 'number');
+    return latestTrade?.date || rows.find((r) => r.status !== '休市')?.date || rows[0]?.date || '';
   });
 
   const stats = useMemo(() => {
@@ -51,6 +51,7 @@ export default function EtfFlowChart({ rows, etfTab, formatFlowM, flowColor }) {
 
   const activeRow =
     chronoRows.find((r) => r.date === selectedDate) ||
+    chronoRows.find((r) => typeof r.totalM === 'number') ||
     chronoRows.find((r) => r.status !== '休市') ||
     chronoRows[chronoRows.length - 1];
 
@@ -124,8 +125,10 @@ export default function EtfFlowChart({ rows, etfTab, formatFlowM, flowColor }) {
               {chronoRows.map((row) => {
                 const isHoliday = row.status === '休市';
                 const val = row.totalM;
+                const isPending = !isHoliday && typeof val !== 'number';
                 const isPos = typeof val === 'number' && val > 0;
                 const isNeg = typeof val === 'number' && val < 0;
+                const isZero = typeof val === 'number' && val === 0;
                 const isSelected = activeRow?.date === row.date;
 
                 const posBarPx = isPos
@@ -155,7 +158,7 @@ export default function EtfFlowChart({ rows, etfTab, formatFlowM, flowColor }) {
                       {isPos && (
                         <>
                           <span className="font-num text-[10px] font-bold mb-1 whitespace-nowrap" style={{ color: 'var(--positive)' }}>
-                            {formatFlowLabel(val)}
+                            {formatFlowLabel(val, row.status)}
                           </span>
                           <div
                             className="w-6 sm:w-8 rounded-t-md transition-all duration-300"
@@ -163,9 +166,20 @@ export default function EtfFlowChart({ rows, etfTab, formatFlowM, flowColor }) {
                           />
                         </>
                       )}
-                      {isHoliday && (
-                        <span className="text-[10px] px-1.5 py-0.5 rounded mb-1 border border-dashed" style={{ color: 'var(--text-muted)', borderColor: 'var(--border-strong)' }}>
-                          休市
+                      {isZero && (
+                        <span className="font-num text-[10px] font-bold mb-1 whitespace-nowrap" style={{ color: 'var(--text-secondary)' }}>
+                          $0
+                        </span>
+                      )}
+                      {(isHoliday || isPending) && (
+                        <span
+                          className="text-[10px] px-1.5 py-0.5 rounded mb-1 border border-dashed whitespace-nowrap"
+                          style={{
+                            color: isPending ? 'var(--warning)' : 'var(--text-muted)',
+                            borderColor: isPending ? 'rgba(245, 158, 11, 0.45)' : 'var(--border-strong)',
+                          }}
+                        >
+                          {isHoliday ? '休市' : '待結算'}
                         </span>
                       )}
                     </div>
@@ -182,7 +196,7 @@ export default function EtfFlowChart({ rows, etfTab, formatFlowM, flowColor }) {
                             style={{ height: `${negBarPx}px`, backgroundColor: 'var(--negative)' }}
                           />
                           <span className="font-num text-[10px] font-bold mt-1 whitespace-nowrap" style={{ color: 'var(--negative)' }}>
-                            {formatFlowLabel(val)}
+                            {formatFlowLabel(val, row.status)}
                           </span>
                         </>
                       )}

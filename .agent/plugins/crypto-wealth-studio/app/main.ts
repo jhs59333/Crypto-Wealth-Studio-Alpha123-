@@ -820,7 +820,7 @@ function renderNewsTab(): string {
         `
           )
           .join('')
-      : '<div class="cws-loading">目前無即時英文頭條（已顯示下方中文精選）</div>';
+      : '<div class="cws-loading">目前無即時快訊（已顯示下方中文精選）</div>';
 
   const curatedHtml = curatedItems
     .map(

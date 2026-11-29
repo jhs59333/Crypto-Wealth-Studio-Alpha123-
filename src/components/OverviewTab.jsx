@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
+  CheckCircle2,
   CheckSquare,
   Copy,
+  Edit3,
   Layers,
   Newspaper,
   Plus,
@@ -14,8 +16,10 @@ import {
   TrendingDown,
   TrendingUp,
   Wallet,
+  X,
 } from 'lucide-react';
 import {
+  COINS_CONFIG,
   DEFAULT_DISCIPLINE_TASKS,
   FALLBACK_CROSS_MARKET_NEWS,
   PORTFOLIO_BASELINE,
@@ -25,6 +29,12 @@ import {
   isApplyingRemote,
   notifyLocalDataChanged,
 } from '../utils/gistSync';
+import {
+  normalizePortfolioState,
+  readPortfolioState,
+  resetPortfolioState,
+  savePortfolioState,
+} from '../utils/portfolioStore';
 
 const NEWS_FILTERS = [
   { id: 'all', label: '全部快訊' },
@@ -65,8 +75,21 @@ export default function OverviewTab({ prices, privacyMode }) {
     }
   });
   const [newTaskText, setNewTaskText] = useState('');
+  const [portfolio, setPortfolio] = useState(readPortfolioState);
+  const [isEditPortfolioOpen, setIsEditPortfolioOpen] = useState(false);
+  const [portfolioDraft, setPortfolioDraft] = useState(null);
   const fillsMountedRef = useRef(false);
   const tasksMountedRef = useRef(false);
+  const portfolioMountedRef = useRef(false);
+
+  useEffect(() => {
+    savePortfolioState(portfolio);
+    if (portfolioMountedRef.current && !isApplyingRemote()) {
+      notifyLocalDataChanged();
+    } else {
+      portfolioMountedRef.current = true;
+    }
+  }, [portfolio]);
 
   useEffect(() => {
     localStorage.setItem('cws_v17_simulated_fills', JSON.stringify(simulatedFills));
@@ -94,6 +117,9 @@ export default function OverviewTab({ prices, privacyMode }) {
       }
       if (Array.isArray(d.cws_v17_discipline_tasks)) {
         setTasks(d.cws_v17_discipline_tasks);
+      }
+      if (d.cws_v17_portfolio_state && typeof d.cws_v17_portfolio_state === 'object') {
+        setPortfolio(normalizePortfolioState(d.cws_v17_portfolio_state));
       }
     };
     window.addEventListener(CLOUD_APPLIED_EVENT, onCloudApplied);
@@ -207,43 +233,64 @@ export default function OverviewTab({ prices, privacyMode }) {
     return () => clearInterval(timer);
   }, []);
 
-  const btcPrice = prices.BTC?.price ?? 61850;
-  const ethPrice = prices.ETH?.price ?? 1742.5;
-  const adaPrice = prices.ADA?.price ?? 0.362;
+  const fallbackPrices = useMemo(() => {
+    const map = {};
+    for (const c of COINS_CONFIG) {
+      map[c.symbol] = c.fallbackPrice;
+    }
+    return map;
+  }, []);
+
+  const livePrice = (sym) => prices[sym]?.price ?? fallbackPrices[sym] ?? 0;
+
+  const btcPrice = livePrice('BTC');
+  const ethPrice = livePrice('ETH');
+  const adaPrice = livePrice('ADA');
+  const ondoPrice = livePrice('ONDO');
+  const hbarPrice = livePrice('HBAR');
+  const linkPrice = livePrice('LINK');
 
   const orderCalculations = useMemo(() => {
     const orders = PORTFOLIO_BASELINE.deepWaterOrders.map((o) => {
       const limitCost = o.limitPrice * o.qty;
-      const marketPrice = o.symbol === 'BTC' ? btcPrice : ethPrice;
+      const marketPrice = prices[o.symbol]?.price ?? fallbackPrices[o.symbol] ?? o.limitPrice;
       const marketCost = marketPrice * o.qty;
       const savings = marketCost - limitCost;
-      const isFilled = Boolean(simulatedFills[o.id]);
+      const realFill = portfolio.realFilledOrderIds?.[o.id] || null;
+      const isRealFilled = Boolean(realFill);
+      const isSimFilled = !isRealFilled && Boolean(simulatedFills[o.id]);
+      const isFilled = isRealFilled || isSimFilled;
       return {
         ...o,
         limitCost,
         marketPrice,
         marketCost,
         savings,
+        realFill,
+        isRealFilled,
+        isSimFilled,
         isFilled,
       };
     });
 
-    const totalLimitCost = orders.reduce((acc, o) => acc + o.limitCost, 0);
-    const totalMarketCost = orders.reduce((acc, o) => acc + o.marketCost, 0);
+    const pendingOrders = orders.filter((o) => !o.isRealFilled);
+    const totalLimitCost = pendingOrders.reduce((acc, o) => acc + o.limitCost, 0);
+    const totalMarketCost = pendingOrders.reduce((acc, o) => acc + o.marketCost, 0);
     const totalSavings = totalMarketCost - totalLimitCost;
-    const filledCost = orders.filter((o) => o.isFilled).reduce((acc, o) => acc + o.limitCost, 0);
-    const unfilledCost = totalLimitCost - filledCost;
+    const simFilledCost = pendingOrders.filter((o) => o.isSimFilled).reduce((acc, o) => acc + o.limitCost, 0);
+    const unfilledCost = pendingOrders.filter((o) => !o.isSimFilled).reduce((acc, o) => acc + o.limitCost, 0);
 
-    const remainingCashAfterFills = Math.max(0, PORTFOLIO_BASELINE.binanceAvailableUsdt - filledCost);
-    const excessAfterAllOrders = Math.max(0, PORTFOLIO_BASELINE.binanceAvailableUsdt - totalLimitCost);
-    const runwayDaysAfterFilled = remainingCashAfterFills / PORTFOLIO_BASELINE.binanceDailyDca;
-    const runwayDaysFullLoad = excessAfterAllOrders / PORTFOLIO_BASELINE.binanceDailyDca;
+    const remainingCashAfterFills = Math.max(0, portfolio.binanceAvailableUsdt - simFilledCost);
+    const excessAfterAllOrders = Math.max(0, portfolio.binanceAvailableUsdt - totalLimitCost);
+    const binanceDca = portfolio.binanceDailyDca > 0 ? portfolio.binanceDailyDca : 0;
+    const runwayDaysAfterFilled = binanceDca > 0 ? remainingCashAfterFills / binanceDca : 0;
+    const runwayDaysFullLoad = binanceDca > 0 ? excessAfterAllOrders / binanceDca : 0;
 
-    const btcFilledQty = orders
-      .filter((o) => o.symbol === 'BTC' && o.isFilled)
+    const btcSimFilledQty = pendingOrders
+      .filter((o) => o.symbol === 'BTC' && o.isSimFilled)
       .reduce((acc, o) => acc + o.qty, 0);
-    const ethFilledQty = orders
-      .filter((o) => o.symbol === 'ETH' && o.isFilled)
+    const ethSimFilledQty = pendingOrders
+      .filter((o) => o.symbol === 'ETH' && o.isSimFilled)
       .reduce((acc, o) => acc + o.qty, 0);
 
     return {
@@ -251,16 +298,90 @@ export default function OverviewTab({ prices, privacyMode }) {
       totalLimitCost,
       totalMarketCost,
       totalSavings,
-      filledCost,
+      filledCost: simFilledCost,
       unfilledCost,
       remainingCashAfterFills,
       excessAfterAllOrders,
       runwayDaysAfterFilled,
       runwayDaysFullLoad,
-      btcFilledQty,
-      ethFilledQty,
+      btcFilledQty: btcSimFilledQty,
+      ethFilledQty: ethSimFilledQty,
     };
-  }, [btcPrice, ethPrice, simulatedFills]);
+  }, [prices, fallbackPrices, simulatedFills, portfolio]);
+
+  const handleRealFill = (order) => {
+    if (order.isRealFilled) return;
+    if (
+      !window.confirm(
+        `確定將「${order.label}」設為實盤已成交入帳嗎？\n將會從幣安可用現金扣除 $${order.limitCost.toFixed(2)} U，並把 ${order.qty} ${order.symbol}（限價 $${order.limitPrice.toLocaleString('en-US')}）加權計入真實底倉。`
+      )
+    ) {
+      return;
+    }
+    const todayStr = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Taipei' }).replace(/-/g, '/');
+    setPortfolio((prev) => {
+      const prevPos = prev.positions[order.symbol] || { held: 0, avgPrice: 0, target: null, note: '' };
+      const nextHeld = Number((prevPos.held + order.qty).toFixed(8));
+      const totalCost = prevPos.held * prevPos.avgPrice + order.limitCost;
+      const nextAvg = nextHeld > 0 ? totalCost / nextHeld : order.limitPrice;
+      return {
+        ...prev,
+        asOf: todayStr,
+        binanceAvailableUsdt: Math.max(0, Number((prev.binanceAvailableUsdt - order.limitCost).toFixed(2))),
+        positions: {
+          ...prev.positions,
+          [order.symbol]: {
+            ...prevPos,
+            held: nextHeld,
+            avgPrice: Number(nextAvg.toFixed(4)),
+          },
+        },
+        realFilledOrderIds: {
+          ...prev.realFilledOrderIds,
+          [order.id]: {
+            filledAt: todayStr,
+            price: order.limitPrice,
+            qty: order.qty,
+            cost: Number(order.limitCost.toFixed(2)),
+          },
+        },
+      };
+    });
+    setSimulatedFills((prev) => {
+      if (!prev[order.id]) return prev;
+      const copy = { ...prev };
+      delete copy[order.id];
+      return copy;
+    });
+  };
+
+  const openEditPortfolioModal = () => {
+    setPortfolioDraft(JSON.parse(JSON.stringify(portfolio)));
+    setIsEditPortfolioOpen(true);
+  };
+
+  const saveEditPortfolioModal = (e) => {
+    e.preventDefault();
+    if (!portfolioDraft) return;
+    const todayStr = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Taipei' }).replace(/-/g, '/');
+    setPortfolio(
+      normalizePortfolioState({
+        ...portfolioDraft,
+        asOf: todayStr,
+      })
+    );
+    setIsEditPortfolioOpen(false);
+  };
+
+  const handleResetPortfolio = () => {
+    if (!window.confirm('確定要還原所有持倉、可用現金與實盤入帳紀錄回快照預設值嗎？')) {
+      return;
+    }
+    const defaults = resetPortfolioState();
+    setPortfolio(defaults);
+    setSimulatedFills({});
+    setIsEditPortfolioOpen(false);
+  };
 
   const handleCopyLimit = (order) => {
     navigator.clipboard?.writeText(String(order.limitPrice));
@@ -283,29 +404,54 @@ export default function OverviewTab({ prices, privacyMode }) {
     return combined;
   }, [newsFilter, liveNewsItems]);
 
-  const posBtc = PORTFOLIO_BASELINE.positions.BTC;
-  const posEth = PORTFOLIO_BASELINE.positions.ETH;
-  const posAda = PORTFOLIO_BASELINE.positions.ADA;
+  const posBtc = portfolio.positions.BTC;
+  const posEth = portfolio.positions.ETH;
+  const posAda = portfolio.positions.ADA;
+  const posOndo = portfolio.positions.ONDO;
+  const posHbar = portfolio.positions.HBAR;
+  const posLink = portfolio.positions.LINK;
 
   const btcTotalHeld = posBtc.held + orderCalculations.btcFilledQty;
   const ethTotalHeld = posEth.held + orderCalculations.ethFilledQty;
   const btcValue = btcTotalHeld * btcPrice;
   const ethValue = ethTotalHeld * ethPrice;
   const adaValue = posAda.held * adaPrice;
+  const ondoValue = posOndo.held * ondoPrice;
+  const hbarValue = posHbar.held * hbarPrice;
+  const linkValue = posLink.held * linkPrice;
 
   const btcCostBasis =
     posBtc.held * posBtc.avgPrice +
     orderCalculations.orders
-      .filter((o) => o.symbol === 'BTC' && o.isFilled)
+      .filter((o) => o.symbol === 'BTC' && o.isSimFilled)
       .reduce((s, o) => s + o.limitCost, 0);
   const ethCostBasis =
     posEth.held * posEth.avgPrice +
     orderCalculations.orders
-      .filter((o) => o.symbol === 'ETH' && o.isFilled)
+      .filter((o) => o.symbol === 'ETH' && o.isSimFilled)
       .reduce((s, o) => s + o.limitCost, 0);
+  const adaCostBasis = posAda.held * posAda.avgPrice;
+  const ondoCostBasis = posOndo.held * posOndo.avgPrice;
+  const hbarCostBasis = posHbar.held * posHbar.avgPrice;
+  const linkCostBasis = posLink.held * posLink.avgPrice;
 
   const btcPnl = btcValue - btcCostBasis;
   const ethPnl = ethValue - ethCostBasis;
+  const adaPnl = adaValue - adaCostBasis;
+  const ondoPnl = ondoValue - ondoCostBasis;
+  const hbarPnl = hbarValue - hbarCostBasis;
+  const linkPnl = linkValue - linkCostBasis;
+
+  const binanceSpotTotal = btcValue + ethValue + adaValue;
+  const okxSpotTotal = ondoValue + hbarValue + linkValue;
+  const dualAccountTotalUsd =
+    binanceSpotTotal + portfolio.binanceAvailableUsdt + okxSpotTotal + portfolio.okxAvailableUsdt;
+  const dualTotalPnl = btcPnl + ethPnl + adaPnl + ondoPnl + hbarPnl + linkPnl;
+  const okxRunwayDays =
+    portfolio.okxDailyDca > 0 ? Math.round(portfolio.okxAvailableUsdt / portfolio.okxDailyDca) : 0;
+
+  const btcProgressPct = posBtc.target > 0 ? (btcTotalHeld / posBtc.target) * 100 : 0;
+  const ethProgressPct = posEth.target > 0 ? (ethTotalHeld / posEth.target) * 100 : 0;
 
   const btcGapQty = Math.max(0, (posBtc.target || 0) - btcTotalHeld);
   const ethGapQty = Math.max(0, (posEth.target || 0) - ethTotalHeld);
@@ -338,22 +484,30 @@ export default function OverviewTab({ prices, privacyMode }) {
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3.5">
         {/* Card 1: Cash & Dual-Exchange DCA */}
         <div className="cws-card rounded-2xl p-4 flex flex-col justify-between gap-3">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
-              幣安可用現金基準 ({PORTFOLIO_BASELINE.asOf})
+              幣安可用現金 ({portfolio.asOf})
             </span>
-            <Wallet className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+            <button
+              type="button"
+              onClick={openEditPortfolioModal}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-semibold cws-elevated hover:opacity-85"
+              style={{ color: 'var(--accent)' }}
+              title="編輯真實持倉與可用現金"
+            >
+              <Edit3 className="w-3 h-3" /> 編輯持倉
+            </button>
           </div>
           <div>
             <div className="font-num text-2xl font-bold">
-              {maskValue(privacyMode, `$${PORTFOLIO_BASELINE.binanceAvailableUsdt.toLocaleString('en-US', { minimumFractionDigits: 2 })}`)}
+              {maskValue(privacyMode, `$${portfolio.binanceAvailableUsdt.toLocaleString('en-US', { minimumFractionDigits: 2 })}`)}
               <span className="text-xs font-normal ml-1.5" style={{ color: 'var(--text-muted)' }}>
                 USDT
               </span>
             </div>
             <div className="text-xs mt-1.5 space-y-1" style={{ color: 'var(--text-secondary)' }}>
-              <div>• 幣安主帳戶：主流組 BTC/ETH/ADA ${PORTFOLIO_BASELINE.binanceDailyDca}/天</div>
-              <div>• OKX 獨立帳戶：RWA 鐵三角 ONDO/HBAR/LINK ${PORTFOLIO_BASELINE.okxDailyDca}/天</div>
+              <div>• 幣安主帳戶：主流組 BTC/ETH/ADA ${portfolio.binanceDailyDca}/天</div>
+              <div>• OKX 獨立帳戶：RWA 鐵三角 ONDO/HBAR/LINK ${portfolio.okxDailyDca}/天</div>
             </div>
           </div>
           <div className="cws-elevated rounded-xl px-3 py-2 text-xs space-y-1">
@@ -376,10 +530,10 @@ export default function OverviewTab({ prices, privacyMode }) {
         <div className="cws-card rounded-2xl p-4 flex flex-col justify-between gap-2.5">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
-              BTC 主流底倉（目標 {posBtc.target} 顆）
+              BTC 主流底倉（目標 {posBtc.target ?? '-'} 顆）
             </span>
             <span className="font-num text-xs font-bold px-2 py-0.5 rounded-full" style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}>
-              {((btcTotalHeld / posBtc.target) * 100).toFixed(2)}%
+              {btcProgressPct.toFixed(2)}%
             </span>
           </div>
           <div>
@@ -387,14 +541,14 @@ export default function OverviewTab({ prices, privacyMode }) {
               {maskValue(privacyMode, `${btcTotalHeld.toFixed(5)} BTC`)}
             </div>
             <div className="text-xs mt-1 flex items-center justify-between" style={{ color: 'var(--text-muted)' }}>
-              <span>均價 {maskValue(privacyMode, `$${(btcCostBasis / btcTotalHeld).toLocaleString('en-US', { maximumFractionDigits: 0 })}`)}</span>
+              <span>均價 {maskValue(privacyMode, btcTotalHeld > 0 ? `$${(btcCostBasis / btcTotalHeld).toLocaleString('en-US', { maximumFractionDigits: 0 })}` : '$0')}</span>
               <span>現值 {maskValue(privacyMode, `$${btcValue.toFixed(2)}`)}</span>
             </div>
           </div>
           <div className="h-2 rounded-full overflow-hidden" style={{ backgroundColor: 'var(--bg-input)' }}>
             <div
               className="h-full rounded-full transition-all"
-              style={{ width: `${Math.min(100, (btcTotalHeld / posBtc.target) * 100)}%`, backgroundColor: 'var(--accent)' }}
+              style={{ width: `${Math.min(100, btcProgressPct)}%`, backgroundColor: 'var(--accent)' }}
             />
           </div>
           <div className="text-xs space-y-1">
@@ -417,10 +571,10 @@ export default function OverviewTab({ prices, privacyMode }) {
         <div className="cws-card rounded-2xl p-4 flex flex-col justify-between gap-2.5">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
-              ETH 主流底倉（目標 {posEth.target} 顆）
+              ETH 主流底倉（目標 {posEth.target ?? '-'} 顆）
             </span>
             <span className="font-num text-xs font-bold px-2 py-0.5 rounded-full" style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}>
-              {((ethTotalHeld / posEth.target) * 100).toFixed(2)}%
+              {ethProgressPct.toFixed(2)}%
             </span>
           </div>
           <div>
@@ -428,14 +582,14 @@ export default function OverviewTab({ prices, privacyMode }) {
               {maskValue(privacyMode, `${ethTotalHeld.toFixed(4)} ETH`)}
             </div>
             <div className="text-xs mt-1 flex items-center justify-between" style={{ color: 'var(--text-muted)' }}>
-              <span>均價 {maskValue(privacyMode, `$${(ethCostBasis / ethTotalHeld).toFixed(2)}`)}</span>
+              <span>均價 {maskValue(privacyMode, ethTotalHeld > 0 ? `$${(ethCostBasis / ethTotalHeld).toFixed(2)}` : '$0.00')}</span>
               <span>現值 {maskValue(privacyMode, `$${ethValue.toFixed(2)}`)}</span>
             </div>
           </div>
           <div className="h-2 rounded-full overflow-hidden" style={{ backgroundColor: 'var(--bg-input)' }}>
             <div
               className="h-full rounded-full transition-all"
-              style={{ width: `${Math.min(100, (ethTotalHeld / posEth.target) * 100)}%`, backgroundColor: 'var(--info)' }}
+              style={{ width: `${Math.min(100, ethProgressPct)}%`, backgroundColor: 'var(--info)' }}
             />
           </div>
           <div className="text-xs space-y-1">
@@ -466,22 +620,116 @@ export default function OverviewTab({ prices, privacyMode }) {
             <div className="font-num text-xl font-bold">
               {maskValue(privacyMode, `${posAda.held.toLocaleString('en-US')} ADA`)}
             </div>
-            <div className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>
-              即時估值 {maskValue(privacyMode, `$${adaValue.toFixed(2)} U`)}
+            <div className="text-xs mt-1 flex items-center justify-between" style={{ color: 'var(--text-muted)' }}>
+              <span>均價 {maskValue(privacyMode, `$${posAda.avgPrice.toFixed(4)}`)}</span>
+              <span>現值 {maskValue(privacyMode, `$${adaValue.toFixed(2)} U`)}</span>
             </div>
           </div>
           <div className="cws-elevated rounded-xl px-3 py-2 space-y-1 text-xs">
             <div className="flex items-center justify-between">
-              <span style={{ color: 'var(--text-muted)' }}>4 筆滿血後超額預備金</span>
-              <span className="font-num font-bold">{maskValue(privacyMode, `$${orderCalculations.excessAfterAllOrders.toFixed(2)} U`)}</span>
+              <span style={{ color: 'var(--text-muted)' }}>ADA 未實現損益</span>
+              <span className="font-num font-bold" style={{ color: adaPnl >= 0 ? 'var(--positive)' : 'var(--negative)' }}>
+                {maskValue(privacyMode, `${adaPnl >= 0 ? '+' : ''}$${adaPnl.toFixed(2)} U`)}
+              </span>
             </div>
             <div className="flex items-center justify-between">
-              <span style={{ color: 'var(--text-muted)' }}>幣安定投續航天數</span>
+              <span style={{ color: 'var(--text-muted)' }}>4 筆滿血後預備金 / 續航</span>
               <span className="font-num font-bold" style={{ color: 'var(--positive)' }}>
-                {maskValue(privacyMode, `約 ${Math.round(orderCalculations.runwayDaysFullLoad)} 天`)}
+                {maskValue(privacyMode, `$${orderCalculations.excessAfterAllOrders.toFixed(0)} · ${Math.round(orderCalculations.runwayDaysFullLoad)}天`)}
               </span>
             </div>
           </div>
+        </div>
+      </div>
+
+      {/* Section 1.5: OKX RWA Trio + Dual-Account Net Worth */}
+      <div className="cws-panel rounded-2xl p-4 sm:p-5 space-y-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-bold flex items-center gap-2">
+              <Wallet className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+              雙帳戶總資產淨值 × OKX RWA 鐵三角
+            </h2>
+            <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+              整合幣安主流現貨＋現金與 OKX 獨立帳戶（ONDO / HBAR / LINK）；支援編輯真實持倉並同步至雲端 Gist。
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <div className="cws-elevated rounded-xl px-3 py-1.5">
+              <span style={{ color: 'var(--text-muted)' }}>雙帳戶總淨值：</span>
+              <span className="font-num font-bold text-sm" style={{ color: 'var(--accent)' }}>
+                {maskValue(privacyMode, `$${dualAccountTotalUsd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} U`)}
+              </span>
+            </div>
+            <div className="cws-elevated rounded-xl px-3 py-1.5">
+              <span style={{ color: 'var(--text-muted)' }}>6 幣總損益：</span>
+              <span className="font-num font-bold" style={{ color: dualTotalPnl >= 0 ? 'var(--positive)' : 'var(--negative)' }}>
+                {maskValue(privacyMode, `${dualTotalPnl >= 0 ? '+' : ''}$${dualTotalPnl.toFixed(2)} U`)}
+              </span>
+            </div>
+            <div className="cws-elevated rounded-xl px-3 py-1.5">
+              <span style={{ color: 'var(--text-muted)' }}>OKX 現金：</span>
+              <span className="font-num font-bold">
+                {maskValue(privacyMode, `$${portfolio.okxAvailableUsdt.toFixed(2)} U (${okxRunwayDays}天)`)}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={openEditPortfolioModal}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl font-semibold transition hover:opacity-90"
+              style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
+            >
+              <Edit3 className="w-3.5 h-3.5" /> 編輯雙帳戶持倉
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          {[
+            { symbol: 'ONDO', name: 'Ondo Finance', pos: posOndo, price: ondoPrice, val: ondoValue, pnl: ondoPnl, decimals: 4 },
+            { symbol: 'HBAR', name: 'Hedera', pos: posHbar, price: hbarPrice, val: hbarValue, pnl: hbarPnl, decimals: 4 },
+            { symbol: 'LINK', name: 'Chainlink', pos: posLink, price: linkPrice, val: linkValue, pnl: linkPnl, decimals: 2 },
+          ].map((item) => (
+            <div key={item.symbol} className="cws-card rounded-xl p-3.5 flex flex-col justify-between gap-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-bold">
+                  {item.symbol} <span className="font-normal" style={{ color: 'var(--text-muted)' }}>· {item.name}</span>
+                </span>
+                <span className="font-num font-semibold" style={{ color: 'var(--accent)' }}>
+                  ${item.price.toFixed(item.decimals)}
+                </span>
+              </div>
+              {item.pos.held > 0 ? (
+                <>
+                  <div className="font-num text-lg font-bold">
+                    {maskValue(privacyMode, `${item.pos.held.toLocaleString('en-US', { maximumFractionDigits: 4 })} ${item.symbol}`)}
+                  </div>
+                  <div className="text-xs flex items-center justify-between" style={{ color: 'var(--text-muted)' }}>
+                    <span>均價 {maskValue(privacyMode, `$${item.pos.avgPrice.toFixed(item.decimals)}`)}</span>
+                    <span>現值 {maskValue(privacyMode, `$${item.val.toFixed(2)} U`)}</span>
+                  </div>
+                  <div className="text-xs flex items-center justify-between pt-1 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+                    <span style={{ color: 'var(--text-muted)' }}>未實現損益</span>
+                    <span className="font-num font-semibold" style={{ color: item.pnl >= 0 ? 'var(--positive)' : 'var(--negative)' }}>
+                      {maskValue(privacyMode, `${item.pnl >= 0 ? '+' : ''}$${item.pnl.toFixed(2)} U`)}
+                    </span>
+                  </div>
+                </>
+              ) : (
+                <div className="text-xs py-2 flex items-center justify-between" style={{ color: 'var(--text-muted)' }}>
+                  <span>尚未登記持倉顆數</span>
+                  <button
+                    type="button"
+                    onClick={openEditPortfolioModal}
+                    className="underline font-semibold"
+                    style={{ color: 'var(--accent)' }}
+                  >
+                    立即填入
+                  </button>
+                </div>
+              )}
+            </div>
+          ))}
         </div>
       </div>
 
@@ -522,7 +770,7 @@ export default function OverviewTab({ prices, privacyMode }) {
               <span className="font-num">
                 {maskValue(
                   privacyMode,
-                  `${orderCalculations.totalSavings >= 0 ? '+' : ''}$${orderCalculations.totalSavings.toFixed(2)} U (${((orderCalculations.totalSavings / orderCalculations.totalMarketCost) * 100).toFixed(1)}%)`
+                  `${orderCalculations.totalSavings >= 0 ? '+' : ''}$${orderCalculations.totalSavings.toFixed(2)} U (${orderCalculations.totalMarketCost > 0 ? ((orderCalculations.totalSavings / orderCalculations.totalMarketCost) * 100).toFixed(1) : '0.0'}%)`
                 )}
               </span>
             </div>
@@ -540,7 +788,7 @@ export default function OverviewTab({ prices, privacyMode }) {
                 <th className="py-2.5 px-2 text-right">掛單顆數</th>
                 <th className="py-2.5 px-2 text-right">預估金額</th>
                 <th className="py-2.5 px-2 text-center">複製限價</th>
-                <th className="py-2.5 px-2 text-center">模擬成交</th>
+                <th className="py-2.5 px-2 text-center">模擬 / 實盤入帳</th>
               </tr>
             </thead>
             <tbody className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
@@ -605,18 +853,35 @@ export default function OverviewTab({ prices, privacyMode }) {
                       </button>
                     </td>
                     <td className="py-3 px-2 text-center">
-                      <button
-                        type="button"
-                        onClick={() => toggleSimulatedFill(order.id)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold transition"
-                        style={
-                          order.isFilled
-                            ? { backgroundColor: 'var(--positive)', color: '#052e16' }
-                            : { backgroundColor: 'var(--bg-elevated)', color: 'var(--text-secondary)', border: '1px solid var(--border-subtle)' }
-                        }
-                      >
-                        {order.isFilled ? '已模擬成交' : '待掛模擬'}
-                      </button>
+                      {order.isRealFilled ? (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/35">
+                          <CheckCircle2 className="w-3.5 h-3.5" /> 已實盤入帳
+                        </span>
+                      ) : (
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => toggleSimulatedFill(order.id)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold transition"
+                            style={
+                              order.isSimFilled
+                                ? { backgroundColor: 'var(--positive)', color: '#052e16' }
+                                : { backgroundColor: 'var(--bg-elevated)', color: 'var(--text-secondary)', border: '1px solid var(--border-subtle)' }
+                            }
+                          >
+                            {order.isSimFilled ? '已模擬' : '待掛模擬'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRealFill(order)}
+                            title="確認已實盤成交並扣減可用現金、更新底倉均價"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold border transition hover:opacity-90"
+                            style={{ borderColor: 'var(--border-strong)', color: 'var(--accent)', backgroundColor: 'var(--accent-soft)' }}
+                          >
+                            實盤成交
+                          </button>
+                        </div>
+                      )}
                     </td>
                   </tr>
                 );
@@ -824,6 +1089,197 @@ export default function OverviewTab({ prices, privacyMode }) {
           </div>
         </div>
       </div>
+
+      {/* Edit Dual-Account Portfolio Modal */}
+      {isEditPortfolioOpen && portfolioDraft && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm">
+          <form
+            onSubmit={saveEditPortfolioModal}
+            className="cws-panel rounded-2xl w-full max-w-2xl p-5 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto"
+          >
+            <div className="flex items-center justify-between pb-2 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
+              <h3 className="text-base font-bold flex items-center gap-2">
+                <Wallet className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+                編輯雙帳戶真實持倉、可用現金與日定投額
+              </h3>
+              <button type="button" onClick={() => setIsEditPortfolioOpen(false)} className="p-1 rounded hover:opacity-75">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+              <div>
+                <label className="block mb-1 font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                  幣安可用 USDT
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={portfolioDraft.binanceAvailableUsdt}
+                  onChange={(e) =>
+                    setPortfolioDraft((d) => ({ ...d, binanceAvailableUsdt: Number(e.target.value) || 0 }))
+                  }
+                  className="cws-input rounded-xl px-2.5 py-2 w-full font-num"
+                />
+              </div>
+              <div>
+                <label className="block mb-1 font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                  幣安日定投 (U)
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={portfolioDraft.binanceDailyDca}
+                  onChange={(e) =>
+                    setPortfolioDraft((d) => ({ ...d, binanceDailyDca: Number(e.target.value) || 0 }))
+                  }
+                  className="cws-input rounded-xl px-2.5 py-2 w-full font-num"
+                />
+              </div>
+              <div>
+                <label className="block mb-1 font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                  OKX 可用 USDT
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={portfolioDraft.okxAvailableUsdt}
+                  onChange={(e) =>
+                    setPortfolioDraft((d) => ({ ...d, okxAvailableUsdt: Number(e.target.value) || 0 }))
+                  }
+                  className="cws-input rounded-xl px-2.5 py-2 w-full font-num"
+                />
+              </div>
+              <div>
+                <label className="block mb-1 font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                  OKX 日定投 (U)
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={portfolioDraft.okxDailyDca}
+                  onChange={(e) =>
+                    setPortfolioDraft((d) => ({ ...d, okxDailyDca: Number(e.target.value) || 0 }))
+                  }
+                  className="cws-input rounded-xl px-2.5 py-2 w-full font-num"
+                />
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs border-collapse">
+                <thead>
+                  <tr className="border-b" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
+                    <th className="py-2 px-2 text-left">幣種</th>
+                    <th className="py-2 px-2 text-right">持有顆數</th>
+                    <th className="py-2 px-2 text-right">持倉均價 (U)</th>
+                    <th className="py-2 px-2 text-right">目標顆數 (選填)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
+                  {['BTC', 'ETH', 'ADA', 'ONDO', 'HBAR', 'LINK'].map((sym) => {
+                    const pos = portfolioDraft.positions?.[sym] || { held: 0, avgPrice: 0, target: null };
+                    return (
+                      <tr key={sym}>
+                        <td className="py-2 px-2 font-bold">{sym}</td>
+                        <td className="py-2 px-2">
+                          <input
+                            type="number"
+                            step="any"
+                            min="0"
+                            value={pos.held}
+                            onChange={(e) =>
+                              setPortfolioDraft((d) => ({
+                                ...d,
+                                positions: {
+                                  ...d.positions,
+                                  [sym]: { ...pos, held: Number(e.target.value) || 0 },
+                                },
+                              }))
+                            }
+                            className="cws-input rounded-lg px-2 py-1 w-full text-right font-num"
+                          />
+                        </td>
+                        <td className="py-2 px-2">
+                          <input
+                            type="number"
+                            step="any"
+                            min="0"
+                            value={pos.avgPrice}
+                            onChange={(e) =>
+                              setPortfolioDraft((d) => ({
+                                ...d,
+                                positions: {
+                                  ...d.positions,
+                                  [sym]: { ...pos, avgPrice: Number(e.target.value) || 0 },
+                                },
+                              }))
+                            }
+                            className="cws-input rounded-lg px-2 py-1 w-full text-right font-num"
+                          />
+                        </td>
+                        <td className="py-2 px-2">
+                          <input
+                            type="number"
+                            step="any"
+                            min="0"
+                            value={pos.target ?? ''}
+                            placeholder="無"
+                            onChange={(e) =>
+                              setPortfolioDraft((d) => ({
+                                ...d,
+                                positions: {
+                                  ...d.positions,
+                                  [sym]: {
+                                    ...pos,
+                                    target: e.target.value === '' ? null : Number(e.target.value) || 0,
+                                  },
+                                },
+                              }))
+                            }
+                            className="cws-input rounded-lg px-2 py-1 w-full text-right font-num"
+                          />
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+              <button
+                type="button"
+                onClick={handleResetPortfolio}
+                className="inline-flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-semibold"
+                style={{ color: 'var(--negative)' }}
+              >
+                <RotateCcw className="w-3.5 h-3.5" /> 還原快照預設
+              </button>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsEditPortfolioOpen(false)}
+                  className="px-4 py-2 rounded-xl text-xs font-semibold cws-elevated"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-xl text-xs font-bold"
+                  style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
+                >
+                  儲存持倉
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

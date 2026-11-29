@@ -17,6 +17,11 @@ import {
   readGistConfig,
   smartSyncWithGist,
 } from './utils/gistSync';
+import {
+  evaluatePriceAlerts,
+  readAlertConfig,
+  saveAlertConfig,
+} from './utils/priceAlerts';
 
 const TABS = [
   { id: 'overview', label: '總覽 × 深水掛單', icon: LayoutDashboard },
@@ -75,6 +80,7 @@ export default function App() {
     label: 'WS 主節點連線中',
   });
   const [isSyncModalOpen, setIsSyncModalOpen] = useState(false);
+  const [alertConfig, setAlertConfig] = useState(readAlertConfig);
   const [syncState, setSyncState] = useState(() => {
     const cfg = readGistConfig();
     if (!cfg.token || !cfg.gistId) {
@@ -123,6 +129,9 @@ export default function App() {
       }
       if (typeof d.cws_v17_privacy_mode === 'boolean') {
         setPrivacyMode(d.cws_v17_privacy_mode);
+      }
+      if (d.cws_v17_alert_config && typeof d.cws_v17_alert_config === 'object') {
+        setAlertConfig(saveAlertConfig(d.cws_v17_alert_config));
       }
     };
     const onSyncConfigChange = (evt) => {
@@ -223,7 +232,7 @@ export default function App() {
           });
         }, 450);
       }
-      const next = {
+      return {
         ...prev,
         [symbol]: {
           price: nextPrice,
@@ -231,44 +240,102 @@ export default function App() {
           source,
         },
       };
+    });
+  }, []);
+
+  // Throttled persistence for live prices (avoid sync localStorage write on every WS tick)
+  const pricePersistTimerRef = useRef(null);
+  const latestPricesRef = useRef(prices);
+  latestPricesRef.current = prices;
+
+  useEffect(() => {
+    if (pricePersistTimerRef.current) return;
+    pricePersistTimerRef.current = setTimeout(() => {
+      pricePersistTimerRef.current = null;
       try {
-        localStorage.setItem('cws_v17_price_cache', JSON.stringify(next));
+        localStorage.setItem('cws_v17_price_cache', JSON.stringify(latestPricesRef.current));
       } catch {
         // ignore quota errors
       }
-      return next;
-    });
+    }, 3000);
+  }, [prices]);
+
+  useEffect(() => {
+    return () => {
+      if (pricePersistTimerRef.current) {
+        clearTimeout(pricePersistTimerRef.current);
+      }
+    };
   }, []);
 
   const fetchRestTickers = useCallback(async () => {
     const symbolsParam = encodeURIComponent(
       JSON.stringify(COINS_CONFIG.map((c) => c.pair))
     );
+    let updated = false;
     try {
       const res = await fetch(
-        `https://api.binance.com/api/v3/ticker/24hr?symbols=${symbolsParam}`
+        `https://api.binance.com/api/v3/ticker/24hr?symbols=${symbolsParam}`,
+        { signal: AbortSignal.timeout(5000) }
       );
-      if (!res.ok) throw new Error('REST failed');
-      const data = await res.json();
-      if (Array.isArray(data)) {
-        for (const item of data) {
-          const coin = COINS_CONFIG.find((c) => c.pair === item.symbol);
-          if (!coin) continue;
-          applyPriceUpdate(
-            coin.symbol,
-            parseFloat(item.lastPrice),
-            parseFloat(item.priceChangePercent),
-            'rest'
-          );
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data) && data.length > 0) {
+          for (const item of data) {
+            const coin = COINS_CONFIG.find((c) => c.pair === item.symbol);
+            if (!coin) continue;
+            applyPriceUpdate(
+              coin.symbol,
+              parseFloat(item.lastPrice),
+              parseFloat(item.priceChangePercent),
+              'rest'
+            );
+          }
+          setStreamStatus({ mode: 'rest', label: 'REST 1s 輪詢中' });
+          updated = true;
         }
-        setStreamStatus({ mode: 'rest', label: 'REST 1s 輪詢中' });
       }
     } catch {
+      // fall through to OKX REST fallback
+    }
+
+    if (!updated) {
+      try {
+        const okxRes = await fetch('https://www.okx.com/api/v5/market/tickers?instType=SPOT', {
+          signal: AbortSignal.timeout(5000),
+        });
+        if (okxRes.ok) {
+          const okxJson = await okxRes.json();
+          const rows = Array.isArray(okxJson?.data) ? okxJson.data : [];
+          let hits = 0;
+          for (const coin of COINS_CONFIG) {
+            const hit = rows.find((r) => r.instId === `${coin.symbol}-USDT`);
+            if (!hit) continue;
+            const last = parseFloat(hit.last);
+            const open = parseFloat(hit.open24h);
+            if (Number.isFinite(last) && last > 0) {
+              const pct = Number.isFinite(open) && open > 0 ? ((last - open) / open) * 100 : coin.fallbackChange24h;
+              applyPriceUpdate(coin.symbol, last, pct, 'okx-rest');
+              hits += 1;
+            }
+          }
+          if (hits > 0) {
+            setStreamStatus({ mode: 'rest', label: 'OKX REST 備援輪詢' });
+            updated = true;
+          }
+        }
+      } catch {
+        // keep snapshot fallback
+      }
+    }
+
+    if (!updated) {
       setStreamStatus({ mode: 'fallback', label: '基準報價模式' });
     }
   }, [applyPriceUpdate]);
 
   useEffect(() => {
+    let wsRetryTimer = null;
     const cleanup = () => {
       if (wsRef.current) {
         wsRef.current.onopen = null;
@@ -281,6 +348,10 @@ export default function App() {
       if (pollTimerRef.current) {
         clearInterval(pollTimerRef.current);
         pollTimerRef.current = null;
+      }
+      if (wsRetryTimer) {
+        clearInterval(wsRetryTimer);
+        wsRetryTimer = null;
       }
     };
 
@@ -296,7 +367,18 @@ export default function App() {
       if (cancelled || pollTimerRef.current) return;
       setStreamStatus({ mode: 'rest', label: 'REST 1s 輪詢降級' });
       fetchRestTickers();
-      pollTimerRef.current = setInterval(fetchRestTickers, 1000);
+      pollTimerRef.current = setInterval(() => {
+        if (!document.hidden) {
+          fetchRestTickers();
+        }
+      }, 1000);
+      if (!wsRetryTimer) {
+        wsRetryTimer = setInterval(() => {
+          if (!document.hidden && !cancelled && !wsRef.current) {
+            connectWs(nodeIndexRef.current % WS_NODES.length);
+          }
+        }, 60000);
+      }
     };
 
     const connectWs = (attemptNodeIdx) => {
@@ -323,6 +405,14 @@ export default function App() {
       ws.onopen = () => {
         clearTimeout(connectTimeout);
         if (cancelled) return;
+        if (pollTimerRef.current) {
+          clearInterval(pollTimerRef.current);
+          pollTimerRef.current = null;
+        }
+        if (wsRetryTimer) {
+          clearInterval(wsRetryTimer);
+          wsRetryTimer = null;
+        }
         setStreamStatus({ mode: 'ws', label: `${nodeLabel} 1s 串流` });
       };
 
@@ -349,6 +439,9 @@ export default function App() {
 
       ws.onclose = () => {
         clearTimeout(connectTimeout);
+        if (wsRef.current === ws) {
+          wsRef.current = null;
+        }
         if (cancelled) return;
         if (attemptNodeIdx < 1) {
           nodeIndexRef.current = attemptNodeIdx + 1;
@@ -359,12 +452,23 @@ export default function App() {
       };
     };
 
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible' && !cancelled) {
+        fetchRestTickers();
+        if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+          connectWs(nodeIndexRef.current % WS_NODES.length);
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
     // Initial REST snapshot for immediate 24h % accuracy + WebSocket 1s stream
     fetchRestTickers();
     connectWs(nodeIndexRef.current % WS_NODES.length);
 
     return () => {
       cancelled = true;
+      document.removeEventListener('visibilitychange', onVisibility);
       cleanup();
     };
   }, [isPaused, reconnectTick, applyPriceUpdate, fetchRestTickers]);
@@ -381,6 +485,8 @@ export default function App() {
     localStorage.removeItem('cws_v17_price_cache');
     localStorage.removeItem('cws_v17_news_date');
     localStorage.removeItem('cws_v17_live_news_cache');
+    localStorage.removeItem('cws_v17_news_fetched_at_zh_v2');
+    localStorage.removeItem('cws_v17_live_news_cache_zh_v2');
     const fresh = {};
     for (const c of COINS_CONFIG) {
       fresh[c.symbol] = {
@@ -392,6 +498,17 @@ export default function App() {
     setPrices(fresh);
     handleReconnect();
   };
+
+  const handleUpdateAlertConfig = useCallback((nextCfg) => {
+    const saved = saveAlertConfig(nextCfg);
+    setAlertConfig(saved);
+    notifyLocalDataChanged();
+    return saved;
+  }, []);
+
+  useEffect(() => {
+    evaluatePriceAlerts(prices, alertConfig);
+  }, [prices, alertConfig]);
 
   return (
     <div className="min-h-screen flex flex-col">
@@ -412,6 +529,8 @@ export default function App() {
         tabs={TABS}
         syncState={syncState}
         onOpenSyncModal={() => setIsSyncModalOpen(true)}
+        alertConfig={alertConfig}
+        onUpdateAlertConfig={handleUpdateAlertConfig}
       />
 
       <main className="flex-1 max-w-[1440px] w-full mx-auto px-3 sm:px-5 py-5">

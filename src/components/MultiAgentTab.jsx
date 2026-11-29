@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Brain,
   Check,
   CheckCircle2,
@@ -434,22 +435,33 @@ export default function MultiAgentTab() {
           10 項宏觀數據優先序檢核表（Evidence Priority Checklist）
         </h2>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-          {MACRO_CHECKLIST_10.map((row) => (
-            <div key={row.id} className="cws-card rounded-xl p-3 flex items-start gap-2.5 text-xs">
-              <CheckCircle2 className="w-4 h-4 mt-0.5 shrink-0" style={{ color: 'var(--positive)' }} />
-              <div className="flex-1 space-y-0.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-bold">
-                    #{row.id} {row.metric}
-                  </span>
-                  <span className="font-num text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400">
-                    {row.status}
-                  </span>
+          {MACRO_CHECKLIST_10.map((row) => {
+            const isWarn = /insufficient|待|休市|缺|未|部分|暫/i.test(String(row.status || ''));
+            return (
+              <div key={row.id} className="cws-card rounded-xl p-3 flex items-start gap-2.5 text-xs">
+                {isWarn ? (
+                  <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" style={{ color: 'var(--warning)' }} />
+                ) : (
+                  <CheckCircle2 className="w-4 h-4 mt-0.5 shrink-0" style={{ color: 'var(--positive)' }} />
+                )}
+                <div className="flex-1 space-y-0.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold">
+                      #{row.id} {row.metric}
+                    </span>
+                    <span
+                      className={`font-num text-[10px] px-1.5 py-0.5 rounded ${
+                        isWarn ? 'bg-amber-500/15 text-amber-300' : 'bg-emerald-500/15 text-emerald-400'
+                      }`}
+                    >
+                      {row.status}
+                    </span>
+                  </div>
+                  <p style={{ color: 'var(--text-secondary)' }}>{row.value}</p>
                 </div>
-                <p style={{ color: 'var(--text-secondary)' }}>{row.value}</p>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       </div>
     </div>

@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  Bell,
+  BellRing,
   ChevronDown,
   ChevronUp,
   Clock,
@@ -19,9 +21,16 @@ import {
   Sun,
   Moon,
   Trees,
+  X,
   Zap,
 } from 'lucide-react';
 import { COINS_CONFIG, CORRIDOR_THRESHOLDS, RADAR_EVENTS, SNAPSHOT_META } from '../data/marketSnapshot';
+import { CLOUD_APPLIED_EVENT } from '../utils/gistSync';
+import { PORTFOLIO_UPDATED_EVENT, readPortfolioState } from '../utils/portfolioStore';
+import {
+  requestBrowserNotificationPermission,
+  sendAlertNotification,
+} from '../utils/priceAlerts';
 
 const THEME_OPTIONS = [
   { id: 'cyber', label: '賽博', icon: Zap },
@@ -120,9 +129,34 @@ export default function HeaderAndRadar({
   tabs,
   syncState,
   onOpenSyncModal,
+  alertConfig,
+  onUpdateAlertConfig,
 }) {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [mobileRadarOpen, setMobileRadarOpen] = useState(false);
+  const [isAlertModalOpen, setIsAlertModalOpen] = useState(false);
+  const [alertDraft, setAlertDraft] = useState(alertConfig || {});
+  const [notifyPerm, setNotifyPerm] = useState(() =>
+    typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'unsupported'
+  );
+  const [testAlertStatus, setTestAlertStatus] = useState('');
+  const [dcaRates, setDcaRates] = useState(() => {
+    const p = readPortfolioState();
+    return { binance: p.binanceDailyDca, okx: p.okxDailyDca };
+  });
+
+  useEffect(() => {
+    const syncRates = () => {
+      const p = readPortfolioState();
+      setDcaRates({ binance: p.binanceDailyDca, okx: p.okxDailyDca });
+    };
+    window.addEventListener(PORTFOLIO_UPDATED_EVENT, syncRates);
+    window.addEventListener(CLOUD_APPLIED_EVENT, syncRates);
+    return () => {
+      window.removeEventListener(PORTFOLIO_UPDATED_EVENT, syncRates);
+      window.removeEventListener(CLOUD_APPLIED_EVENT, syncRates);
+    };
+  }, []);
 
   useEffect(() => {
     const timer = setInterval(() => setNowMs(Date.now()), 1000);
@@ -263,6 +297,26 @@ export default function HeaderAndRadar({
                 <Cloud className="w-3.5 h-3.5" />
               )}
               <span>{syncState?.label || '雲端同步'}</span>
+            </button>
+
+            {/* Price & Corridor Alerts */}
+            <button
+              type="button"
+              onClick={() => {
+                setAlertDraft(alertConfig || {});
+                setTestAlertStatus('');
+                setIsAlertModalOpen(true);
+              }}
+              title="設定觸價與深水掛單警報（桌面通知 / 音效 / Webhook）"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition"
+              style={
+                alertConfig?.enabled
+                  ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)', borderColor: 'var(--border-strong)' }
+                  : { backgroundColor: 'var(--bg-card)', color: 'var(--text-primary)', borderColor: 'var(--border-strong)' }
+              }
+            >
+              {alertConfig?.enabled ? <BellRing className="w-3.5 h-3.5" /> : <Bell className="w-3.5 h-3.5" />}
+              <span>{alertConfig?.enabled ? '警報啟用中' : '價格警報'}</span>
             </button>
 
             {/* Privacy Mask */}
@@ -433,10 +487,150 @@ export default function HeaderAndRadar({
           })}
           <div className="ml-auto hidden xl:flex items-center gap-1.5 text-xs" style={{ color: 'var(--text-muted)' }}>
             <Activity className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
-            <span>雙線防禦：幣安主流組 $6.07/天 + OKX RWA 鐵三角 $6.07/天</span>
+            <span>雙線防禦：幣安主流組 ${dcaRates.binance}/天 + OKX RWA 鐵三角 ${dcaRates.okx}/天</span>
           </div>
         </nav>
       </div>
+
+      {/* Price & Corridor Alert Settings Modal */}
+      {isAlertModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm">
+          <div className="cws-panel rounded-2xl w-full max-w-md p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between pb-2 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
+              <h3 className="text-base font-bold flex items-center gap-2">
+                <BellRing className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+                觸價與深水掛單警報設定
+              </h3>
+              <button type="button" onClick={() => setIsAlertModalOpen(false)} className="p-1 rounded hover:opacity-75">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <label className="cws-card rounded-xl p-3 flex items-center justify-between cursor-pointer">
+                <div>
+                  <div className="font-bold text-sm">啟用即時觸價警報</div>
+                  <div style={{ color: 'var(--text-muted)' }}>
+                    監控 BTC/ETH 戰術走廊高低線與 4 筆深水限價單到價
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={Boolean(alertDraft.enabled)}
+                  onChange={(e) => setAlertDraft((d) => ({ ...d, enabled: e.target.checked }))}
+                />
+              </label>
+
+              <div className="cws-card rounded-xl p-3 space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="inline-flex items-center gap-2 font-semibold cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={alertDraft.browserNotify !== false}
+                      onChange={(e) => setAlertDraft((d) => ({ ...d, browserNotify: e.target.checked }))}
+                    />
+                    瀏覽器桌面通知 ({notifyPerm === 'granted' ? '已授權' : notifyPerm === 'denied' ? '已封鎖' : '未授權'})
+                  </label>
+                  {notifyPerm !== 'granted' && notifyPerm !== 'unsupported' && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const res = await requestBrowserNotificationPermission();
+                        setNotifyPerm(res);
+                      }}
+                      className="px-2 py-1 rounded-lg font-semibold"
+                      style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+                    >
+                      授權通知
+                    </button>
+                  )}
+                </div>
+
+                <label className="inline-flex items-center gap-2 font-semibold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={alertDraft.soundEnabled !== false}
+                    onChange={(e) => setAlertDraft((d) => ({ ...d, soundEnabled: e.target.checked }))}
+                  />
+                  觸發時播放提示音效（Web Audio）
+                </label>
+              </div>
+
+              <div>
+                <label className="block mb-1 font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                  Discord / Slack / Webhook URL（選填，同步推播）
+                </label>
+                <input
+                  type="url"
+                  value={alertDraft.webhookUrl || ''}
+                  placeholder="https://discord.com/api/webhooks/..."
+                  onChange={(e) => setAlertDraft((d) => ({ ...d, webhookUrl: e.target.value }))}
+                  className="cws-input rounded-xl px-3 py-2 w-full font-num"
+                />
+              </div>
+
+              <div>
+                <label className="block mb-1 font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                  同一價格事件冷卻時間（避免重複洗版）
+                </label>
+                <select
+                  value={alertDraft.cooldownMinutes || 15}
+                  onChange={(e) => setAlertDraft((d) => ({ ...d, cooldownMinutes: Number(e.target.value) || 15 }))}
+                  className="cws-input rounded-xl px-3 py-2 w-full font-num"
+                >
+                  <option value={5}>5 分鐘</option>
+                  <option value={15}>15 分鐘（建議）</option>
+                  <option value={30}>30 分鐘</option>
+                  <option value={60}>60 分鐘</option>
+                </select>
+              </div>
+
+              {testAlertStatus && (
+                <div className="text-xs font-semibold" style={{ color: 'var(--positive)' }}>
+                  {testAlertStatus}
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between pt-2 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+              <button
+                type="button"
+                onClick={async () => {
+                  await sendAlertNotification({
+                    title: '🔔 Crypto Wealth Studio 測試警報',
+                    body: `BTC $${btcPrice.toLocaleString('en-US')} / ETH $${ethPrice.toLocaleString('en-US')} 推播通道測試完成`,
+                    config: { ...alertDraft, enabled: true },
+                  });
+                  setTestAlertStatus('已發送測試警報（音效 / 通知 / Webhook）');
+                }}
+                className="px-3 py-2 rounded-xl text-xs font-semibold cws-elevated"
+              >
+                發送測試警報
+              </button>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsAlertModalOpen(false)}
+                  className="px-4 py-2 rounded-xl text-xs font-semibold cws-elevated"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onUpdateAlertConfig?.(alertDraft);
+                    setIsAlertModalOpen(false);
+                  }}
+                  className="px-4 py-2 rounded-xl text-xs font-bold"
+                  style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
+                >
+                  儲存設定
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </header>
   );
 }
