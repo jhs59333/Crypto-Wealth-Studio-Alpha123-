@@ -328,16 +328,171 @@ async function readSettings() {
     return {
       moralisKey: typeof parsed.moralisKey === 'string' ? parsed.moralisKey : '',
       blockscoutKey: typeof parsed.blockscoutKey === 'string' ? parsed.blockscoutKey : '',
+      gistToken: typeof parsed.gistToken === 'string' ? parsed.gistToken : '',
+      gistId: typeof parsed.gistId === 'string' ? parsed.gistId : '',
       customWatchlist: Array.isArray(parsed.customWatchlist) ? parsed.customWatchlist : [],
     };
   } catch {
-    return { moralisKey: '', blockscoutKey: '', customWatchlist: [] };
+    return { moralisKey: '', blockscoutKey: '', gistToken: '', gistId: '', customWatchlist: [] };
   }
 }
 
 async function writeSettings(next) {
   await fs.mkdir(DATA_DIR, { recursive: true });
   await fs.writeFile(SETTINGS_FILE, JSON.stringify(next, null, 2), 'utf-8');
+}
+
+function calcAlphaTradePts(effVol) {
+  if (!effVol || effVol < 2) return 0;
+  return Math.floor(Math.log2(effVol));
+}
+
+function computeGistAlphaAccountSummary(acc, autoBalanceUnlogged) {
+  const entries = acc?.entries || {};
+  const hasAny = Object.keys(entries).length > 0;
+  const now = new Date();
+  const utcToday = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  const fmtUtcKey = (d) =>
+    `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(
+      d.getUTCDate()
+    ).padStart(2, '0')}`;
+  const todayKey = fmtUtcKey(utcToday);
+  const todayEntry = entries[todayKey];
+  const todayDone = Boolean(todayEntry && Number(todayEntry.actualVolume || 0) > 0);
+
+  let netPts = 0;
+  let expiringTomorrow = 0;
+  for (let offset = 0; offset < 15; offset += 1) {
+    const d = new Date(utcToday);
+    d.setUTCDate(utcToday.getUTCDate() - offset);
+    const key = fmtUtcKey(d);
+    const e = entries[key];
+    let dayNet = 0;
+    if (e) {
+      const eff = Number(e.actualVolume || 0) * (Number(e.multiplier) || 1);
+      const tPts = calcAlphaTradePts(eff);
+      const bPts = Number(e.balancePts ?? acc.defaultBalancePts ?? 0);
+      const gross = eff > 0 ? tPts + bPts : bPts;
+      dayNet = gross - Number(e.claimDeductPts || 0);
+    } else if (autoBalanceUnlogged && hasAny) {
+      dayNet = Number(acc.defaultBalancePts ?? 0);
+    }
+    netPts += dayNet;
+    if (offset === 14) expiringTomorrow = dayNet;
+  }
+
+  return {
+    name: acc?.name || '帳號',
+    rolling15Net: netPts,
+    todayDone,
+    expiringTomorrow,
+  };
+}
+
+let gistSummaryCache = { key: '', fetchedAtMs: 0, rawPayload: null };
+
+async function fetchReadOnlyGistSummary(settings, quotesBySymbol, { force = false } = {}) {
+  const token = (settings.gistToken || process.env.CWS_GIST_TOKEN || '').trim();
+  const gistId = (settings.gistId || process.env.CWS_GIST_ID || '').trim();
+  if (!token || !gistId) {
+    return { configured: false, ok: false, error: '' };
+  }
+
+  const cacheKey = `${gistId}:${token.slice(-6)}`;
+  const nowMs = Date.now();
+  let cloudPayload = null;
+
+  if (!force && gistSummaryCache.rawPayload && gistSummaryCache.key === cacheKey && nowMs - gistSummaryCache.fetchedAtMs < 60_000) {
+    cloudPayload = gistSummaryCache.rawPayload;
+  } else {
+    try {
+      const res = await fetch(`https://api.github.com/gists/${gistId}`, {
+        cache: 'no-store',
+        headers: {
+          Accept: 'application/vnd.github+json',
+          Authorization: `Bearer ${token}`,
+          'X-GitHub-Api-Version': '2022-11-28',
+        },
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!res.ok) {
+        return { configured: true, ok: false, error: `GitHub Gist HTTP ${res.status}` };
+      }
+      const gistObj = await res.json();
+      const file = gistObj?.files?.['cws_v17_cloud_sync.json'];
+      if (!file) {
+        return { configured: true, ok: false, error: 'Gist 中找不到 cws_v17_cloud_sync.json' };
+      }
+      let rawText = file.content;
+      if (file.truncated && file.raw_url) {
+        const rawRes = await fetch(file.raw_url, { signal: AbortSignal.timeout(5000) });
+        if (!rawRes.ok) {
+          return { configured: true, ok: false, error: '讀取完整 Gist 內容失敗' };
+        }
+        rawText = await rawRes.text();
+      }
+      cloudPayload = JSON.parse(rawText);
+      gistSummaryCache = { key: cacheKey, fetchedAtMs: nowMs, rawPayload: cloudPayload };
+    } catch (err) {
+      return { configured: true, ok: false, error: err?.message || 'Gist 連線失敗' };
+    }
+  }
+
+  const d = cloudPayload?.data || {};
+  const portfolio = d.cws_v17_portfolio_state && typeof d.cws_v17_portfolio_state === 'object' ? d.cws_v17_portfolio_state : null;
+  const binanceCashUsd = Number(portfolio?.binanceAvailableUsdt || 0);
+  const okxCashUsd = Number(portfolio?.okxAvailableUsdt || 0);
+  const positions = portfolio?.positions || {};
+  const positionsSummary = [];
+  let spotTotalUsd = 0;
+
+  for (const sym of ['BTC', 'ETH', 'ADA', 'ONDO', 'HBAR', 'LINK']) {
+    const p = positions[sym];
+    const held = Number(p?.held || 0);
+    const avgPrice = Number(p?.avgPrice || 0);
+    const live = Number(quotesBySymbol?.[sym]?.price || 0);
+    const spotValueUsd = held * live;
+    const pnlUsd = spotValueUsd - held * avgPrice;
+    spotTotalUsd += spotValueUsd;
+    if (held > 0) {
+      positionsSummary.push({
+        symbol: sym,
+        held,
+        avgPrice,
+        spotValueUsd: Number(spotValueUsd.toFixed(2)),
+        pnlUsd: Number(pnlUsd.toFixed(2)),
+      });
+    }
+  }
+
+  const rawOrders = Array.isArray(portfolio?.deepWaterOrders) ? portfolio.deepWaterOrders : [];
+  const customOrders = rawOrders.map((o) => {
+    const spot = Number(quotesBySymbol?.[o.symbol]?.price || 0);
+    const distancePct = spot > 0 ? ((Number(o.limitPrice) - spot) / spot) * 100 : null;
+    return {
+      ...o,
+      spotPrice: spot || null,
+      distancePct,
+      costUsd: Number(o.limitPrice || 0) * Number(o.qty || 0),
+    };
+  });
+
+  const autoBal = Boolean(d.cws_v17_alpha_auto_balance);
+  const rawAccounts = Array.isArray(d.cws_v17_alpha_accounts) ? d.cws_v17_alpha_accounts : [];
+  const alphaAccounts = rawAccounts.map((acc) => computeGistAlphaAccountSummary(acc, autoBal));
+
+  return {
+    configured: true,
+    ok: true,
+    error: '',
+    updatedAt: cloudPayload?.updatedAt || '',
+    dualAccountTotalUsd: Number((spotTotalUsd + binanceCashUsd + okxCashUsd).toFixed(2)),
+    binanceCashUsd: Number(binanceCashUsd.toFixed(2)),
+    okxCashUsd: Number(okxCashUsd.toFixed(2)),
+    positionsSummary,
+    customOrders,
+    alphaAccounts,
+  };
 }
 
 function getMergedWatchlist(defaultWatchlist, customWatchlist) {
@@ -800,6 +955,7 @@ registerAppTool(
       fetchHourlyLiveNews(snap.FALLBACK_CROSS_MARKET_NEWS, false),
     ]);
 
+    const cloudSync = await fetchReadOnlyGistSummary(settings, quotes.bySymbol);
     const orders = buildOrdersWithDistance(snap.PORTFOLIO_BASELINE, quotes.bySymbol);
     const agentReport = buildAgentPayload(snap.FOUR_AGENT_ARCHIVES, args.date);
 
@@ -816,6 +972,7 @@ registerAppTool(
         okxDailyDca: snap.PORTFOLIO_BASELINE?.okxDailyDca,
         deepWaterOrders: orders,
       },
+      cloudSync,
       radarEvents: snap.RADAR_EVENTS,
       etfAndOnchain: snap.ETF_AND_ONCHAIN,
       radar: {
@@ -830,6 +987,10 @@ registerAppTool(
       savedConfig: {
         hasMoralisKey: Boolean(settings.moralisKey || process.env.MORALIS_API_KEY),
         hasBlockscoutKey: Boolean(settings.blockscoutKey || process.env.BLOCKSCOUT_API_KEY),
+        hasGistSync: Boolean(
+          (settings.gistToken || process.env.CWS_GIST_TOKEN) &&
+            (settings.gistId || process.env.CWS_GIST_ID)
+        ),
       },
     };
 
@@ -853,14 +1014,19 @@ server.registerTool(
     },
   },
   async () => {
-    const snap = await loadWorkspaceSnapshot({ includeArchives: false });
+    const [snap, settings] = await Promise.all([
+      loadWorkspaceSnapshot({ includeArchives: false }),
+      readSettings(),
+    ]);
     const quotes = await fetchLiveQuotes(snap.COINS_CONFIG);
+    const cloudSync = await fetchReadOnlyGistSummary(settings, quotes.bySymbol);
     const orders = buildOrdersWithDistance(snap.PORTFOLIO_BASELINE, quotes.bySymbol);
     const structuredContent = {
       meta: snap.SNAPSHOT_META,
       quotes,
       corridorThresholds: snap.CORRIDOR_THRESHOLDS,
       deepWaterOrders: orders,
+      cloudSync,
     };
     const summary = quotes.coins
       .map((c) => `${c.symbol}: $${c.price} (${c.change24h >= 0 ? '+' : ''}${c.change24h.toFixed(2)}%)`)
@@ -940,6 +1106,8 @@ server.registerTool(
     inputSchema: {
       moralisKey: z.string().optional(),
       blockscoutKey: z.string().optional(),
+      gistToken: z.string().optional(),
+      gistId: z.string().optional(),
       addAddress: z
         .object({
           label: z.string().optional(),
@@ -960,8 +1128,13 @@ server.registerTool(
       moralisKey: typeof args.moralisKey === 'string' ? args.moralisKey.trim() : settings.moralisKey,
       blockscoutKey:
         typeof args.blockscoutKey === 'string' ? args.blockscoutKey.trim() : settings.blockscoutKey,
+      gistToken: typeof args.gistToken === 'string' ? args.gistToken.trim() : settings.gistToken,
+      gistId: typeof args.gistId === 'string' ? args.gistId.trim() : settings.gistId,
       customWatchlist: [...(settings.customWatchlist || [])],
     };
+    if (typeof args.gistToken === 'string' || typeof args.gistId === 'string') {
+      gistSummaryCache = { key: '', fetchedAtMs: 0, rawPayload: null };
+    }
 
     if (args.addAddress?.address) {
       const addr = args.addAddress.address.trim();
@@ -992,13 +1165,23 @@ server.registerTool(
 
     await writeSettings(next);
     const watchlist = getMergedWatchlist(snap.defaultWatchlist, next.customWatchlist);
+    let cloudSync = null;
+    if (typeof args.gistToken === 'string' || typeof args.gistId === 'string') {
+      const quotes = await fetchLiveQuotes(snap.COINS_CONFIG);
+      cloudSync = await fetchReadOnlyGistSummary(next, quotes.bySymbol, { force: true });
+    }
     return {
       content: [{ type: 'text', text: '已儲存設定' }],
       structuredContent: {
         watchlist,
+        cloudSync,
         savedConfig: {
           hasMoralisKey: Boolean(next.moralisKey || process.env.MORALIS_API_KEY),
           hasBlockscoutKey: Boolean(next.blockscoutKey || process.env.BLOCKSCOUT_API_KEY),
+          hasGistSync: Boolean(
+            (next.gistToken || process.env.CWS_GIST_TOKEN) &&
+              (next.gistId || process.env.CWS_GIST_ID)
+          ),
         },
       },
     };

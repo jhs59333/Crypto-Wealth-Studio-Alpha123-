@@ -1,9 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
+  Award,
   Calendar,
   Check,
   ChevronDown,
   ChevronUp,
+  Clock,
   Cloud,
   Coins,
   Download,
@@ -11,12 +14,15 @@ import {
   Plus,
   Sparkles,
   Table,
+  Target,
   Trash2,
   Upload,
   UserPlus,
   Users,
   X,
+  Zap,
 } from 'lucide-react';
+import { formatMoney } from '../utils/currencyStore';
 import {
   CLOUD_APPLIED_EVENT,
   isApplyingRemote,
@@ -26,6 +32,7 @@ import {
 const STORAGE_KEY = 'cws_v17_alpha_accounts';
 const ACTIVE_ACC_KEY = 'cws_v17_alpha_active_account';
 const AUTO_BAL_KEY = 'cws_v17_alpha_auto_balance';
+const UTC_CUTOFF_KEY = 'cws_v17_alpha_utc_cutoff';
 
 const POWER2_AMOUNTS = [4096, 8192, 16384, 32768, 65536, 131072, 262144];
 const WEEKDAY_LABELS = ['日', '一', '二', '三', '四', '五', '六'];
@@ -84,9 +91,43 @@ function NumericCellInput({
   );
 }
 
+function getEntryAirdrops(entry) {
+  if (!entry || typeof entry !== 'object') return [];
+  if (Array.isArray(entry.airdrops) && entry.airdrops.length > 0) {
+    return entry.airdrops
+      .filter((a) => a && typeof a === 'object')
+      .map((a) => ({
+        name: String(a.name || '').trim(),
+        income: Number(a.income || 0),
+      }))
+      .filter((a) => a.name || a.income > 0);
+  }
+  const inc = Number(entry.airdropIncome || 0);
+  const nm = String(entry.airdropName || '').trim();
+  if (nm || inc > 0) {
+    return [{ name: nm || '空投', income: inc }];
+  }
+  return [];
+}
+
+function computeEntryDayNet(acc, dateKey, entry, autoBalanceUnlogged) {
+  const hasAnyEntry = Object.keys(acc?.entries || {}).length > 0;
+  let dayGross = 0;
+  let dayDeduct = 0;
+  if (entry) {
+    const eff = Number(entry.actualVolume || 0) * (Number(entry.multiplier) || 1);
+    const tPts = calcTradePts(eff);
+    const bPts = Number(entry.balancePts ?? acc.defaultBalancePts ?? 0);
+    dayGross = eff > 0 ? tPts + bPts : bPts;
+    dayDeduct = Number(entry.claimDeductPts || 0);
+  } else if (autoBalanceUnlogged && hasAnyEntry) {
+    dayGross = Number(acc.defaultBalancePts ?? 0);
+  }
+  return { dayGross, dayDeduct };
+}
+
 function computeAccountRolling15(acc, anchorDate, autoBalanceUnlogged) {
   const entries = acc?.entries || {};
-  const hasAnyEntry = Object.keys(entries).length > 0;
   let grossPts = 0;
   let totalDeducted = 0;
   let expiringTomorrowPts = 0;
@@ -95,20 +136,7 @@ function computeAccountRolling15(acc, anchorDate, autoBalanceUnlogged) {
     const d = new Date(anchorDate);
     d.setDate(anchorDate.getDate() - offset);
     const key = formatDateKey(d.getFullYear(), d.getMonth() + 1, d.getDate());
-    const e = entries[key];
-    let dayGross = 0;
-    let dayDeduct = 0;
-
-    if (e) {
-      const eff = Number(e.actualVolume || 0) * (Number(e.multiplier) || 1);
-      const tPts = calcTradePts(eff);
-      const bPts = Number(e.balancePts ?? acc.defaultBalancePts ?? 0);
-      dayGross = eff > 0 ? tPts + bPts : bPts;
-      dayDeduct = Number(e.claimDeductPts || 0);
-    } else if (autoBalanceUnlogged && hasAnyEntry) {
-      dayGross = Number(acc.defaultBalancePts ?? 0);
-    }
-
+    const { dayGross, dayDeduct } = computeEntryDayNet(acc, key, entries[key], autoBalanceUnlogged);
     grossPts += dayGross;
     totalDeducted += dayDeduct;
     if (offset === 14) {
@@ -121,6 +149,53 @@ function computeAccountRolling15(acc, anchorDate, autoBalanceUnlogged) {
     grossPts,
     totalDeducted,
     expiringTomorrowPts,
+  };
+}
+
+function getLatestNonZeroEntry(acc) {
+  const entries = acc?.entries || {};
+  const keys = Object.keys(entries).sort((a, b) => b.localeCompare(a));
+  for (const k of keys) {
+    const e = entries[k];
+    if (e && Number(e.actualVolume || 0) > 0) {
+      return { dateKey: k, entry: e };
+    }
+  }
+  return null;
+}
+
+function computeRecent7dAvg(acc) {
+  const entries = acc?.entries || {};
+  const keys = Object.keys(entries)
+    .filter((k) => Number(entries[k]?.actualVolume || 0) > 0)
+    .sort((a, b) => b.localeCompare(a))
+    .slice(0, 7);
+  if (keys.length === 0) {
+    return {
+      avgPts: 16 + Number(acc?.defaultBalancePts ?? 2),
+      avgWearUsd: 3.4,
+      avgWearBps: 0,
+      sampleDays: 0,
+    };
+  }
+  let sumPts = 0;
+  let sumWear = 0;
+  let sumActual = 0;
+  for (const k of keys) {
+    const e = entries[k];
+    const actual = Number(e.actualVolume || 0);
+    const mult = Number(e.multiplier || 1);
+    const tPts = calcTradePts(actual * mult);
+    const bPts = Number(e.balancePts ?? acc?.defaultBalancePts ?? 2);
+    sumPts += tPts + bPts;
+    sumWear += Number(e.wearCost || 0);
+    sumActual += actual;
+  }
+  return {
+    avgPts: Number((sumPts / keys.length).toFixed(1)),
+    avgWearUsd: Number((sumWear / keys.length).toFixed(2)),
+    avgWearBps: sumActual > 0 ? (sumWear / sumActual) * 10000 : 0,
+    sampleDays: keys.length,
   };
 }
 
@@ -141,6 +216,32 @@ function formatDateKey(year, month1Based, day) {
   return `${year}-${pad2(month1Based)}-${pad2(day)}`;
 }
 
+function formatUtcResetCountdown(nowMs) {
+  const now = new Date(nowMs);
+  const nextUtcMidnightMs = Date.UTC(
+    now.getUTCFullYear(),
+    now.getUTCMonth(),
+    now.getUTCDate() + 1,
+    0,
+    0,
+    0
+  );
+  const diff = Math.max(0, nextUtcMidnightMs - nowMs);
+  const totalSec = Math.floor(diff / 1000);
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  return `${pad2(h)}:${pad2(m)}:${pad2(s)}`;
+}
+
+function getCurrentDateKey(nowMs, useUtcCutoff) {
+  const d = new Date(nowMs);
+  if (useUtcCutoff) {
+    return formatDateKey(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
+  }
+  return formatDateKey(d.getFullYear(), d.getMonth() + 1, d.getDate());
+}
+
 function createInitialAccounts() {
   return [
     {
@@ -159,7 +260,6 @@ function buildDemoEntries(year, month1Based) {
   const prevDays = getDaysInMonth(py, pm);
 
   const entries = {};
-  // Late previous month entries for cross-month 15-day rolling test
   for (let d = Math.max(1, prevDays - 5); d <= prevDays; d++) {
     const key = formatDateKey(py, pm, d);
     entries[key] = {
@@ -193,9 +293,27 @@ function buildDemoEntries(year, month1Based) {
   return entries;
 }
 
-export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal }) {
-  const now = new Date();
-  const todayKey = formatDateKey(now.getFullYear(), now.getMonth() + 1, now.getDate());
+export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal, currencyPrefs }) {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [useUtcCutoff, setUseUtcCutoff] = useState(() => {
+    const saved = localStorage.getItem(UTC_CUTOFF_KEY);
+    return saved === null ? true : saved === 'true';
+  });
+
+  useEffect(() => {
+    const timer = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(UTC_CUTOFF_KEY, String(useUtcCutoff));
+    } catch {
+      // ignore
+    }
+  }, [useUtcCutoff]);
+
+  const todayKey = getCurrentDateKey(nowMs, useUtcCutoff);
 
   const [accounts, setAccounts] = useState(() => {
     try {
@@ -215,10 +333,10 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
   });
 
   const [selectedMonth, setSelectedMonth] = useState(() => {
-    return `${now.getFullYear()}-${pad2(now.getMonth() + 1)}`;
+    return todayKey.slice(0, 7);
   });
 
-  const [viewMode, setViewMode] = useState('calendar'); // 'calendar' | 'table'
+  const [viewMode, setViewMode] = useState('calendar');
   const [modalDay, setModalDay] = useState(null);
   const [newAccName, setNewAccName] = useState('');
   const [showNewAccForm, setShowNewAccForm] = useState(false);
@@ -228,10 +346,20 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
     return localStorage.getItem(AUTO_BAL_KEY) === 'true';
   });
   const [matrixOpen, setMatrixOpen] = useState(() => accounts.length > 1);
+  const [sandboxOpen, setSandboxOpen] = useState(true);
+  const [rankOpen, setRankOpen] = useState(false);
+  const [targetThreshold, setTargetThreshold] = useState(225);
+  const [assumedDailyInput, setAssumedDailyInput] = useState('');
+  const [simulateClaimToday, setSimulateClaimToday] = useState(false);
+  const [quickCheckin, setQuickCheckin] = useState(null); // { accId, actualVolume, multiplier, balancePts, wearCost }
+
   const fileInputRef = useRef(null);
   const accountsMountedRef = useRef(false);
   const activeAccMountedRef = useRef(false);
   const autoBalMountedRef = useRef(false);
+
+  const mask = (text) => (privacyMode ? '•••••' : text);
+  const maskMoney = (usd, opts) => mask(formatMoney(usd, currencyPrefs, opts));
 
   useEffect(() => {
     localStorage.setItem(AUTO_BAL_KEY, String(autoBalanceUnlogged));
@@ -284,12 +412,12 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
 
   const [yearNum, monthNum] = useMemo(() => {
     const [y, m] = selectedMonth.split('-').map(Number);
-    return [y || now.getFullYear(), m || now.getMonth() + 1];
-  }, [selectedMonth]);
+    const [ty, tm] = todayKey.split('-').map(Number);
+    return [y || ty, m || tm];
+  }, [selectedMonth, todayKey]);
 
   const validDaysInMonth = getDaysInMonth(yearNum, monthNum);
 
-  // Build fixed 1..31 slots
   const daySlots31 = useMemo(() => {
     return Array.from({ length: 31 }, (_, i) => {
       const day = i + 1;
@@ -306,7 +434,13 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
       const claimDeductPts = entry ? Number(entry.claimDeductPts || 0) : 0;
       const totalPts = grossPts - claimDeductPts;
       const wearCost = Number(entry?.wearCost || 0);
-      const airdropIncome = Number(entry?.airdropIncome || 0);
+      const airdrops = getEntryAirdrops(entry);
+      const airdropIncome = airdrops.length > 0
+        ? airdrops.reduce((s, a) => s + Number(a.income || 0), 0)
+        : Number(entry?.airdropIncome || 0);
+      const airdropName = airdrops.length > 0
+        ? airdrops.map((a) => a.name).filter(Boolean).join(' + ')
+        : entry?.airdropName || '';
       const netProfit = airdropIncome - wearCost;
 
       return {
@@ -325,14 +459,14 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
         claimDeductPts,
         totalPts,
         wearCost,
+        airdrops,
         airdropIncome,
-        airdropName: entry?.airdropName || '',
+        airdropName,
         netProfit,
       };
     });
   }, [yearNum, monthNum, validDaysInMonth, activeAccount, todayKey]);
 
-  // Monthly aggregates
   const monthlyStats = useMemo(() => {
     let totalActualVol = 0;
     let totalEffectiveVol = 0;
@@ -350,7 +484,9 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
       totalDeductedPts += slot.claimDeductPts;
       totalWear += slot.wearCost;
       totalAirdrop += slot.airdropIncome;
-      if (slot.airdropIncome > 0 || slot.airdropName || slot.claimDeductPts > 0) airdropCount += 1;
+      if (slot.airdrops.length > 0 || slot.airdropIncome > 0 || slot.airdropName || slot.claimDeductPts > 0) {
+        airdropCount += Math.max(1, slot.airdrops.length);
+      }
     }
 
     const wearBps = totalActualVol > 0 ? (totalWear / totalActualVol) * 10000 : 0;
@@ -369,7 +505,6 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
     };
   }, [daySlots31]);
 
-  // Cross-month 15-day rolling points calculation (with -15 claim deduction & T-14 expiring warning)
   const rolling15Info = useMemo(() => {
     const [ty, tm, td] = todayKey.split('-').map(Number);
     const isCurrentMonth = yearNum === ty && monthNum === tm;
@@ -389,16 +524,147 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
     };
   }, [activeAccount, yearNum, monthNum, validDaysInMonth, autoBalanceUnlogged, todayKey]);
 
-  // All-account matrix + cumulative all-time ROI
+  const activeRecent7d = useMemo(() => computeRecent7dAvg(activeAccount), [activeAccount]);
+
+  // 15-day future rolling points forecast + dual-layer breakeven analysis
+  const sandboxForecast = useMemo(() => {
+    const [ty, tm, td] = todayKey.split('-').map(Number);
+    const todayAnchor = new Date(ty, tm - 1, td);
+    const dailyPts = assumedDailyInput !== '' && Number.isFinite(Number(assumedDailyInput))
+      ? Math.max(0, Number(assumedDailyInput))
+      : activeRecent7d.avgPts;
+
+    const entries = activeAccount?.entries || {};
+    const forecastDays = [];
+
+    for (let dAhead = 0; dAhead < 15; dAhead += 1) {
+      const projAnchor = new Date(todayAnchor);
+      projAnchor.setDate(todayAnchor.getDate() + dAhead);
+      const projKey = formatDateKey(
+        projAnchor.getFullYear(),
+        projAnchor.getMonth() + 1,
+        projAnchor.getDate()
+      );
+
+      let rollingNet = 0;
+      for (let back = 0; back < 15; back += 1) {
+        const winDate = new Date(projAnchor);
+        winDate.setDate(projAnchor.getDate() - back);
+        const wKey = formatDateKey(winDate.getFullYear(), winDate.getMonth() + 1, winDate.getDate());
+        if (wKey > todayKey) {
+          rollingNet += dailyPts;
+        } else {
+          const { dayGross, dayDeduct } = computeEntryDayNet(
+            activeAccount,
+            wKey,
+            entries[wKey],
+            autoBalanceUnlogged
+          );
+          const simExtraDeduct = wKey === todayKey && simulateClaimToday ? 15 : 0;
+          rollingNet += dayGross - dayDeduct - simExtraDeduct;
+        }
+      }
+      forecastDays.push({
+        dAhead,
+        dateKey: projKey,
+        shortDate: projKey.slice(5),
+        pts: Math.round(rollingNet),
+      });
+    }
+
+    const firstReach = forecastDays.find((d) => d.pts >= targetThreshold) || null;
+    const minPts = Math.min(...forecastDays.map((d) => d.pts));
+    const maxPts = Math.max(...forecastDays.map((d) => d.pts));
+
+    // Dual-layer real breakeven cost calculation (15-day rolling threshold aware)
+    let allTimeWear = 0;
+    let allTimeDeducted = 0;
+    let allTimeAirdropCount = 0;
+    let allTimeAirdropUsd = 0;
+    for (const e of Object.values(entries)) {
+      allTimeWear += Number(e?.wearCost || 0);
+      allTimeDeducted += Number(e?.claimDeductPts || 0);
+      const drops = getEntryAirdrops(e);
+      allTimeAirdropUsd += drops.reduce((s, a) => s + Number(a.income || 0), 0);
+      if (drops.length > 0 || Number(e?.claimDeductPts || 0) > 0) {
+        allTimeAirdropCount += Math.max(1, drops.length);
+      }
+    }
+
+    const historicalClaimUnits =
+      allTimeDeducted > 0 ? allTimeDeducted / 15 : allTimeAirdropCount;
+    const historicalRealCostPerClaim =
+      historicalClaimUnits > 0 ? allTimeWear / historicalClaimUnits : null;
+
+    const surplus15 = Math.max(0, 15 * dailyPts - targetThreshold);
+    const sustainableClaimsPer15d = Math.floor(surplus15 / 15);
+    const est15dWear = activeRecent7d.avgWearUsd * 15;
+    const thresholdMarginalBreakeven =
+      sustainableClaimsPer15d > 0 ? est15dWear / sustainableClaimsPer15d : est15dWear;
+
+    return {
+      dailyPts,
+      forecastDays,
+      firstReach,
+      minPts,
+      maxPts,
+      allTimeWear,
+      allTimeAirdropUsd,
+      historicalClaimUnits,
+      historicalRealCostPerClaim,
+      sustainableClaimsPer15d,
+      est15dWear,
+      thresholdMarginalBreakeven,
+    };
+  }, [activeAccount, todayKey, assumedDailyInput, activeRecent7d, autoBalanceUnlogged, simulateClaimToday, targetThreshold]);
+
+  // All-time Airdrop Leaderboard across all accounts
+  const airdropLeaderboard = useMemo(() => {
+    const map = {};
+    for (const acc of accounts) {
+      for (const [dk, e] of Object.entries(acc.entries || {})) {
+        for (const drop of getEntryAirdrops(e)) {
+          const key = (drop.name || '未命名空投').toUpperCase();
+          if (!map[key]) {
+            map[key] = { name: key, count: 0, totalUsd: 0, lastDate: dk };
+          }
+          map[key].count += 1;
+          map[key].totalUsd += Number(drop.income || 0);
+          if (dk > map[key].lastDate) map[key].lastDate = dk;
+        }
+      }
+    }
+    return Object.values(map).sort((a, b) => b.totalUsd - a.totalUsd);
+  }, [accounts]);
+
+  // All-account matrix + cumulative all-time ROI + 3-day reachable score
   const allAccountMatrix = useMemo(() => {
     const [ty, tm, td] = todayKey.split('-').map(Number);
     const todayAnchor = new Date(ty, tm - 1, td);
+    const proj3Anchor = new Date(todayAnchor);
+    proj3Anchor.setDate(todayAnchor.getDate() + 3);
     const monthPrefix = `${yearNum}-${pad2(monthNum)}-`;
+
     const rows = accounts.map((acc) => {
       const entries = acc.entries || {};
       const todayEntry = entries[todayKey];
       const todayDone = Boolean(todayEntry && Number(todayEntry.actualVolume || 0) > 0);
       const r15 = computeAccountRolling15(acc, todayAnchor, autoBalanceUnlogged);
+      const latestRec = getLatestNonZeroEntry(acc);
+      const r7 = computeRecent7dAvg(acc);
+
+      let rolling3dMax = 0;
+      for (let back = 0; back < 15; back += 1) {
+        const w = new Date(proj3Anchor);
+        w.setDate(proj3Anchor.getDate() - back);
+        const wKey = formatDateKey(w.getFullYear(), w.getMonth() + 1, w.getDate());
+        if (wKey > todayKey || (wKey === todayKey && !todayDone)) {
+          rolling3dMax += r7.avgPts;
+        } else {
+          const { dayGross, dayDeduct } = computeEntryDayNet(acc, wKey, entries[wKey], autoBalanceUnlogged);
+          rolling3dMax += dayGross - dayDeduct;
+        }
+      }
 
       let monthNetProfit = 0;
       let allTimeWear = 0;
@@ -407,11 +673,14 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
 
       for (const [dk, e] of Object.entries(entries)) {
         const wear = Number(e?.wearCost || 0);
-        const drop = Number(e?.airdropIncome || 0);
+        const drops = getEntryAirdrops(e);
+        const drop = drops.length > 0
+          ? drops.reduce((s, a) => s + Number(a.income || 0), 0)
+          : Number(e?.airdropIncome || 0);
         allTimeWear += wear;
         allTimeAirdrop += drop;
-        if (drop > 0 || e?.airdropName || Number(e?.claimDeductPts || 0) > 0) {
-          allTimeAirdropCount += 1;
+        if (drops.length > 0 || drop > 0 || Number(e?.claimDeductPts || 0) > 0) {
+          allTimeAirdropCount += Math.max(1, drops.length);
         }
         if (dk.startsWith(monthPrefix)) {
           monthNetProfit += drop - wear;
@@ -423,7 +692,9 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
         name: acc.name,
         todayDone,
         rolling15Net: r15.netPts,
+        rolling3dMax: Math.round(rolling3dMax),
         expiringTomorrow: r15.expiringTomorrowPts,
+        latestRec,
         monthNetProfit,
         allTimeWear,
         allTimeAirdrop,
@@ -454,11 +725,11 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
     return { rows, totals };
   }, [accounts, yearNum, monthNum, todayKey, autoBalanceUnlogged]);
 
-  const updateEntry = (dateKey, patch) => {
+  const updateEntry = (dateKey, patch, targetAccId = activeAccount.id) => {
     if (!dateKey) return;
     setAccounts((prev) =>
       prev.map((acc) => {
-        if (acc.id !== activeAccount.id) return acc;
+        if (acc.id !== targetAccId) return acc;
         const existing = acc.entries[dateKey] || {
           actualVolume: 0,
           multiplier: 4,
@@ -468,22 +739,28 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
           airdropName: '',
           airdropIncome: 0,
         };
+        const merged = { ...existing, ...patch };
+        if (Object.prototype.hasOwnProperty.call(patch, 'airdropName') || Object.prototype.hasOwnProperty.call(patch, 'airdropIncome')) {
+          if (!Object.prototype.hasOwnProperty.call(patch, 'airdrops')) {
+            delete merged.airdrops;
+          }
+        }
         return {
           ...acc,
           entries: {
             ...acc.entries,
-            [dateKey]: { ...existing, ...patch },
+            [dateKey]: merged,
           },
         };
       })
     );
   };
 
-  const deleteEntry = (dateKey) => {
+  const deleteEntry = (dateKey, targetAccId = activeAccount.id) => {
     if (!dateKey) return;
     setAccounts((prev) =>
       prev.map((acc) => {
-        if (acc.id !== activeAccount.id) return acc;
+        if (acc.id !== targetAccId) return acc;
         const nextEntries = { ...acc.entries };
         delete nextEntries[dateKey];
         return { ...acc, entries: nextEntries };
@@ -660,14 +937,15 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
     URL.revokeObjectURL(url);
   };
 
-  const mask = (text) => (privacyMode ? '•••••' : text);
-
   // Modal state helper
   const activeModalSlot = modalDay ? daySlots31[modalDay - 1] : null;
   const [modalDraft, setModalDraft] = useState(null);
 
   const openModalForDay = (slot) => {
     if (!slot.isValid) return;
+    const initAirdrops = slot.airdrops.length > 0
+      ? slot.airdrops.map((a) => ({ name: a.name, income: String(a.income || 0) }))
+      : [];
     setModalDay(slot.day);
     setModalDraft({
       actualVolume: String(slot.entry ? Number(slot.entry.actualVolume ?? 0) : 16384),
@@ -675,6 +953,7 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
       balancePts: slot.entry ? slot.balancePts : activeAccount.defaultBalancePts ?? 2,
       wearCost: String(slot.wearCost || 0),
       claimDeductPts: slot.entry ? Number(slot.entry.claimDeductPts || 0) : 0,
+      airdrops: initAirdrops,
       airdropName: slot.airdropName || '',
       airdropIncome: String(slot.airdropIncome || 0),
     });
@@ -682,21 +961,67 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
 
   const saveModalDraft = () => {
     if (!activeModalSlot || !modalDraft) return;
+    const cleanedAirdrops = (modalDraft.airdrops || [])
+      .map((a) => ({
+        name: String(a.name || '').trim(),
+        income: Number(a.income || 0) || 0,
+      }))
+      .filter((a) => a.name || a.income > 0);
+
+    const legacyName =
+      cleanedAirdrops.length > 0
+        ? cleanedAirdrops.map((a) => a.name || '空投').join(' + ')
+        : String(modalDraft.airdropName || '').trim();
+    const legacyIncome =
+      cleanedAirdrops.length > 0
+        ? Number(cleanedAirdrops.reduce((s, a) => s + a.income, 0).toFixed(2))
+        : Number(modalDraft.airdropIncome) || 0;
+
     updateEntry(activeModalSlot.dateKey, {
       actualVolume: Number(modalDraft.actualVolume) || 0,
       multiplier: Number(modalDraft.multiplier) || 1,
       balancePts: Number(modalDraft.balancePts) || 0,
       wearCost: Number(modalDraft.wearCost) || 0,
       claimDeductPts: Number(modalDraft.claimDeductPts) || 0,
-      airdropName: modalDraft.airdropName || '',
-      airdropIncome: Number(modalDraft.airdropIncome) || 0,
+      airdrops: cleanedAirdrops.length > 0 ? cleanedAirdrops : undefined,
+      airdropName: legacyName,
+      airdropIncome: legacyIncome,
     });
     setModalDay(null);
   };
 
+  // Forecast SVG chart path coordinates
+  const forecastSvg = useMemo(() => {
+    const pts = sandboxForecast.forecastDays;
+    const w = 520;
+    const h = 110;
+    const vals = [...pts.map((p) => p.pts), targetThreshold];
+    const minY = Math.min(...vals) - 8;
+    const maxY = Math.max(...vals) + 8;
+    const span = Math.max(10, maxY - minY);
+    const toY = (v) => h - 18 - ((v - minY) / span) * (h - 30);
+    const coords = pts.map((p, idx) => ({
+      ...p,
+      x: 16 + (idx / Math.max(1, pts.length - 1)) * (w - 32),
+      y: toY(p.pts),
+    }));
+    const pathD = coords
+      .map((c, idx) => `${idx === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`)
+      .join(' ');
+    const thresholdY = toY(targetThreshold);
+    return { w, h, coords, pathD, thresholdY };
+  }, [sandboxForecast, targetThreshold]);
+
+  const modalWearBps = useMemo(() => {
+    if (!modalDraft) return 0;
+    const actual = Number(modalDraft.actualVolume || 0);
+    const wear = Number(modalDraft.wearCost || 0);
+    return actual > 0 ? (wear / actual) * 10000 : 0;
+  }, [modalDraft]);
+
   return (
     <div className="space-y-5">
-      {/* Top Bar: Accounts + Month + Actions */}
+      {/* Top Bar: Accounts + UTC Reset Countdown + Month + Actions */}
       <div className="cws-panel rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-1.5 text-xs font-bold" style={{ color: 'var(--accent)' }}>
@@ -801,6 +1126,25 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
+          <div
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl cws-elevated font-num"
+            title="幣安 Alpha 每日結算時間為 UTC 00:00（台灣時間每日 08:00）"
+          >
+            <Clock className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
+            <span style={{ color: 'var(--text-muted)' }}>08:00 截單倒數</span>
+            <strong style={{ color: 'var(--accent)' }}>{formatUtcResetCountdown(nowMs)}</strong>
+          </div>
+          <label
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl cws-elevated cursor-pointer"
+            title="開啟後「今日」依幣安 UTC 00:00（台灣 08:00）切日，避免半夜 00:00–07:59 刷單記錯日期"
+          >
+            <input
+              type="checkbox"
+              checked={useUtcCutoff}
+              onChange={(e) => setUseUtcCutoff(e.target.checked)}
+            />
+            <span>UTC 08:00 切日 ({todayKey.slice(5)})</span>
+          </label>
           <label
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl cws-elevated cursor-pointer"
             title="開啟後，近 15 日滾動積分中未手動存檔的日子會自動計入該帳號預設餘額分"
@@ -828,14 +1172,14 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl cws-elevated hover:opacity-80 font-semibold"
           >
             <Sparkles className="w-3.5 h-3.5" style={{ color: 'var(--warning)' }} />
-            載入示範數據
+            載入示範
           </button>
           <button
             type="button"
             onClick={handleExportJson}
             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl cws-elevated hover:opacity-80"
           >
-            <Download className="w-3.5 h-3.5" /> JSON 備份
+            <Download className="w-3.5 h-3.5" /> JSON
           </button>
           <button
             type="button"
@@ -850,7 +1194,7 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
             onClick={handleExportCsv}
             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl cws-elevated hover:opacity-80"
           >
-            <Download className="w-3.5 h-3.5" /> 匯出 CSV
+            <Download className="w-3.5 h-3.5" /> CSV
           </button>
           <button
             type="button"
@@ -863,7 +1207,7 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
         </div>
       </div>
 
-      {/* All-Account Overview Matrix & Cumulative All-Time ROI */}
+      {/* All-Account Overview Matrix + Quick Check-in + 3-Day Reachable */}
       <div className="cws-panel rounded-2xl p-4 space-y-3">
         <button
           type="button"
@@ -873,7 +1217,7 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-sm font-bold flex items-center gap-2">
               <Users className="w-4 h-4" style={{ color: 'var(--accent)' }} />
-              全帳號總覽矩陣 & 歷史累計 ROI（{accounts.length} 帳號）
+              全帳號總覽矩陣 & 極速打卡（{accounts.length} 帳號）
             </span>
             <span className="font-num text-xs px-2 py-0.5 rounded-full cws-elevated">
               今日已刷 {allAccountMatrix.totals.todayDoneCount}/{accounts.length}
@@ -891,7 +1235,7 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
                     : 'var(--negative)',
               }}
             >
-              歷史累計總淨利 {mask(`${allAccountMatrix.totals.allTimeNetProfit >= 0 ? '+' : ''}$${allAccountMatrix.totals.allTimeNetProfit.toFixed(2)} U`)}
+              歷史累計總淨利 {maskMoney(allAccountMatrix.totals.allTimeNetProfit, { signed: true })}
             </span>
           </div>
           <span className="inline-flex items-center gap-1 text-xs" style={{ color: 'var(--text-muted)' }}>
@@ -901,23 +1245,25 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
         </button>
 
         {matrixOpen && (
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto space-y-2">
             <table className="w-full text-xs border-collapse">
               <thead>
                 <tr className="border-b" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
                   <th className="py-2 px-2 text-left">帳號</th>
-                  <th className="py-2 px-2 text-center">今日進度</th>
+                  <th className="py-2 px-2 text-center">今日進度 / 極速打卡</th>
                   <th className="py-2 px-2 text-right">今日 15 日淨積分</th>
+                  <th className="py-2 px-2 text-right">3 日可達分</th>
                   <th className="py-2 px-2 text-right">明日過期 (T-14)</th>
                   <th className="py-2 px-2 text-right">{selectedMonth} 淨利</th>
                   <th className="py-2 px-2 text-right">累計空投</th>
                   <th className="py-2 px-2 text-right">累計磨損</th>
-                  <th className="py-2 px-2 text-right">歷史累計總淨利</th>
+                  <th className="py-2 px-2 text-right">歷史總淨利</th>
                 </tr>
               </thead>
               <tbody className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
                 {allAccountMatrix.rows.map((r) => {
                   const isActive = r.id === activeAccount.id;
+                  const reachTarget = r.rolling3dMax >= targetThreshold;
                   return (
                     <tr
                       key={r.id}
@@ -926,21 +1272,96 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
                       style={isActive ? { backgroundColor: 'var(--accent-soft)' } : undefined}
                     >
                       <td className="py-2 px-2 font-semibold">
-                        {r.name} {isActive && <span className="text-[10px] ml-1" style={{ color: 'var(--accent)' }}>● 當前</span>}
+                        {r.name} {isActive && <span className="text-[10px] ml-1" style={{ color: 'var(--accent)' }}>●</span>}
                       </td>
-                      <td className="py-2 px-2 text-center">
-                        <span
-                          className={`text-[10px] px-2 py-0.5 rounded-full font-semibold ${
-                            r.todayDone
-                              ? 'bg-emerald-500/15 text-emerald-400'
-                              : 'bg-amber-500/15 text-amber-300'
-                          }`}
-                        >
-                          {r.todayDone ? '今日已刷' : '待刷'}
-                        </span>
+                      <td className="py-2 px-2 text-center" onClick={(e) => e.stopPropagation()}>
+                        {r.todayDone ? (
+                          <span className="text-[10px] px-2 py-0.5 rounded-full font-semibold bg-emerald-500/15 text-emerald-400">
+                            今日已刷
+                          </span>
+                        ) : quickCheckin?.accId === r.id ? (
+                          <form
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              updateEntry(
+                                todayKey,
+                                {
+                                  actualVolume: Number(quickCheckin.actualVolume) || 0,
+                                  multiplier: Number(quickCheckin.multiplier) || 4,
+                                  balancePts: Number(quickCheckin.balancePts) || 0,
+                                  wearCost: Number(quickCheckin.wearCost) || 0,
+                                },
+                                r.id
+                              );
+                              setQuickCheckin(null);
+                            }}
+                            className="inline-flex items-center gap-1"
+                          >
+                            <span className="font-num text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                              ${Number(quickCheckin.actualVolume).toLocaleString('en-US')}×{quickCheckin.multiplier}x 磨
+                            </span>
+                            <input
+                              type="number"
+                              step="any"
+                              min="0"
+                              autoFocus
+                              value={quickCheckin.wearCost}
+                              onChange={(e) =>
+                                setQuickCheckin((q) => ({ ...q, wearCost: e.target.value }))
+                              }
+                              className="cws-input rounded px-1.5 py-0.5 w-14 text-right font-num"
+                            />
+                            <button
+                              type="submit"
+                              className="px-1.5 py-0.5 rounded font-semibold"
+                              style={{ backgroundColor: 'var(--positive)', color: '#032014' }}
+                            >
+                              存
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setQuickCheckin(null)}
+                              className="px-1 text-[10px]"
+                              style={{ color: 'var(--text-muted)' }}
+                            >
+                              ×
+                            </button>
+                          </form>
+                        ) : (
+                          <div className="inline-flex items-center gap-1">
+                            <span className="text-[10px] px-2 py-0.5 rounded-full font-semibold bg-amber-500/15 text-amber-300">
+                              待刷
+                            </span>
+                            {r.latestRec && (
+                              <button
+                                type="button"
+                                title={`沿用 ${r.latestRec.dateKey}：實刷 $${r.latestRec.entry.actualVolume} (${r.latestRec.entry.multiplier}x)`}
+                                onClick={() =>
+                                  setQuickCheckin({
+                                    accId: r.id,
+                                    actualVolume: r.latestRec.entry.actualVolume,
+                                    multiplier: r.latestRec.entry.multiplier || 4,
+                                    balancePts: r.latestRec.entry.balancePts ?? 2,
+                                    wearCost: String(r.latestRec.entry.wearCost || 3.4),
+                                  })
+                                }
+                                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-semibold cws-elevated hover:opacity-85"
+                                style={{ color: 'var(--accent)' }}
+                              >
+                                <Zap className="w-2.5 h-2.5" /> 沿用
+                              </button>
+                            )}
+                          </div>
+                        )}
                       </td>
                       <td className="py-2 px-2 text-right font-num font-bold" style={{ color: 'var(--accent)' }}>
                         {r.rolling15Net} 分
+                      </td>
+                      <td
+                        className="py-2 px-2 text-right font-num font-semibold"
+                        style={{ color: reachTarget ? 'var(--positive)' : 'var(--text-secondary)' }}
+                      >
+                        {r.rolling3dMax} 分 {reachTarget ? '✓' : ''}
                       </td>
                       <td
                         className="py-2 px-2 text-right font-num"
@@ -963,19 +1384,19 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
                         className="py-2 px-2 text-right font-num font-semibold"
                         style={{ color: r.monthNetProfit >= 0 ? 'var(--positive)' : 'var(--negative)' }}
                       >
-                        {mask(`${r.monthNetProfit >= 0 ? '+' : ''}$${r.monthNetProfit.toFixed(2)}`)}
+                        {maskMoney(r.monthNetProfit, { signed: true })}
                       </td>
                       <td className="py-2 px-2 text-right font-num" style={{ color: 'var(--positive)' }}>
-                        {mask(`+$${r.allTimeAirdrop.toFixed(2)}`)} ({r.allTimeAirdropCount}次)
+                        {maskMoney(r.allTimeAirdrop, { signed: true })} ({r.allTimeAirdropCount}次)
                       </td>
                       <td className="py-2 px-2 text-right font-num" style={{ color: 'var(--negative)' }}>
-                        {mask(`-$${r.allTimeWear.toFixed(2)}`)}
+                        {maskMoney(-Math.abs(r.allTimeWear))}
                       </td>
                       <td
                         className="py-2 px-2 text-right font-num font-bold"
                         style={{ color: r.allTimeNetProfit >= 0 ? 'var(--positive)' : 'var(--negative)' }}
                       >
-                        {mask(`${r.allTimeNetProfit >= 0 ? '+' : ''}$${r.allTimeNetProfit.toFixed(2)} U`)}
+                        {maskMoney(r.allTimeNetProfit, { signed: true })}
                       </td>
                     </tr>
                   );
@@ -986,24 +1407,24 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
                   <tr className="border-t-2 font-bold" style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg-elevated)' }}>
                     <td className="py-2 px-2">全帳號合計</td>
                     <td className="py-2 px-2 text-center font-num">{allAccountMatrix.totals.todayDoneCount}/{accounts.length}</td>
-                    <td colSpan={2} />
+                    <td colSpan={3} />
                     <td
                       className="py-2 px-2 text-right font-num"
                       style={{ color: allAccountMatrix.totals.monthNetProfit >= 0 ? 'var(--positive)' : 'var(--negative)' }}
                     >
-                      {mask(`${allAccountMatrix.totals.monthNetProfit >= 0 ? '+' : ''}$${allAccountMatrix.totals.monthNetProfit.toFixed(2)}`)}
+                      {maskMoney(allAccountMatrix.totals.monthNetProfit, { signed: true })}
                     </td>
                     <td className="py-2 px-2 text-right font-num" style={{ color: 'var(--positive)' }}>
-                      {mask(`+$${allAccountMatrix.totals.allTimeAirdrop.toFixed(2)}`)}
+                      {maskMoney(allAccountMatrix.totals.allTimeAirdrop, { signed: true })}
                     </td>
                     <td className="py-2 px-2 text-right font-num" style={{ color: 'var(--negative)' }}>
-                      {mask(`-$${allAccountMatrix.totals.allTimeWear.toFixed(2)}`)}
+                      {maskMoney(-Math.abs(allAccountMatrix.totals.allTimeWear))}
                     </td>
                     <td
                       className="py-2 px-2 text-right font-num"
                       style={{ color: allAccountMatrix.totals.allTimeNetProfit >= 0 ? 'var(--positive)' : 'var(--negative)' }}
                     >
-                      {mask(`${allAccountMatrix.totals.allTimeNetProfit >= 0 ? '+' : ''}$${allAccountMatrix.totals.allTimeNetProfit.toFixed(2)} U`)}
+                      {maskMoney(allAccountMatrix.totals.allTimeNetProfit, { signed: true })}
                     </td>
                   </tr>
                 </tfoot>
@@ -1051,7 +1472,7 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
             本月總刷量（實刷 / 有效）
           </div>
           <div className="font-num text-xl font-bold">
-            {mask(privacyMode ? '' : `$${monthlyStats.totalActualVol.toLocaleString('en-US')}`)}
+            {mask(`$${monthlyStats.totalActualVol.toLocaleString('en-US')}`)}
           </div>
           <div className="text-[11px] font-num" style={{ color: 'var(--text-muted)' }}>
             加成有效量：{mask(`$${monthlyStats.totalEffectiveVol.toLocaleString('en-US')}`)}
@@ -1063,7 +1484,7 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
             本月總磨損（含磨損率 ‱）
           </div>
           <div className="font-num text-xl font-bold" style={{ color: 'var(--negative)' }}>
-            {mask(`-$${monthlyStats.totalWear.toFixed(2)} U`)}
+            {maskMoney(-Math.abs(monthlyStats.totalWear))}
           </div>
           <div className="text-[11px] font-num" style={{ color: 'var(--text-muted)' }}>
             平均磨損率：{monthlyStats.wearBps.toFixed(2)} ‱（萬分比）
@@ -1075,7 +1496,7 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
             本月空投總收入
           </div>
           <div className="font-num text-xl font-bold" style={{ color: 'var(--positive)' }}>
-            {mask(`+$${monthlyStats.totalAirdrop.toFixed(2)} U`)}
+            {maskMoney(monthlyStats.totalAirdrop, { signed: true })}
           </div>
           <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
             本月領取空投次數：{monthlyStats.airdropCount} 次
@@ -1090,12 +1511,228 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
             className="font-num text-2xl font-bold"
             style={{ color: monthlyStats.netProfit >= 0 ? 'var(--positive)' : 'var(--negative)' }}
           >
-            {mask(`${monthlyStats.netProfit >= 0 ? '+' : ''}$${monthlyStats.netProfit.toFixed(2)} U`)}
+            {maskMoney(monthlyStats.netProfit, { signed: true })}
           </div>
           <div className="text-[11px] font-num" style={{ color: 'var(--text-muted)' }}>
             本月累計總積分：{monthlyStats.totalPts} 分
           </div>
         </div>
+      </div>
+
+      {/* 15-Day Rolling Forecast Sandbox + Real Dual-Layer Airdrop Breakeven + Leaderboard */}
+      <div className="cws-panel rounded-2xl p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => setSandboxOpen((v) => !v)}
+            className="flex items-center gap-2 text-left"
+          >
+            <Target className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+            <span className="text-sm sm:text-base font-bold">
+              {activeAccount.name} · 未來 15 日積分沙盤 × 真實空投保本線 × 空投排行
+            </span>
+            {sandboxOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+          </button>
+
+          {sandboxOpen && (
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span style={{ color: 'var(--text-muted)' }}>目標門檻：</span>
+              {[210, 220, 230, 240].map((th) => (
+                <button
+                  key={th}
+                  type="button"
+                  onClick={() => setTargetThreshold(th)}
+                  className="px-2 py-1 rounded-lg font-num font-bold"
+                  style={
+                    targetThreshold === th
+                      ? { backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }
+                      : { backgroundColor: 'var(--bg-elevated)', color: 'var(--text-secondary)' }
+                  }
+                >
+                  {th}
+                </button>
+              ))}
+              <input
+                type="number"
+                min="100"
+                max="400"
+                value={targetThreshold}
+                onChange={(e) => setTargetThreshold(Number(e.target.value) || 225)}
+                className="cws-input rounded-lg px-2 py-1 w-16 text-center font-num"
+              />
+              <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg cws-elevated cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={simulateClaimToday}
+                  onChange={(e) => setSimulateClaimToday(e.target.checked)}
+                />
+                <span>模擬今日領獎 (-15)</span>
+              </label>
+            </div>
+          )}
+        </div>
+
+        {sandboxOpen && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            {/* Left 7 cols: 15-day Rolling Points Forecast SVG */}
+            <div className="lg:col-span-7 cws-card rounded-xl p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2">
+                  <span style={{ color: 'var(--text-muted)' }}>預估日刷毛分：</span>
+                  <input
+                    type="number"
+                    step="0.5"
+                    min="0"
+                    placeholder={String(activeRecent7d.avgPts)}
+                    value={assumedDailyInput}
+                    onChange={(e) => setAssumedDailyInput(e.target.value)}
+                    className="cws-input rounded-lg px-2 py-0.5 w-16 text-center font-num font-bold"
+                  />
+                  <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    (近7日均值 {activeRecent7d.avgPts}分)
+                  </span>
+                </div>
+                <div className="font-num font-bold" style={{ color: sandboxForecast.firstReach ? 'var(--positive)' : 'var(--warning)' }}>
+                  {sandboxForecast.firstReach
+                    ? `最快達標：${sandboxForecast.firstReach.shortDate} (${sandboxForecast.firstReach.dAhead === 0 ? '今日' : `${sandboxForecast.firstReach.dAhead}天後`})`
+                    : `未來 15 日峰值 ${sandboxForecast.maxPts} 分（未達 ${targetThreshold}）`}
+                </div>
+              </div>
+
+              <svg viewBox={`0 0 ${forecastSvg.w} ${forecastSvg.h}`} className="w-full h-28 overflow-visible">
+                <line
+                  x1="12"
+                  x2={forecastSvg.w - 12}
+                  y1={forecastSvg.thresholdY}
+                  y2={forecastSvg.thresholdY}
+                  stroke="var(--warning)"
+                  strokeDasharray="4 3"
+                  strokeWidth="1.2"
+                />
+                <text
+                  x={forecastSvg.w - 14}
+                  y={Math.max(11, forecastSvg.thresholdY - 4)}
+                  textAnchor="end"
+                  fontSize="10"
+                  fill="var(--warning)"
+                >
+                  門檻 {targetThreshold}
+                </text>
+                <path
+                  d={forecastSvg.pathD}
+                  fill="none"
+                  stroke="var(--accent)"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                {forecastSvg.coords.map((c) => {
+                  const above = c.pts >= targetThreshold;
+                  return (
+                    <g key={c.dateKey}>
+                      <circle
+                        cx={c.x}
+                        cy={c.y}
+                        r={c.dAhead === 0 ? 4 : 3}
+                        fill={above ? 'var(--positive)' : 'var(--accent)'}
+                      >
+                        <title>{c.dateKey}: {c.pts} 分</title>
+                      </circle>
+                      {(c.dAhead === 0 || c.dAhead % 3 === 0 || c.dAhead === 14) && (
+                        <text
+                          x={c.x}
+                          y={forecastSvg.h - 2}
+                          textAnchor="middle"
+                          fontSize="9.5"
+                          fill="var(--text-muted)"
+                        >
+                          {c.dAhead === 0 ? '今' : c.shortDate}
+                        </text>
+                      )}
+                      {(c.dAhead === 0 || c.dAhead === 14) && (
+                        <text
+                          x={c.x}
+                          y={Math.max(10, c.y - 6)}
+                          textAnchor="middle"
+                          fontSize="10"
+                          fontWeight="bold"
+                          fill={above ? 'var(--positive)' : 'var(--text-primary)'}
+                        >
+                          {c.pts}
+                        </text>
+                      )}
+                    </g>
+                  );
+                })}
+              </svg>
+            </div>
+
+            {/* Right 5 cols: Dual-Layer Real Airdrop Breakeven + Leaderboard Toggle */}
+            <div className="lg:col-span-5 cws-card rounded-xl p-3.5 space-y-2.5 text-xs">
+              <div className="font-bold flex items-center justify-between">
+                <span>真實空投保本線（雙層口徑）</span>
+                <button
+                  type="button"
+                  onClick={() => setRankOpen((v) => !v)}
+                  className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-lg cws-elevated"
+                  style={{ color: 'var(--accent)' }}
+                >
+                  <Award className="w-3 h-3" /> {rankOpen ? '隱藏排行' : `空投排行 (${airdropLeaderboard.length})`}
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div className="cws-elevated rounded-lg p-2.5 space-y-0.5">
+                  <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    ① 歷史實戰單次成本
+                  </div>
+                  <div className="font-num text-base font-bold" style={{ color: 'var(--warning)' }}>
+                    {sandboxForecast.historicalRealCostPerClaim !== null
+                      ? maskMoney(sandboxForecast.historicalRealCostPerClaim)
+                      : '待累積'}
+                  </div>
+                  <div className="text-[10px] font-num" style={{ color: 'var(--text-muted)' }}>
+                    總磨損 {maskMoney(sandboxForecast.allTimeWear)} ÷ {sandboxForecast.historicalClaimUnits.toFixed(1)} 次
+                  </div>
+                </div>
+
+                <div className="cws-elevated rounded-lg p-2.5 space-y-0.5">
+                  <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    ② {targetThreshold}門檻邊際保本線
+                  </div>
+                  <div className="font-num text-base font-bold" style={{ color: 'var(--accent)' }}>
+                    {maskMoney(sandboxForecast.thresholdMarginalBreakeven)}
+                  </div>
+                  <div className="text-[10px] font-num" style={{ color: 'var(--text-muted)' }}>
+                    15日可領 {sandboxForecast.sustainableClaimsPer15d} 次（預估磨 {maskMoney(sandboxForecast.est15dWear, { decimals: 0 })}）
+                  </div>
+                </div>
+              </div>
+
+              {rankOpen && (
+                <div className="max-h-28 overflow-y-auto space-y-1 pt-1 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+                  {airdropLeaderboard.length === 0 ? (
+                    <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      尚無空投收益紀錄。
+                    </div>
+                  ) : (
+                    airdropLeaderboard.map((row, i) => (
+                      <div key={row.name} className="cws-elevated rounded-lg px-2.5 py-1 flex items-center justify-between text-[11px]">
+                        <span>
+                          <strong className="font-num mr-1.5" style={{ color: 'var(--accent)' }}>#{i + 1}</strong>
+                          <strong>{row.name}</strong> ({row.count}次 · 最近 {row.lastDate.slice(5)})
+                        </span>
+                        <span className="font-num font-bold" style={{ color: 'var(--positive)' }}>
+                          {maskMoney(row.totalUsd, { signed: true })}
+                        </span>
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* View Switcher & 1..31 Forced Ledger */}
@@ -1107,7 +1744,7 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
               {selectedMonth} 每日刷量記帳本（強制完整顯示 1～31 號）
             </h2>
             <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-              支援「月曆格子」快速彈窗記帳，或切換「1~31 明細表」直接在表格內即時編輯。公式：交易分 = floor(log2(實刷 × 倍率))
+              支援「月曆格子」快速彈窗（含單日多空投明細與磨損異常警訊），或切換「1~31 明細表」即時編輯。公式：交易分 = floor(log2(實刷 × 倍率))
             </p>
           </div>
           <div className="cws-card rounded-xl p-1 flex items-center gap-1">
@@ -1210,12 +1847,12 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
                       </div>
                       <div className="flex justify-between font-num">
                         <span style={{ color: 'var(--text-muted)' }}>磨損</span>
-                        <span style={{ color: 'var(--negative)' }}>{mask(`-$${slot.wearCost.toFixed(2)}`)}</span>
+                        <span style={{ color: 'var(--negative)' }}>{maskMoney(-Math.abs(slot.wearCost))}</span>
                       </div>
-                      {(slot.airdropIncome > 0 || slot.airdropName) && (
+                      {(slot.airdropIncome > 0 || slot.airdropName || slot.airdrops.length > 0) && (
                         <div className="truncate font-semibold text-emerald-400">
                           🎁 {slot.airdropName || '空投'}{' '}
-                          {slot.airdropIncome > 0 ? mask(`+$${slot.airdropIncome.toFixed(1)}`) : '待記金額'}
+                          {slot.airdropIncome > 0 ? maskMoney(slot.airdropIncome, { signed: true, decimals: 1 }) : '待記金額'}
                         </div>
                       )}
                       <div
@@ -1226,7 +1863,7 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
                         }}
                       >
                         <span>淨利</span>
-                        <span>{mask(`${slot.netProfit >= 0 ? '+' : ''}${slot.netProfit.toFixed(2)}`)}</span>
+                        <span>{maskMoney(slot.netProfit, { signed: true })}</span>
                       </div>
                     </div>
                   ) : (
@@ -1384,7 +2021,7 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
                         className="py-1.5 px-2 text-right font-num font-bold"
                         style={{ color: slot.netProfit >= 0 ? 'var(--positive)' : 'var(--negative)' }}
                       >
-                        {mask(`${slot.netProfit >= 0 ? '+' : ''}${slot.netProfit.toFixed(2)}`)}
+                        {maskMoney(slot.netProfit, { signed: true })}
                       </td>
                       <td className="py-1.5 px-2 text-center">
                         <div className="inline-flex items-center gap-1">
@@ -1412,17 +2049,17 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
                     {monthlyStats.totalDeductedPts > 0 ? `-${monthlyStats.totalDeductedPts}` : '0'}
                   </td>
                   <td className="py-2.5 px-2 text-right font-num" style={{ color: 'var(--negative)' }}>
-                    {mask(`-$${monthlyStats.totalWear.toFixed(2)}`)} ({monthlyStats.wearBps.toFixed(2)}‱)
+                    {maskMoney(-Math.abs(monthlyStats.totalWear))} ({monthlyStats.wearBps.toFixed(2)}‱)
                   </td>
                   <td className="py-2.5 px-2">{monthlyStats.airdropCount} 筆空投</td>
                   <td className="py-2.5 px-2 text-right font-num" style={{ color: 'var(--positive)' }}>
-                    {mask(`+$${monthlyStats.totalAirdrop.toFixed(2)}`)}
+                    {maskMoney(monthlyStats.totalAirdrop, { signed: true })}
                   </td>
                   <td
                     className="py-2.5 px-2 text-right font-num"
                     style={{ color: monthlyStats.netProfit >= 0 ? 'var(--positive)' : 'var(--negative)' }}
                   >
-                    {mask(`${monthlyStats.netProfit >= 0 ? '+' : ''}$${monthlyStats.netProfit.toFixed(2)}`)}
+                    {maskMoney(monthlyStats.netProfit, { signed: true })}
                   </td>
                   <td />
                 </tr>
@@ -1432,10 +2069,10 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
         )}
       </div>
 
-      {/* Quick Entry Modal */}
+      {/* Quick Entry Modal (with Multi-Airdrop & Wear-Bps Anomaly Alert) */}
       {modalDay && modalDraft && activeModalSlot && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
-          <div className="cws-panel rounded-2xl w-full max-w-lg p-5 space-y-4 shadow-2xl">
+          <div className="cws-panel rounded-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto p-5 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between pb-2 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
               <h3 className="text-base font-bold">
                 快速記帳 · {activeModalSlot.dateKey} (週{activeModalSlot.weekday})
@@ -1555,11 +2192,11 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
               </div>
             </div>
 
-            {/* Wear, Claim Deduction & Airdrop */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+            {/* Wear & Claim Deduction + Live Wear Bps Alert */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
               <div>
                 <label className="block mb-1 font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                  當日磨損 (U)
+                  當日磨損 (U) · 即時 {modalWearBps.toFixed(2)} ‱
                 </label>
                 <input
                   type="number"
@@ -1592,31 +2229,101 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
                   ))}
                 </div>
               </div>
-              <div>
-                <label className="block mb-1 font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                  空投項目
-                </label>
-                <input
-                  type="text"
-                  value={modalDraft.airdropName}
-                  placeholder="例如 SIGN"
-                  onChange={(e) => setModalDraft((d) => ({ ...d, airdropName: e.target.value }))}
-                  className="cws-input rounded-xl px-2.5 py-2 w-full"
-                />
+            </div>
+
+            {activeRecent7d.avgWearBps > 0 && modalWearBps > activeRecent7d.avgWearBps * 1.5 && (
+              <div className="rounded-xl px-3 py-2 text-xs flex items-center gap-2 bg-amber-500/15 border border-amber-500/35 text-amber-300">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>
+                  磨損異常提示：今日磨損率 <strong>{modalWearBps.toFixed(2)}‱</strong> 高於近 7 日均值（{activeRecent7d.avgWearBps.toFixed(2)}‱）逾 1.5 倍，請留意盤口滑點或夾子！
+                </span>
               </div>
-              <div>
-                <label className="block mb-1 font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                  空投收入 (U)
-                </label>
-                <input
-                  type="number"
-                  min="0"
-                  step="any"
-                  value={modalDraft.airdropIncome}
-                  onChange={(e) => setModalDraft((d) => ({ ...d, airdropIncome: e.target.value }))}
-                  className="cws-input rounded-xl px-2.5 py-2 w-full font-num"
-                />
+            )}
+
+            {/* Multi-Airdrop Support (backward compatible with legacy single entry) */}
+            <div className="cws-card rounded-xl p-3 space-y-2 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="font-bold">當日空投收益明細（支援單日多筆分開記）</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setModalDraft((d) => ({
+                      ...d,
+                      airdrops: [...(d.airdrops || []), { name: '', income: '' }],
+                    }))
+                  }
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg font-semibold"
+                  style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+                >
+                  <Plus className="w-3 h-3" /> 新增空投筆數
+                </button>
               </div>
+              {(modalDraft.airdrops || []).length === 0 ? (
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    value={modalDraft.airdropName}
+                    placeholder="空投項目（例如 SIGN）"
+                    onChange={(e) => setModalDraft((d) => ({ ...d, airdropName: e.target.value }))}
+                    className="cws-input rounded-xl px-2.5 py-1.5"
+                  />
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={modalDraft.airdropIncome}
+                    placeholder="空投收入 (U)"
+                    onChange={(e) => setModalDraft((d) => ({ ...d, airdropIncome: e.target.value }))}
+                    className="cws-input rounded-xl px-2.5 py-1.5 font-num"
+                  />
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  {modalDraft.airdrops.map((drop, idx) => (
+                    <div key={idx} className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        placeholder="代幣名稱"
+                        value={drop.name}
+                        onChange={(e) =>
+                          setModalDraft((d) => ({
+                            ...d,
+                            airdrops: d.airdrops.map((x, i) => (i === idx ? { ...x, name: e.target.value } : x)),
+                          }))
+                        }
+                        className="cws-input rounded-lg px-2.5 py-1.5 flex-1"
+                      />
+                      <input
+                        type="number"
+                        step="any"
+                        min="0"
+                        placeholder="金額 U"
+                        value={drop.income}
+                        onChange={(e) =>
+                          setModalDraft((d) => ({
+                            ...d,
+                            airdrops: d.airdrops.map((x, i) => (i === idx ? { ...x, income: e.target.value } : x)),
+                          }))
+                        }
+                        className="cws-input rounded-lg px-2.5 py-1.5 w-24 font-num text-right"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setModalDraft((d) => ({
+                            ...d,
+                            airdrops: d.airdrops.filter((_, i) => i !== idx),
+                          }))
+                        }
+                        className="p-1 hover:opacity-75"
+                        style={{ color: 'var(--negative)' }}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="flex items-center justify-between pt-2 border-t" style={{ borderColor: 'var(--border-subtle)' }}>

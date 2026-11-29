@@ -22,6 +22,12 @@ import {
   readAlertConfig,
   saveAlertConfig,
 } from './utils/priceAlerts';
+import {
+  CURRENCY_UPDATED_EVENT,
+  fetchLiveUsdTwdRate,
+  readCurrencyPrefs,
+  saveCurrencyPrefs,
+} from './utils/currencyStore';
 
 const TABS = [
   { id: 'overview', label: '總覽 × 深水掛單', icon: LayoutDashboard },
@@ -45,9 +51,13 @@ function buildInitialPrices() {
         for (const sym of Object.keys(parsed)) {
           const item = parsed[sym];
           if (item && Number.isFinite(Number(item.price)) && Number(item.price) > 0) {
+            const h24 = Number(item.high24h);
+            const l24 = Number(item.low24h);
             restored[sym] = {
               price: Number(item.price),
               change24h: Number.isFinite(Number(item.change24h)) ? Number(item.change24h) : 0,
+              high24h: Number.isFinite(h24) && h24 > 0 ? h24 : null,
+              low24h: Number.isFinite(l24) && l24 > 0 ? l24 : null,
               source: 'cached',
             };
           }
@@ -152,6 +162,7 @@ export default function App() {
   });
   const [isSyncModalOpen, setIsSyncModalOpen] = useState(false);
   const [alertConfig, setAlertConfig] = useState(readAlertConfig);
+  const [currencyPrefs, setCurrencyPrefs] = useState(readCurrencyPrefs);
   const [syncState, setSyncState] = useState(() => {
     const cfg = readGistConfig();
     if (!cfg.token || !cfg.gistId) {
@@ -207,6 +218,14 @@ export default function App() {
       if (d.cws_v17_alert_config && typeof d.cws_v17_alert_config === 'object') {
         setAlertConfig(saveAlertConfig(d.cws_v17_alert_config));
       }
+      if (d.cws_v17_currency_prefs && typeof d.cws_v17_currency_prefs === 'object') {
+        setCurrencyPrefs(saveCurrencyPrefs(d.cws_v17_currency_prefs));
+      }
+    };
+    const onCurrencyChanged = (evt) => {
+      if (evt?.detail) {
+        setCurrencyPrefs(evt.detail);
+      }
     };
     const onSyncConfigChange = (evt) => {
       const cfg = evt.detail || readGistConfig();
@@ -215,12 +234,22 @@ export default function App() {
       }
     };
     window.addEventListener(CLOUD_APPLIED_EVENT, onCloudApplied);
+    window.addEventListener(CURRENCY_UPDATED_EVENT, onCurrencyChanged);
     window.addEventListener(SYNC_STATUS_EVENT, onSyncConfigChange);
     return () => {
       window.removeEventListener(CLOUD_APPLIED_EVENT, onCloudApplied);
+      window.removeEventListener(CURRENCY_UPDATED_EVENT, onCurrencyChanged);
       window.removeEventListener(SYNC_STATUS_EVENT, onSyncConfigChange);
     };
   }, []);
+
+  useEffect(() => {
+    if (currencyPrefs?.autoRate !== false) {
+      fetchLiveUsdTwdRate(false).then((next) => {
+        if (next) setCurrencyPrefs(next);
+      });
+    }
+  }, [currencyPrefs?.autoRate]);
 
   // Auto-pull/smart-sync on startup & when returning to mobile browser/PWA
   const runSmartSync = useCallback(async () => {
@@ -290,7 +319,7 @@ export default function App() {
     };
   }, []);
 
-  const applyPriceUpdate = useCallback((symbol, nextPrice, nextChange24h, source) => {
+  const applyPriceUpdate = useCallback((symbol, nextPrice, nextChange24h, source, extras = {}) => {
     if (!Number.isFinite(nextPrice) || nextPrice <= 0) return;
     setPrices((prev) => {
       const prevPrice = prev[symbol]?.price ?? nextPrice;
@@ -306,11 +335,15 @@ export default function App() {
           });
         }, 450);
       }
+      const nextHigh = Number(extras.high24h);
+      const nextLow = Number(extras.low24h);
       return {
         ...prev,
         [symbol]: {
           price: nextPrice,
           change24h: Number.isFinite(nextChange24h) ? nextChange24h : prev[symbol]?.change24h ?? 0,
+          high24h: Number.isFinite(nextHigh) && nextHigh > 0 ? nextHigh : prev[symbol]?.high24h ?? null,
+          low24h: Number.isFinite(nextLow) && nextLow > 0 ? nextLow : prev[symbol]?.low24h ?? null,
           source,
         },
       };
@@ -365,7 +398,11 @@ export default function App() {
                 coin.symbol,
                 parseFloat(item.lastPrice),
                 parseFloat(item.priceChangePercent),
-                'rest'
+                'rest',
+                {
+                  high24h: parseFloat(item.highPrice),
+                  low24h: parseFloat(item.lowPrice),
+                }
               );
             }
             const wsOpen = wsRef.current && wsRef.current.readyState === WebSocket.OPEN;
@@ -395,7 +432,10 @@ export default function App() {
               const open = parseFloat(hit.open24h);
               if (Number.isFinite(last) && last > 0) {
                 const pct = Number.isFinite(open) && open > 0 ? ((last - open) / open) * 100 : coin.fallbackChange24h;
-                applyPriceUpdate(coin.symbol, last, pct, 'okx-rest');
+                applyPriceUpdate(coin.symbol, last, pct, 'okx-rest', {
+                  high24h: parseFloat(hit.high24h),
+                  low24h: parseFloat(hit.low24h),
+                });
                 hits += 1;
               }
             }
@@ -533,7 +573,10 @@ export default function App() {
           const last = parseFloat(payload.c);
           const open = parseFloat(payload.o);
           const pct = open > 0 ? ((last - open) / open) * 100 : coin.fallbackChange24h;
-          applyPriceUpdate(coin.symbol, last, pct, 'ws');
+          applyPriceUpdate(coin.symbol, last, pct, 'ws', {
+            high24h: parseFloat(payload.h),
+            low24h: parseFloat(payload.l),
+          });
         } catch {
           // ignore malformed ticker frame
         }
@@ -606,11 +649,15 @@ export default function App() {
     localStorage.removeItem('cws_v17_live_news_cache_zh_v2');
     localStorage.removeItem('cws_v17_macro_live_at');
     localStorage.removeItem('cws_v17_macro_live_cache');
+    localStorage.removeItem('cws_v17_fx_cache');
+    localStorage.removeItem('cws_v17_derivatives_cache');
     const fresh = {};
     for (const c of COINS_CONFIG) {
       fresh[c.symbol] = {
         price: c.fallbackPrice,
         change24h: c.fallbackChange24h,
+        high24h: null,
+        low24h: null,
         source: 'baseline',
       };
     }
@@ -621,6 +668,13 @@ export default function App() {
   const handleUpdateAlertConfig = useCallback((nextCfg) => {
     const saved = saveAlertConfig(nextCfg);
     setAlertConfig(saved);
+    notifyLocalDataChanged();
+    return saved;
+  }, []);
+
+  const handleUpdateCurrencyPrefs = useCallback((patch) => {
+    const saved = saveCurrencyPrefs(patch);
+    setCurrencyPrefs(saved);
     notifyLocalDataChanged();
     return saved;
   }, []);
@@ -650,18 +704,35 @@ export default function App() {
         onOpenSyncModal={() => setIsSyncModalOpen(true)}
         alertConfig={alertConfig}
         onUpdateAlertConfig={handleUpdateAlertConfig}
+        currencyPrefs={currencyPrefs}
+        onUpdateCurrencyPrefs={handleUpdateCurrencyPrefs}
       />
 
       <main className="flex-1 max-w-[1440px] w-full mx-auto px-3 sm:px-5 py-5">
         <TabErrorBoundary tabKey={activeTab} onResetCache={handleResetCache}>
-          {activeTab === 'overview' && <OverviewTab prices={prices} privacyMode={privacyMode} />}
-          {activeTab === 'macro' && <MacroEtfTab />}
-          {activeTab === 'agents' && <MultiAgentTab />}
+          {activeTab === 'overview' && (
+            <OverviewTab
+              prices={prices}
+              privacyMode={privacyMode}
+              currencyPrefs={currencyPrefs}
+            />
+          )}
+          {activeTab === 'macro' && (
+            <MacroEtfTab prices={prices} privacyMode={privacyMode} />
+          )}
+          {activeTab === 'agents' && (
+            <MultiAgentTab
+              prices={prices}
+              privacyMode={privacyMode}
+              currencyPrefs={currencyPrefs}
+            />
+          )}
           {activeTab === 'alpha' && (
             <AlphaLedgerTab
               privacyMode={privacyMode}
               syncState={syncState}
               onOpenSyncModal={() => setIsSyncModalOpen(true)}
+              currencyPrefs={currencyPrefs}
             />
           )}
         </TabErrorBoundary>

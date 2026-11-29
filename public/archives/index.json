@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-11-29T03:21:04.000Z",
+  "updatedAt": "2026-11-29T08:06:24.713Z",
   "inlineDates": [
     "2026-11-29",
     "2026-11-28",
@@ -28,6 +28,85 @@
       "date": "2026-11-23",
       "month": "2026-11",
       "headline": "週末低量盤整迎戰感恩節週，美債殖利率成短期風險錨點"
+    }
+  ],
+  "timeline": [
+    {
+      "date": "2026-11-23",
+      "month": "2026-11",
+      "headline": "週末低量盤整迎戰感恩節週，美債殖利率成短期風險錨點",
+      "doveConf": 58,
+      "hawkConf": 66,
+      "neutralConf": 76,
+      "hawkDims": 2,
+      "doveDims": 1,
+      "neutralDims": 3
+    },
+    {
+      "date": "2026-11-24",
+      "month": "2026-11",
+      "headline": "ETF 單週流出壓力升溫，恐懼指數跌至 14，嚴防感恩節前去槓桿回踩",
+      "doveConf": 60,
+      "hawkConf": 68,
+      "neutralConf": 75,
+      "hawkDims": 2,
+      "doveDims": 1,
+      "neutralDims": 3
+    },
+    {
+      "date": "2026-11-25",
+      "month": "2026-11",
+      "headline": "美股高檔脫鉤 vs. 加密 ETF 11 月失血 $4.71B，深水掛單嚴守 $52,650 / $1,558 防線",
+      "doveConf": 64,
+      "hawkConf": 72,
+      "neutralConf": 78,
+      "hawkDims": 3,
+      "doveDims": 2,
+      "neutralDims": 1
+    },
+    {
+      "date": "2026-11-26",
+      "month": "2026-11",
+      "headline": "Core PCE 升至 3.3% 推升 12/9 升息機率至 96%–99%，股幣高度聯動 (0.84) 下的感恩節深水防守",
+      "doveConf": 56,
+      "hawkConf": 80,
+      "neutralConf": 82,
+      "hawkDims": 5,
+      "doveDims": 1,
+      "neutralDims": 0
+    },
+    {
+      "date": "2026-11-27",
+      "month": "2026-11",
+      "headline": "油價突破 $96 與美債逼近 4.9% 壓頂，黑五半日市期指反彈帶動 BTC 重返 $60.5k 之深水紀律",
+      "doveConf": 57,
+      "hawkConf": 81,
+      "neutralConf": 84,
+      "hawkDims": 5,
+      "doveDims": 1,
+      "neutralDims": 0
+    },
+    {
+      "date": "2026-11-28",
+      "month": "2026-11",
+      "headline": "美股黑五強彈創 +5.6% 週線卻伴隨 10Y 逼近 4.94% 與 DXY 破 104，BTC 受期權到期壓於 $60k",
+      "doveConf": 59,
+      "hawkConf": 82,
+      "neutralConf": 85,
+      "hawkDims": 5,
+      "doveDims": 1,
+      "neutralDims": 0
+    },
+    {
+      "date": "2026-11-29",
+      "month": "2026-11",
+      "headline": "11/27 ETF 連 8 流出破 -$5.78B 新高壓垮週末 $60k 防線，今迎 OPEC+ 會議與 11/30 月底結算",
+      "doveConf": 56,
+      "hawkConf": 84,
+      "neutralConf": 86,
+      "hawkDims": 5,
+      "doveDims": 1,
+      "neutralDims": 0
     }
   ]
 }

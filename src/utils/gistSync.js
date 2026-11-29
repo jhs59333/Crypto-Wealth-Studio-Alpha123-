@@ -84,6 +84,7 @@ export function collectLocalSyncPayload() {
   );
   const theme = localStorage.getItem('cws_v17_theme') || 'cyber';
   const privacyMode = localStorage.getItem('cws_v17_privacy_mode') === 'true';
+  const currencyPrefs = safeParseJson(localStorage.getItem('cws_v17_currency_prefs'), null);
 
   const updatedAt = getLocalUpdatedAt() || new Date().toISOString();
   return {
@@ -99,6 +100,7 @@ export function collectLocalSyncPayload() {
       cws_v17_discipline_tasks: disciplineTasks,
       cws_v17_theme: theme,
       cws_v17_privacy_mode: privacyMode,
+      cws_v17_currency_prefs: currencyPrefs,
     },
   };
 }
@@ -145,6 +147,9 @@ export function applyCloudSyncData(cloudPayload) {
     }
     if (typeof d.cws_v17_privacy_mode === 'boolean') {
       localStorage.setItem('cws_v17_privacy_mode', String(d.cws_v17_privacy_mode));
+    }
+    if (d.cws_v17_currency_prefs && typeof d.cws_v17_currency_prefs === 'object') {
+      localStorage.setItem('cws_v17_currency_prefs', JSON.stringify(d.cws_v17_currency_prefs));
     }
     if (parseTimestampMs(cloudPayload.updatedAt) > 0) {
       localStorage.setItem(LOCAL_UPDATED_AT_KEY, cloudPayload.updatedAt);
@@ -277,6 +282,34 @@ export async function pushToGist(token, gistId) {
 export function countLocalAlphaEntries() {
   const payload = collectLocalSyncPayload();
   return countAlphaEntries(payload?.data?.cws_v17_alpha_accounts);
+}
+
+export function summarizeSyncPayload(payload) {
+  const d = payload?.data || {};
+  const accounts = Array.isArray(d.cws_v17_alpha_accounts) ? d.cws_v17_alpha_accounts : [];
+  const portfolio = d.cws_v17_portfolio_state && typeof d.cws_v17_portfolio_state === 'object' ? d.cws_v17_portfolio_state : null;
+  const alerts = d.cws_v17_alert_config && typeof d.cws_v17_alert_config === 'object' ? d.cws_v17_alert_config : null;
+  const tasks = Array.isArray(d.cws_v17_discipline_tasks) ? d.cws_v17_discipline_tasks : [];
+
+  return {
+    updatedAt: typeof payload?.updatedAt === 'string' ? payload.updatedAt : '',
+    alphaAccountCount: accounts.length,
+    alphaEntryCount: countAlphaEntries(accounts),
+    customOrderCount: Array.isArray(portfolio?.deepWaterOrders) ? portfolio.deepWaterOrders.length : 0,
+    tradeHistoryCount: Array.isArray(portfolio?.tradeHistory) ? portfolio.tradeHistory.length : 0,
+    alertRuleCount: Array.isArray(alerts?.customRules) ? alerts.customRules.length : 0,
+    disciplineCount: tasks.length,
+    hasPortfolio: Boolean(portfolio),
+  };
+}
+
+export function importFullLocalBackup(parsedJson) {
+  if (!parsedJson || typeof parsedJson !== 'object' || !parsedJson.data || typeof parsedJson.data !== 'object') {
+    throw new Error('全站備份檔格式不符：缺少 data 物件');
+  }
+  applyCloudSyncData(parsedJson);
+  notifyLocalDataChanged();
+  return summarizeSyncPayload(parsedJson);
 }
 
 export async function inspectSyncGist(token, gistId) {

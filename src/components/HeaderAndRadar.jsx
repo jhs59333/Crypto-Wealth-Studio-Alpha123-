@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   Bell,
   BellRing,
+  CalendarPlus,
   ChevronDown,
   ChevronUp,
   Clock,
@@ -12,22 +13,33 @@ import {
   Eye,
   EyeOff,
   Loader2,
+  Moon,
   Pause,
   Play,
+  Plus,
   Radio,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
   Sun,
-  Moon,
+  Trash2,
   Trees,
   X,
   Zap,
 } from 'lucide-react';
-import { COINS_CONFIG, CORRIDOR_THRESHOLDS, RADAR_EVENTS, SNAPSHOT_META } from '../data/marketSnapshot';
-import { CLOUD_APPLIED_EVENT } from '../utils/gistSync';
-import { PORTFOLIO_UPDATED_EVENT, readPortfolioState } from '../utils/portfolioStore';
+import { COINS_CONFIG, RADAR_EVENTS, SNAPSHOT_META } from '../data/marketSnapshot';
+import { fetchLiveUsdTwdRate } from '../utils/currencyStore';
+import { CLOUD_APPLIED_EVENT, notifyLocalDataChanged } from '../utils/gistSync';
 import {
+  PORTFOLIO_UPDATED_EVENT,
+  createDefaultCorridorThresholds,
+  readPortfolioState,
+  savePortfolioState,
+} from '../utils/portfolioStore';
+import {
+  ALERT_HISTORY_UPDATED_EVENT,
+  clearAlertHistory,
+  readAlertHistory,
   requestBrowserNotificationPermission,
   sendAlertNotification,
 } from '../utils/priceAlerts';
@@ -39,9 +51,17 @@ const THEME_OPTIONS = [
   { id: 'paper', label: '暖紙', icon: Sun },
 ];
 
+const CONDITION_LABELS = {
+  below: '<= 目標價',
+  above: '>= 目標價',
+  pctUp: '24h 漲 >= %',
+  pctDown: '24h 跌 <= -%',
+};
+
 function formatCountdown(targetIso, nowMs) {
-  const diff = Math.max(0, new Date(targetIso).getTime() - nowMs);
-  if (diff === 0) return '進行中 / 已到期';
+  const targetMs = new Date(targetIso).getTime();
+  const diff = targetMs - nowMs;
+  if (diff <= 0) return diff > -2 * 3600 * 1000 ? '進行中' : '已結束';
   const totalSec = Math.floor(diff / 1000);
   const days = Math.floor(totalSec / 86400);
   const hours = Math.floor((totalSec % 86400) / 3600);
@@ -49,6 +69,60 @@ function formatCountdown(targetIso, nowMs) {
   const secs = totalSec % 60;
   const pad = (n) => String(n).padStart(2, '0');
   return `${days}d ${pad(hours)}:${pad(mins)}:${pad(secs)}`;
+}
+
+function toIcsUtcStamp(ms) {
+  return new Date(ms).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+}
+
+function escapeIcsText(str) {
+  return String(str || '')
+    .replace(/\\/g, '\\\\')
+    .replace(/;/g, '\\;')
+    .replace(/,/g, '\\,')
+    .replace(/\r?\n/g, '\\n');
+}
+
+function downloadRadarIcs(events) {
+  const nowStamp = toIcsUtcStamp(Date.now());
+  const lines = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Crypto Wealth Studio//Tactical Radar//ZH-HANT',
+    'CALSCALE:GREGORIAN',
+  ];
+
+  for (const ev of events) {
+    const startMs = new Date(ev.targetIso).getTime();
+    if (!Number.isFinite(startMs)) continue;
+    const endMs = startMs + 60 * 60 * 1000;
+    lines.push(
+      'BEGIN:VEVENT',
+      `UID:${ev.id}@crypto-wealth-studio`,
+      `DTSTAMP:${nowStamp}`,
+      `DTSTART:${toIcsUtcStamp(startMs)}`,
+      `DTEND:${toIcsUtcStamp(endMs)}`,
+      `SUMMARY:${escapeIcsText(`[${ev.level}] ${ev.title}`)}`,
+      `DESCRIPTION:${escapeIcsText(ev.note || '')}`,
+      'BEGIN:VALARM',
+      'ACTION:DISPLAY',
+      'TRIGGER:-PT30M',
+      `DESCRIPTION:${escapeIcsText(`${ev.title} 將在 30 分鐘後開始`)}`,
+      'END:VALARM',
+      'END:VEVENT'
+    );
+  }
+  lines.push('END:VCALENDAR');
+
+  const blob = new Blob([`${lines.join('\r\n')}\r\n`], {
+    type: 'text/calendar;charset=utf-8',
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'cws-macro-radar.ics';
+  a.click();
+  URL.revokeObjectURL(url);
 }
 
 function CorridorBar({ symbol, price, config }) {
@@ -131,30 +205,57 @@ export default function HeaderAndRadar({
   onOpenSyncModal,
   alertConfig,
   onUpdateAlertConfig,
+  currencyPrefs,
+  onUpdateCurrencyPrefs,
 }) {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [mobileRadarOpen, setMobileRadarOpen] = useState(false);
+  const [showExpiredRadar, setShowExpiredRadar] = useState(false);
   const [isAlertModalOpen, setIsAlertModalOpen] = useState(false);
+  const [isRatePopoverOpen, setIsRatePopoverOpen] = useState(false);
+  const [manualRateDraft, setManualRateDraft] = useState('');
+  const [fxBusy, setFxBusy] = useState(false);
   const [alertDraft, setAlertDraft] = useState(alertConfig || {});
+  const [corridorDraft, setCorridorDraft] = useState(createDefaultCorridorThresholds);
+  const [newRuleDraft, setNewRuleDraft] = useState({
+    symbol: 'BTC',
+    condition: 'below',
+    target: '',
+    note: '',
+  });
+  const [alertHistory, setAlertHistory] = useState(readAlertHistory);
   const [notifyPerm, setNotifyPerm] = useState(() =>
     typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'unsupported'
   );
   const [testAlertStatus, setTestAlertStatus] = useState('');
-  const [dcaRates, setDcaRates] = useState(() => {
+  const [portfolioMeta, setPortfolioMeta] = useState(() => {
     const p = readPortfolioState();
-    return { binance: p.binanceDailyDca, okx: p.okxDailyDca };
+    return {
+      binanceDailyDca: p.binanceDailyDca,
+      okxDailyDca: p.okxDailyDca,
+      corridorThresholds: p.corridorThresholds || createDefaultCorridorThresholds(),
+    };
   });
 
   useEffect(() => {
-    const syncRates = () => {
+    const syncMeta = () => {
       const p = readPortfolioState();
-      setDcaRates({ binance: p.binanceDailyDca, okx: p.okxDailyDca });
+      setPortfolioMeta({
+        binanceDailyDca: p.binanceDailyDca,
+        okxDailyDca: p.okxDailyDca,
+        corridorThresholds: p.corridorThresholds || createDefaultCorridorThresholds(),
+      });
     };
-    window.addEventListener(PORTFOLIO_UPDATED_EVENT, syncRates);
-    window.addEventListener(CLOUD_APPLIED_EVENT, syncRates);
+    const syncHistory = (evt) => {
+      setAlertHistory(Array.isArray(evt?.detail) ? evt.detail : readAlertHistory());
+    };
+    window.addEventListener(PORTFOLIO_UPDATED_EVENT, syncMeta);
+    window.addEventListener(CLOUD_APPLIED_EVENT, syncMeta);
+    window.addEventListener(ALERT_HISTORY_UPDATED_EVENT, syncHistory);
     return () => {
-      window.removeEventListener(PORTFOLIO_UPDATED_EVENT, syncRates);
-      window.removeEventListener(CLOUD_APPLIED_EVENT, syncRates);
+      window.removeEventListener(PORTFOLIO_UPDATED_EVENT, syncMeta);
+      window.removeEventListener(CLOUD_APPLIED_EVENT, syncMeta);
+      window.removeEventListener(ALERT_HISTORY_UPDATED_EVENT, syncHistory);
     };
   }, []);
 
@@ -167,6 +268,85 @@ export default function HeaderAndRadar({
   const ethPrice = prices.ETH?.price ?? COINS_CONFIG[1].fallbackPrice;
   const btcChg = prices.BTC?.change24h ?? COINS_CONFIG[0].fallbackChange24h;
   const ethChg = prices.ETH?.change24h ?? COINS_CONFIG[1].fallbackChange24h;
+  const ethBtcRatio = btcPrice > 0 ? ethPrice / btcPrice : 0;
+
+  const activeRadarEvents = RADAR_EVENTS.filter(
+    (ev) => new Date(ev.targetIso).getTime() > nowMs - 2 * 3600 * 1000
+  );
+  const expiredRadarEvents = RADAR_EVENTS.filter(
+    (ev) => new Date(ev.targetIso).getTime() <= nowMs - 2 * 3600 * 1000
+  );
+  const visibleRadarEvents = showExpiredRadar ? RADAR_EVENTS : activeRadarEvents;
+
+  const isTwd = currencyPrefs?.currency === 'TWD';
+  const fxRate = Number(currencyPrefs?.usdTwdRate || 32.5);
+
+  const handleToggleCurrency = () => {
+    onUpdateCurrencyPrefs?.({ currency: isTwd ? 'USD' : 'TWD' });
+  };
+
+  const handleRefreshFx = async () => {
+    setFxBusy(true);
+    const updated = await fetchLiveUsdTwdRate(true);
+    if (updated) {
+      setManualRateDraft(String(updated.usdTwdRate));
+    }
+    setFxBusy(false);
+  };
+
+  const handleAddCustomRule = () => {
+    const targetVal = Number(newRuleDraft.target);
+    if (!Number.isFinite(targetVal) || targetVal <= 0) return;
+    const rule = {
+      id: `rule-${Date.now()}`,
+      symbol: newRuleDraft.symbol,
+      condition: newRuleDraft.condition,
+      target: targetVal,
+      enabled: true,
+      note: newRuleDraft.note.trim(),
+    };
+    setAlertDraft((d) => ({
+      ...d,
+      customRules: [...(Array.isArray(d.customRules) ? d.customRules : []), rule],
+    }));
+    setNewRuleDraft((r) => ({ ...r, target: '', note: '' }));
+  };
+
+  const handleRemoveCustomRule = (id) => {
+    setAlertDraft((d) => ({
+      ...d,
+      customRules: (Array.isArray(d.customRules) ? d.customRules : []).filter((r) => r.id !== id),
+    }));
+  };
+
+  const handleSaveAlertSettings = () => {
+    onUpdateAlertConfig?.(alertDraft);
+    const currPortfolio = readPortfolioState();
+    const nextCorridors = {};
+    for (const sym of ['BTC', 'ETH']) {
+      const def = currPortfolio.corridorThresholds?.[sym] || createDefaultCorridorThresholds()[sym];
+      const draft = corridorDraft?.[sym] || {};
+      const low = Number(draft.low);
+      const high = Number(draft.high);
+      if (Number.isFinite(low) && Number.isFinite(high) && low > 0 && low < high) {
+        nextCorridors[sym] = {
+          ...def,
+          low,
+          high,
+          lowLabel: `$${low.toLocaleString('en-US')} 接針線`,
+          highLabel: `$${high.toLocaleString('en-US')} 止踏空線`,
+        };
+      } else {
+        nextCorridors[sym] = def;
+      }
+    }
+    savePortfolioState({
+      ...currPortfolio,
+      corridorThresholds: nextCorridors,
+    });
+    notifyLocalDataChanged();
+    setIsAlertModalOpen(false);
+  };
 
   return (
     <header
@@ -275,11 +455,79 @@ export default function HeaderAndRadar({
               })}
             </div>
 
+            {/* USD / TWD Toggle + Inline Rate Popover */}
+            <div className="relative cws-card rounded-xl p-1 flex items-center gap-1 text-xs">
+              <button
+                type="button"
+                onClick={handleToggleCurrency}
+                title="切換資產淨值與損益顯示幣別（掛單限價維持 USDT）"
+                className="px-2.5 py-1 rounded-lg font-num font-bold transition"
+                style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+              >
+                {isTwd ? 'NT$ TWD' : '$ USD'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setManualRateDraft(String(fxRate));
+                  setIsRatePopoverOpen((v) => !v);
+                }}
+                title="調整 USD/TWD 匯率或自動更新"
+                className="px-2 py-1 rounded-lg font-num text-[11px] hover:opacity-80"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                1U≈{fxRate.toFixed(2)}
+              </button>
+
+              {isRatePopoverOpen && (
+                <div className="absolute right-0 top-full mt-2 w-60 cws-panel rounded-xl p-3 space-y-2 shadow-xl z-40 border" style={{ borderColor: 'var(--border-strong)' }}>
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-xs">USD / TWD 匯率設定</span>
+                    <button type="button" onClick={() => setIsRatePopoverOpen(false)}>
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={manualRateDraft}
+                      onChange={(e) => setManualRateDraft(e.target.value)}
+                      className="cws-input rounded-lg px-2 py-1 text-xs font-num w-full"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const val = Number(manualRateDraft);
+                        if (Number.isFinite(val) && val > 10 && val < 100) {
+                          onUpdateCurrencyPrefs?.({ usdTwdRate: Number(val.toFixed(2)), autoRate: false });
+                          setIsRatePopoverOpen(false);
+                        }
+                      }}
+                      className="px-2.5 py-1 rounded-lg text-xs font-semibold shrink-0"
+                      style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
+                    >
+                      套用
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleRefreshFx}
+                    disabled={fxBusy}
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs cws-elevated hover:opacity-85"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${fxBusy ? 'animate-spin' : ''}`} />
+                    自動抓最新匯率 (open.er-api)
+                  </button>
+                </div>
+              )}
+            </div>
+
             {/* Cloud Gist Sync */}
             <button
               type="button"
               onClick={onOpenSyncModal}
-              title="設定或執行 GitHub 私人 Gist 雲端同步"
+              title="設定或執行 GitHub 私人 Gist 雲端同步與本機單檔備份"
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition"
               style={
                 syncState?.status === 'error'
@@ -304,6 +552,8 @@ export default function HeaderAndRadar({
               type="button"
               onClick={() => {
                 setAlertDraft(alertConfig || {});
+                setCorridorDraft(readPortfolioState().corridorThresholds || createDefaultCorridorThresholds());
+                setAlertHistory(readAlertHistory());
                 setTestAlertStatus('');
                 setIsAlertModalOpen(true);
               }}
@@ -336,7 +586,7 @@ export default function HeaderAndRadar({
           </div>
         </div>
 
-        {/* Mobile Compact Ticker & Radar Toggle (prevents header from filling phone screen) */}
+        {/* Mobile Compact Ticker & Radar Toggle */}
         <div className="lg:hidden">
           <button
             type="button"
@@ -357,6 +607,8 @@ export default function HeaderAndRadar({
                   {ethChg >= 0 ? '+' : ''}{Number(ethChg).toFixed(2)}%
                 </span>
               </span>
+              <span style={{ color: 'var(--border-strong)' }}>|</span>
+              <span style={{ color: 'var(--text-muted)' }}>ETH/BTC {ethBtcRatio.toFixed(4)}</span>
             </div>
             <span className="inline-flex items-center gap-1 shrink-0 font-semibold" style={{ color: 'var(--accent)' }}>
               <span>{mobileRadarOpen ? '收合報價雷達' : '6幣・雷達'}</span>
@@ -365,102 +617,151 @@ export default function HeaderAndRadar({
           </button>
         </div>
 
-        {/* Row 2 & 3: 6-Coin Live Ticker + Tactical Radar (always visible on lg+, toggleable on mobile) */}
+        {/* Row 2 & 3: 6-Coin Live Ticker + Tactical Radar */}
         <div className={`${mobileRadarOpen ? 'block' : 'hidden'} lg:block space-y-3`}>
-        {/* Row 2: 6-Coin 1s Live Ticker */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
-          {COINS_CONFIG.map((coin) => {
-            const live = prices[coin.symbol] || {
-              price: coin.fallbackPrice,
-              change24h: coin.fallbackChange24h,
-              source: 'baseline',
-            };
-            const flash = priceFlashes[coin.symbol];
-            const isUp = live.change24h >= 0;
+          {/* Row 2: 6-Coin 1s Live Ticker + 24h Range Strip */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+            {COINS_CONFIG.map((coin) => {
+              const live = prices[coin.symbol] || {
+                price: coin.fallbackPrice,
+                change24h: coin.fallbackChange24h,
+                high24h: null,
+                low24h: null,
+                source: 'baseline',
+              };
+              const flash = priceFlashes[coin.symbol];
+              const isUp = live.change24h >= 0;
+              const hasRange =
+                Number.isFinite(live.high24h) &&
+                Number.isFinite(live.low24h) &&
+                live.high24h > live.low24h;
+              const rangePct = hasRange
+                ? Math.max(0, Math.min(100, ((live.price - live.low24h) / (live.high24h - live.low24h)) * 100))
+                : null;
 
-            return (
-              <div
-                key={coin.symbol}
-                className="cws-card rounded-xl px-3 py-2 flex items-center justify-between transition-colors duration-300"
-                style={
-                  flash === 'up'
-                    ? { borderColor: 'var(--positive)', backgroundColor: 'rgba(52, 211, 153, 0.08)' }
-                    : flash === 'down'
-                    ? { borderColor: 'var(--negative)', backgroundColor: 'rgba(251, 113, 133, 0.08)' }
-                    : undefined
-                }
-              >
-                <div>
-                  <div className="flex items-center gap-1.5">
-                    <span className="font-bold text-xs">{coin.symbol}</span>
-                    <span
-                      className="text-[10px] px-1.5 py-0.2 rounded font-medium"
-                      style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-muted)' }}
-                    >
-                      {coin.exchange}
-                    </span>
+              return (
+                <div
+                  key={coin.symbol}
+                  className="cws-card rounded-xl px-3 py-2 flex flex-col gap-1.5 transition-colors duration-300"
+                  style={
+                    flash === 'up'
+                      ? { borderColor: 'var(--positive)', backgroundColor: 'rgba(52, 211, 153, 0.08)' }
+                      : flash === 'down'
+                      ? { borderColor: 'var(--negative)', backgroundColor: 'rgba(251, 113, 133, 0.08)' }
+                      : undefined
+                  }
+                >
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-bold text-xs">{coin.symbol}</span>
+                        <span
+                          className="text-[10px] px-1.5 py-0.2 rounded font-medium"
+                          style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-muted)' }}
+                        >
+                          {coin.exchange}
+                        </span>
+                      </div>
+                      <div className="font-num font-bold text-sm mt-0.5">
+                        ${live.price.toLocaleString('en-US', {
+                          minimumFractionDigits: coin.decimals,
+                          maximumFractionDigits: coin.decimals,
+                        })}
+                      </div>
+                    </div>
+                    <div className="text-right">
+                      <div
+                        className="font-num text-xs font-semibold"
+                        style={{ color: isUp ? 'var(--positive)' : 'var(--negative)' }}
+                      >
+                        {isUp ? '+' : ''}
+                        {Number(live.change24h).toFixed(2)}%
+                      </div>
+                      <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                        {coin.symbol === 'ETH'
+                          ? `Ratio ${ethBtcRatio.toFixed(4)}`
+                          : coin.group}
+                      </div>
+                    </div>
                   </div>
-                  <div className="font-num font-bold text-sm mt-0.5">
-                    ${live.price.toLocaleString('en-US', {
-                      minimumFractionDigits: coin.decimals,
-                      maximumFractionDigits: coin.decimals,
-                    })}
-                  </div>
+                  {hasRange && (
+                    <div className="space-y-0.5">
+                      <div className="relative h-1 rounded-full overflow-hidden" style={{ backgroundColor: 'var(--bg-input)' }}>
+                        <div
+                          className="absolute top-0 bottom-0 left-0 rounded-full"
+                          style={{ width: `${rangePct}%`, backgroundColor: 'var(--accent)' }}
+                        />
+                      </div>
+                      <div className="flex justify-between font-num text-[9px]" style={{ color: 'var(--text-muted)' }}>
+                        <span>L ${live.low24h.toLocaleString('en-US', { maximumFractionDigits: coin.decimals })}</span>
+                        <span>H ${live.high24h.toLocaleString('en-US', { maximumFractionDigits: coin.decimals })}</span>
+                      </div>
+                    </div>
+                  )}
                 </div>
-                <div className="text-right">
-                  <div
-                    className="font-num text-xs font-semibold"
-                    style={{ color: isUp ? 'var(--positive)' : 'var(--negative)' }}
+              );
+            })}
+          </div>
+
+          {/* Row 3: Tactical Radar Band */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5">
+            {/* Left: Countdown to Macro Catalysts (clean 2x2 grid + .ics export) */}
+            <div className="lg:col-span-5 cws-panel rounded-xl p-2.5 flex flex-col justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="inline-flex items-center gap-1.5 font-semibold" style={{ color: 'var(--accent)' }}>
+                  <Clock className="w-3.5 h-3.5" /> 戰術雷達 · 關鍵總經讀秒倒數
+                </span>
+                <div className="flex items-center gap-1.5">
+                  {expiredRadarEvents.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowExpiredRadar((v) => !v)}
+                      className="text-[10px] px-1.5 py-0.5 rounded cws-elevated hover:opacity-80"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
+                      {showExpiredRadar ? '隱藏已結束' : `已結束 (${expiredRadarEvents.length})`}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => downloadRadarIcs(activeRadarEvents.length > 0 ? activeRadarEvents : RADAR_EVENTS)}
+                    title="匯出 .ics 行事曆（含前 30 分鐘通知鬧鐘）"
+                    className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded cws-elevated hover:opacity-85"
+                    style={{ color: 'var(--accent)' }}
                   >
-                    {isUp ? '+' : ''}
-                    {Number(live.change24h).toFixed(2)}%
-                  </div>
-                  <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                    {coin.group}
-                  </div>
+                    <CalendarPlus className="w-3 h-3" /> 匯出 .ics
+                  </button>
                 </div>
               </div>
-            );
-          })}
-        </div>
-
-        {/* Row 3: Tactical Radar Band */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5">
-          {/* Left: Countdown to Macro Catalysts */}
-          <div className="lg:col-span-5 cws-panel rounded-xl p-2.5 flex flex-col justify-between gap-2">
-            <div className="flex items-center justify-between text-xs">
-              <span className="inline-flex items-center gap-1.5 font-semibold" style={{ color: 'var(--accent)' }}>
-                <Clock className="w-3.5 h-3.5" /> 戰術雷達 · 關鍵總經讀秒倒數
-              </span>
-              <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                即時 UTC+8
-              </span>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {(visibleRadarEvents.length > 0 ? visibleRadarEvents : RADAR_EVENTS).map((ev) => {
+                  const cd = formatCountdown(ev.targetIso, nowMs);
+                  const expired = cd === '已結束';
+                  return (
+                    <div
+                      key={ev.id}
+                      title={ev.note}
+                      className={`cws-elevated rounded-lg px-2.5 py-1.5 flex flex-col justify-between ${expired ? 'opacity-55' : ''}`}
+                    >
+                      <div className="text-[10px] font-semibold truncate" style={{ color: expired ? 'var(--text-muted)' : 'var(--warning)' }}>
+                        {ev.level}
+                      </div>
+                      <div className="text-xs font-medium truncate mt-0.5">{ev.title}</div>
+                      <div className="font-num text-xs font-bold mt-1" style={{ color: cd === '進行中' ? 'var(--positive)' : 'var(--text-primary)' }}>
+                        {cd}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-              {RADAR_EVENTS.map((ev) => (
-                <div
-                  key={ev.id}
-                  title={ev.note}
-                  className="cws-elevated rounded-lg px-2.5 py-1.5 flex flex-col justify-between"
-                >
-                  <div className="text-[10px] font-semibold truncate" style={{ color: 'var(--warning)' }}>
-                    {ev.level}
-                  </div>
-                  <div className="text-xs font-medium truncate mt-0.5">{ev.title}</div>
-                  <div className="font-num text-xs font-bold mt-1" style={{ color: 'var(--text-primary)' }}>
-                    {formatCountdown(ev.targetIso, nowMs)}
-                  </div>
-                </div>
-              ))}
+
+            {/* Right: Bidirectional Alert Corridors */}
+            <div className="lg:col-span-7 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <CorridorBar symbol="BTC" price={btcPrice} config={portfolioMeta.corridorThresholds.BTC} />
+              <CorridorBar symbol="ETH" price={ethPrice} config={portfolioMeta.corridorThresholds.ETH} />
             </div>
           </div>
-
-          {/* Right: Bidirectional Alert Corridors */}
-          <div className="lg:col-span-7 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <CorridorBar symbol="BTC" price={btcPrice} config={CORRIDOR_THRESHOLDS.BTC} />
-            <CorridorBar symbol="ETH" price={ethPrice} config={CORRIDOR_THRESHOLDS.ETH} />
-          </div>
-        </div>
         </div>
 
         {/* Row 4: Main Tabs */}
@@ -487,19 +788,23 @@ export default function HeaderAndRadar({
           })}
           <div className="ml-auto hidden xl:flex items-center gap-1.5 text-xs" style={{ color: 'var(--text-muted)' }}>
             <Activity className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
-            <span>雙線防禦：幣安主流組 ${dcaRates.binance}/天 + OKX RWA 鐵三角 ${dcaRates.okx}/天</span>
+            <span>
+              雙線防禦：幣安主流組{' '}
+              {privacyMode ? '•••••' : `$${portfolioMeta.binanceDailyDca}`}/天 + OKX RWA 鐵三角{' '}
+              {privacyMode ? '•••••' : `$${portfolioMeta.okxDailyDca}`}/天
+            </span>
           </div>
         </nav>
       </div>
 
-      {/* Price & Corridor Alert Settings Modal */}
+      {/* Price, Custom Rules & Corridor Alert Settings Modal */}
       {isAlertModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm">
-          <div className="cws-panel rounded-2xl w-full max-w-md p-5 space-y-4 shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-3 sm:p-4 backdrop-blur-sm">
+          <div className="cws-panel rounded-2xl w-full max-w-xl max-h-[90vh] overflow-y-auto p-5 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between pb-2 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
               <h3 className="text-base font-bold flex items-center gap-2">
                 <BellRing className="w-4 h-4" style={{ color: 'var(--accent)' }} />
-                觸價與深水掛單警報設定
+                觸價、波動與自訂掛單警報設定
               </h3>
               <button type="button" onClick={() => setIsAlertModalOpen(false)} className="p-1 rounded hover:opacity-75">
                 <X className="w-4 h-4" />
@@ -511,7 +816,7 @@ export default function HeaderAndRadar({
                 <div>
                   <div className="font-bold text-sm">啟用即時觸價警報</div>
                   <div style={{ color: 'var(--text-muted)' }}>
-                    監控 BTC/ETH 戰術走廊高低線與 4 筆深水限價單到價
+                    監控 BTC/ETH 走廊、全部深水限價單及自訂價格／±% 規則（需保持網頁或 PWA 開啟）
                   </div>
                 </div>
                 <input
@@ -546,7 +851,7 @@ export default function HeaderAndRadar({
                   )}
                 </div>
 
-                <label className="inline-flex items-center gap-2 font-semibold cursor-pointer">
+                <label className="inline-flex items-center gap-2 font-semibold cursor-pointer block">
                   <input
                     type="checkbox"
                     checked={alertDraft.soundEnabled !== false}
@@ -554,35 +859,207 @@ export default function HeaderAndRadar({
                   />
                   觸發時播放提示音效（Web Audio）
                 </label>
+
+                <label className="inline-flex items-center gap-2 font-semibold cursor-pointer block">
+                  <input
+                    type="checkbox"
+                    checked={alertDraft.useProxy !== false}
+                    onChange={(e) => setAlertDraft((d) => ({ ...d, useProxy: e.target.checked }))}
+                  />
+                  經 <code className="font-num">/api/send-alert</code> 安全代理推播（避開 CORS，支援 Discord / Slack / Telegram / Bark）
+                </label>
               </div>
 
-              <div>
-                <label className="block mb-1 font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                  Discord / Slack / Webhook URL（選填，同步推播）
-                </label>
-                <input
-                  type="url"
-                  value={alertDraft.webhookUrl || ''}
-                  placeholder="https://discord.com/api/webhooks/..."
-                  onChange={(e) => setAlertDraft((d) => ({ ...d, webhookUrl: e.target.value }))}
-                  className="cws-input rounded-xl px-3 py-2 w-full font-num"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <div className="sm:col-span-2">
+                  <label className="block mb-1 font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                    Discord / Slack / Telegram / Bark Webhook URL
+                  </label>
+                  <input
+                    type="url"
+                    value={alertDraft.webhookUrl || ''}
+                    placeholder="https://discord.com/api/webhooks/..."
+                    onChange={(e) => setAlertDraft((d) => ({ ...d, webhookUrl: e.target.value }))}
+                    className="cws-input rounded-xl px-3 py-2 w-full font-num"
+                  />
+                </div>
+                <div>
+                  <label className="block mb-1 font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                    事件冷卻時間
+                  </label>
+                  <select
+                    value={alertDraft.cooldownMinutes || 15}
+                    onChange={(e) => setAlertDraft((d) => ({ ...d, cooldownMinutes: Number(e.target.value) || 15 }))}
+                    className="cws-input rounded-xl px-3 py-2 w-full font-num"
+                  >
+                    <option value={5}>5 分鐘</option>
+                    <option value={15}>15 分鐘（建議）</option>
+                    <option value={30}>30 分鐘</option>
+                    <option value={60}>60 分鐘</option>
+                  </select>
+                </div>
               </div>
 
-              <div>
-                <label className="block mb-1 font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                  同一價格事件冷卻時間（避免重複洗版）
-                </label>
-                <select
-                  value={alertDraft.cooldownMinutes || 15}
-                  onChange={(e) => setAlertDraft((d) => ({ ...d, cooldownMinutes: Number(e.target.value) || 15 }))}
-                  className="cws-input rounded-xl px-3 py-2 w-full font-num"
-                >
-                  <option value={5}>5 分鐘</option>
-                  <option value={15}>15 分鐘（建議）</option>
-                  <option value={30}>30 分鐘</option>
-                  <option value={60}>60 分鐘</option>
-                </select>
+              {/* Corridor Threshold Calibration */}
+              <div className="cws-card rounded-xl p-3 space-y-2">
+                <div className="font-bold">BTC / ETH 戰術走廊門檻微調 (USDT)</div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  <label className="space-y-0.5">
+                    <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>BTC 低位線</span>
+                    <input
+                      type="number"
+                      value={corridorDraft?.BTC?.low ?? 52650}
+                      onChange={(e) =>
+                        setCorridorDraft((c) => ({ ...c, BTC: { ...c.BTC, low: e.target.value } }))
+                      }
+                      className="cws-input rounded-lg px-2 py-1 w-full font-num"
+                    />
+                  </label>
+                  <label className="space-y-0.5">
+                    <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>BTC 高位線</span>
+                    <input
+                      type="number"
+                      value={corridorDraft?.BTC?.high ?? 64500}
+                      onChange={(e) =>
+                        setCorridorDraft((c) => ({ ...c, BTC: { ...c.BTC, high: e.target.value } }))
+                      }
+                      className="cws-input rounded-lg px-2 py-1 w-full font-num"
+                    />
+                  </label>
+                  <label className="space-y-0.5">
+                    <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>ETH 低位線</span>
+                    <input
+                      type="number"
+                      value={corridorDraft?.ETH?.low ?? 1558}
+                      onChange={(e) =>
+                        setCorridorDraft((c) => ({ ...c, ETH: { ...c.ETH, low: e.target.value } }))
+                      }
+                      className="cws-input rounded-lg px-2 py-1 w-full font-num"
+                    />
+                  </label>
+                  <label className="space-y-0.5">
+                    <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>ETH 高位線</span>
+                    <input
+                      type="number"
+                      value={corridorDraft?.ETH?.high ?? 1830}
+                      onChange={(e) =>
+                        setCorridorDraft((c) => ({ ...c, ETH: { ...c.ETH, high: e.target.value } }))
+                      }
+                      className="cws-input rounded-lg px-2 py-1 w-full font-num"
+                    />
+                  </label>
+                </div>
+              </div>
+
+              {/* Custom 6-Coin Alert Rules */}
+              <div className="cws-card rounded-xl p-3 space-y-2">
+                <div className="font-bold">自訂 6 幣價格／24h 波動規則</div>
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
+                  <select
+                    value={newRuleDraft.symbol}
+                    onChange={(e) => setNewRuleDraft((r) => ({ ...r, symbol: e.target.value }))}
+                    className="cws-input rounded-lg px-2 py-1.5 font-num font-bold"
+                  >
+                    {COINS_CONFIG.map((c) => (
+                      <option key={c.symbol} value={c.symbol}>{c.symbol}</option>
+                    ))}
+                  </select>
+                  <select
+                    value={newRuleDraft.condition}
+                    onChange={(e) => setNewRuleDraft((r) => ({ ...r, condition: e.target.value }))}
+                    className="cws-input rounded-lg px-2 py-1.5"
+                  >
+                    <option value="below">&lt;= 目標價</option>
+                    <option value="above">&gt;= 目標價</option>
+                    <option value="pctUp">24h 漲幅 &gt;= %</option>
+                    <option value="pctDown">24h 跌幅 &lt;= -%</option>
+                  </select>
+                  <input
+                    type="number"
+                    step="any"
+                    placeholder="門檻數值"
+                    value={newRuleDraft.target}
+                    onChange={(e) => setNewRuleDraft((r) => ({ ...r, target: e.target.value }))}
+                    className="cws-input rounded-lg px-2 py-1.5 font-num"
+                  />
+                  <input
+                    type="text"
+                    placeholder="備註 (選填)"
+                    value={newRuleDraft.note}
+                    onChange={(e) => setNewRuleDraft((r) => ({ ...r, note: e.target.value }))}
+                    className="cws-input rounded-lg px-2 py-1.5"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddCustomRule}
+                    className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg font-semibold"
+                    style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
+                  >
+                    <Plus className="w-3.5 h-3.5" /> 新增
+                  </button>
+                </div>
+
+                {(alertDraft.customRules || []).length > 0 && (
+                  <div className="space-y-1 pt-1">
+                    {(alertDraft.customRules || []).map((rule) => (
+                      <div key={rule.id} className="cws-elevated rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-2">
+                        <span className="font-num">
+                          <strong>{rule.symbol}</strong> {CONDITION_LABELS[rule.condition] || rule.condition}{' '}
+                          <strong>{rule.target}</strong>
+                          {rule.note ? ` · ${rule.note}` : ''}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveCustomRule(rule.id)}
+                          className="p-0.5 hover:opacity-75"
+                          style={{ color: 'var(--negative)' }}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Recent Trigger History */}
+              <div className="cws-card rounded-xl p-3 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold">最近觸發紀錄 ({alertHistory.length})</span>
+                  {alertHistory.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setAlertHistory(clearAlertHistory())}
+                      className="text-[11px] hover:underline"
+                      style={{ color: 'var(--negative)' }}
+                    >
+                      清除紀錄
+                    </button>
+                  )}
+                </div>
+                {alertHistory.length === 0 ? (
+                  <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    尚無觸發紀錄。
+                  </div>
+                ) : (
+                  <div className="max-h-28 overflow-y-auto space-y-1">
+                    {alertHistory.slice(0, 10).map((h) => (
+                      <div key={h.id} className="cws-elevated rounded-lg px-2.5 py-1 flex items-center justify-between gap-2 text-[11px]">
+                        <span className="truncate">{h.title}</span>
+                        <span className="font-num shrink-0" style={{ color: 'var(--text-muted)' }}>
+                          {new Date(h.triggeredAt).toLocaleString('zh-TW', {
+                            timeZone: 'Asia/Taipei',
+                            month: '2-digit',
+                            day: '2-digit',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                            hour12: false,
+                          })}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {testAlertStatus && (
@@ -628,10 +1105,7 @@ export default function HeaderAndRadar({
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    onUpdateAlertConfig?.(alertDraft);
-                    setIsAlertModalOpen(false);
-                  }}
+                  onClick={handleSaveAlertSettings}
                   className="px-4 py-2 rounded-xl text-xs font-bold"
                   style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
                 >

@@ -46,6 +46,7 @@ interface StudioState {
   onlyIncoming: boolean;
   hideSpam: boolean;
   showSettings: boolean;
+  showGistSettings: boolean;
   showAddAddr: boolean;
   selectedChain: 'eth' | 'bsc' | 'base';
   selectedAddress: string;
@@ -68,6 +69,7 @@ const state: StudioState = {
   onlyIncoming: false,
   hideSpam: true,
   showSettings: false,
+  showGistSettings: false,
   showAddAddr: false,
   selectedChain: 'eth',
   selectedAddress: '',
@@ -156,12 +158,36 @@ function buildBrief(section: 'all' | TabId): string {
       const sign = c.change24h >= 0 ? '+' : '';
       lines.push(`- **${c.symbol}**：${formatUsd(c.price, c.decimals)} (${sign}${c.change24h.toFixed(2)}%)`);
     }
-    const orders: DeepOrder[] = d.portfolioBaseline?.deepWaterOrders || [];
+    const orders: DeepOrder[] =
+      d.cloudSync?.ok && Array.isArray(d.cloudSync.customOrders) && d.cloudSync.customOrders.length > 0
+        ? d.cloudSync.customOrders
+        : d.portfolioBaseline?.deepWaterOrders || [];
     if (orders.length > 0) {
       lines.push('', `**深水掛單距現價：**`);
       for (const o of orders) {
         const dist = o.distancePct !== null ? `${o.distancePct.toFixed(2)}%` : '-';
         lines.push(`- ${o.label} ($${o.limitPrice.toLocaleString('en-US')} × ${o.qty})：距現價 ${dist}`);
+      }
+    }
+    if (d.cloudSync?.ok) {
+      const cs = d.cloudSync;
+      lines.push(
+        '',
+        `**實盤雙帳戶快照 (Gist 唯讀同步)：** 總淨值 ${formatUsd(cs.dualAccountTotalUsd, 2)}（幣安現金 $${cs.binanceCashUsd} / OKX 現金 $${cs.okxCashUsd}）`
+      );
+      for (const p of cs.positionsSummary || []) {
+        const sign = p.pnlUsd >= 0 ? '+' : '';
+        lines.push(
+          `  - ${p.symbol}: ${p.held} 顆（均價 $${p.avgPrice} · 現值 ${formatUsd(p.spotValueUsd, 2)} · 損益 ${sign}$${p.pnlUsd}）`
+        );
+      }
+      if (Array.isArray(cs.alphaAccounts) && cs.alphaAccounts.length > 0) {
+        lines.push('**Alpha 帳號 15 日滾動積分：**');
+        for (const a of cs.alphaAccounts) {
+          lines.push(
+            `  - ${a.name}：${a.rolling15Net} 分（${a.todayDone ? '今日已刷' : '待刷'} · 明日T-14 ${a.expiringTomorrow}）`
+          );
+        }
       }
     }
   }
@@ -277,6 +303,9 @@ async function handleRefreshQuotes(silent = false) {
       if (state.data.portfolioBaseline) {
         state.data.portfolioBaseline.deepWaterOrders = sc.deepWaterOrders || [];
       }
+      if (sc.cloudSync) {
+        state.data.cloudSync = sc.cloudSync;
+      }
       if (!silent) showToast('報價已更新');
     }
   } catch (err: any) {
@@ -353,6 +382,7 @@ async function handleSaveSettings(payload: Record<string, unknown>) {
     if (state.data) {
       if (sc.watchlist) state.data.radar.watchlist = sc.watchlist;
       if (sc.savedConfig) state.data.savedConfig = sc.savedConfig;
+      if (sc.cloudSync) state.data.cloudSync = sc.cloudSync;
     }
     showToast('已儲存雷達設定');
     return true;
@@ -438,8 +468,69 @@ function renderQuotesTab(): string {
   const d = state.data;
   const coins: CoinQuote[] = d.quotes?.coins || [];
   const thresholds = d.corridorThresholds || {};
-  const orders: DeepOrder[] = d.portfolioBaseline?.deepWaterOrders || [];
+  const orders: DeepOrder[] =
+    d.cloudSync?.ok && Array.isArray(d.cloudSync.customOrders) && d.cloudSync.customOrders.length > 0
+      ? d.cloudSync.customOrders
+      : d.portfolioBaseline?.deepWaterOrders || [];
   const bySymbol = d.quotes?.bySymbol || {};
+  const cloudSync = d.cloudSync;
+
+  const gistSettingsPanel = state.showGistSettings
+    ? `
+      <form class="agent-card" data-form="save-gist">
+        <div class="section-title">GitHub Gist 唯讀同步（同步網頁真實持倉與 Alpha 積分）</div>
+        <div class="form-row">
+          <input class="input" type="password" name="gistToken" placeholder="GitHub Token (gist 權限，選填)" />
+          <input class="input mono" type="text" name="gistId" placeholder="私人 Gist ID" />
+        </div>
+        <div class="cws-actions">
+          <button class="btn btn-primary btn-sm" type="submit">連線測試並儲存</button>
+          <button class="btn btn-sm" type="button" data-action="clear-gist">清除綁定</button>
+          <button class="btn btn-sm" type="button" data-action="toggle-gist-settings">關閉</button>
+        </div>
+      </form>
+    `
+    : '';
+
+  let cloudSyncCard = '';
+  if (cloudSync?.ok) {
+    const posRows = (cloudSync.positionsSummary || [])
+      .map(
+        (p: any) => `
+          <span class="pill">
+            <strong>${esc(p.symbol)}</strong> ${esc(p.held)} (${esc(formatUsd(p.spotValueUsd, 0))})
+          </span>`
+      )
+      .join('');
+    const alphaRows = (cloudSync.alphaAccounts || [])
+      .map(
+        (a: any) => `
+          <div class="row-item">
+            <div class="row-main">
+              <span style="font-weight:600;">${esc(a.name)}</span>
+              <span class="cws-badge ${a.todayDone ? 'live' : 'warn'}">${a.todayDone ? '今日已刷' : '待刷'}</span>
+            </div>
+            <div class="row-right font-num">
+              <strong>${esc(a.rolling15Net)} 分</strong>
+              <span class="row-sub">明日 ${esc(a.expiringTomorrow)}</span>
+            </div>
+          </div>`
+      )
+      .join('');
+    cloudSyncCard = `
+      <div class="agent-card" style="margin-top:8px;">
+        <div class="section-head">
+          <span class="section-title">實盤雙帳戶 × Alpha 積分（Gist 同步）</span>
+          <span class="cws-badge live">總淨值 ${esc(formatUsd(cloudSync.dualAccountTotalUsd, 2))}</span>
+        </div>
+        <div class="row-sub">幣安現金 $${esc(cloudSync.binanceCashUsd)} · OKX 現金 $${esc(cloudSync.okxCashUsd)}</div>
+        ${posRows ? `<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:4px;">${posRows}</div>` : ''}
+        ${alphaRows ? `<div class="row-list" style="margin-top:6px;">${alphaRows}</div>` : ''}
+      </div>
+    `;
+  } else if (cloudSync?.configured && cloudSync?.error) {
+    cloudSyncCard = `<div class="err-box" style="margin-top:8px;">Gist 同步失敗：${esc(cloudSync.error)}</div>`;
+  }
 
   const corridorHtml = ['BTC', 'ETH']
     .map((sym) => {
@@ -516,6 +607,9 @@ function renderQuotesTab(): string {
       <div class="section-head">
         <span class="section-title">6 幣基準即時報價 (${esc(d.quotes?.liveMode || 'snapshot')})</span>
         <div class="cws-actions">
+          <button class="btn btn-sm" data-action="toggle-gist-settings">
+            ${d.savedConfig?.hasGistSync ? '✓ Gist 已綁定' : '⚙ 綁定 Gist'}
+          </button>
           <label style="font-size:11px;display:inline-flex;align-items:center;gap:4px;cursor:pointer;">
             <input type="checkbox" data-action="toggle-auto-quotes" ${state.autoRefreshQuotes ? 'checked' : ''} />
             15s 自動更新
@@ -526,12 +620,16 @@ function renderQuotesTab(): string {
         </div>
       </div>
 
+      ${gistSettingsPanel}
+
       <div class="coins-grid">${coinsHtml}</div>
 
       ${corridorHtml}
 
-      <div class="section-head" style="margin-top:2px;">
-        <span class="section-title">深水限價掛單距現價 (${orders.length} 筆 · 可用現金 $${Number(d.portfolioBaseline?.binanceAvailableUsdt || 0).toLocaleString('en-US')})</span>
+      ${cloudSyncCard}
+
+      <div class="section-head" style="margin-top:6px;">
+        <span class="section-title">深水限價掛單距現價 (${orders.length} 筆 · 可用現金 $${Number(d.cloudSync?.ok ? d.cloudSync.binanceCashUsd : d.portfolioBaseline?.binanceAvailableUsdt || 0).toLocaleString('en-US')})</span>
       </div>
       <div class="row-list">${ordersHtml}</div>
     </div>
@@ -1023,6 +1121,16 @@ document.addEventListener('click', (evt) => {
   } else if (action === 'toggle-settings') {
     state.showSettings = !state.showSettings;
     render();
+  } else if (action === 'toggle-gist-settings') {
+    state.showGistSettings = !state.showGistSettings;
+    render();
+  } else if (action === 'clear-gist') {
+    handleSaveSettings({ gistToken: '', gistId: '' }).then((ok) => {
+      if (ok) {
+        state.showGistSettings = false;
+        handleRefreshQuotes(true);
+      }
+    });
   } else if (action === 'toggle-add-addr') {
     state.showAddAddr = !state.showAddAddr;
     render();
@@ -1097,6 +1205,18 @@ document.addEventListener('submit', async (evt) => {
     if (ok) {
       state.showSettings = false;
       await handleScanRadar();
+    }
+  } else if (kind === 'save-gist') {
+    const gistToken = String(fd.get('gistToken') || '').trim();
+    const gistId = String(fd.get('gistId') || '').trim();
+    if (!gistToken || !gistId) {
+      showToast('請同時填入 GitHub Token 與 Gist ID');
+      return;
+    }
+    const ok = await handleSaveSettings({ gistToken, gistId });
+    if (ok) {
+      state.showGistSettings = false;
+      await handleRefreshQuotes(true);
     }
   } else if (kind === 'add-address') {
     const label = String(fd.get('label') || '').trim();

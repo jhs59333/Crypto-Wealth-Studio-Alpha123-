@@ -8,6 +8,30 @@ const SNAPSHOT_PATH = path.join(ROOT, 'src', 'data', 'marketSnapshot.js');
 const ARCHIVES_DIR = path.join(ROOT, 'public', 'archives');
 const KEEP_INLINE_COUNT = 3;
 
+function parseConfidencePct(str) {
+  const m = String(str || '').match(/(\d+(?:\.\d+)?)\s*%/);
+  return m ? Math.round(Number(m[1])) : null;
+}
+
+function countMacroBiases(macroDashboard) {
+  let hawkDims = 0;
+  let doveDims = 0;
+  let neutralDims = 0;
+  const rows = Array.isArray(macroDashboard) ? macroDashboard : [];
+  for (const row of rows) {
+    const bias = String(row?.bias || '').toLowerCase();
+    const status = String(row?.status || '');
+    if (bias.includes('hawk') || /鷹|偏鷹/.test(status)) {
+      hawkDims += 1;
+    } else if (bias.includes('dove') || /鴿|偏鴿/.test(status)) {
+      doveDims += 1;
+    } else {
+      neutralDims += 1;
+    }
+  }
+  return { hawkDims, doveDims, neutralDims };
+}
+
 async function readExistingArchives() {
   const merged = {};
   let files = [];
@@ -105,6 +129,23 @@ async function main() {
       ? await trimInlineSnapshotIfNeeded(inlineSet, allArchives)
       : false;
 
+  const timeline = [...allDates]
+    .reverse()
+    .map((dt) => {
+      const entry = allArchives[dt] || {};
+      const agents = entry.agents || {};
+      const counts = countMacroBiases(entry.agent4?.macroDashboard);
+      return {
+        date: dt,
+        month: dt.slice(0, 7),
+        headline: entry.headline || '',
+        doveConf: parseConfidencePct(agents?.dove?.confidence),
+        hawkConf: parseConfidencePct(agents?.hawk?.confidence),
+        neutralConf: parseConfidencePct(agents?.neutral?.confidence),
+        ...counts,
+      };
+    });
+
   const indexPayload = {
     updatedAt: new Date().toISOString(),
     inlineDates: [...inlineSet].sort((a, b) => b.localeCompare(a)),
@@ -114,6 +155,7 @@ async function main() {
       month: dt.slice(0, 7),
       headline: allArchives[dt]?.headline || '',
     })),
+    timeline,
   };
 
   await fs.writeFile(

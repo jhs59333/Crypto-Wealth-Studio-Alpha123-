@@ -1,8 +1,12 @@
-import { CORRIDOR_THRESHOLDS, PORTFOLIO_BASELINE } from '../data/marketSnapshot';
 import { PORTFOLIO_UPDATED_EVENT, readPortfolioState } from './portfolioStore';
 
 export const ALERT_CONFIG_KEY = 'cws_v17_alert_config';
+export const ALERT_HISTORY_KEY = 'cws_v17_alert_history';
+export const ALERT_HISTORY_UPDATED_EVENT = 'cws-alert-history-updated';
+
 const LIVE_PRICE_SOURCES = new Set(['ws', 'rest', 'okx-rest']);
+const VALID_SYMBOLS = new Set(['BTC', 'ETH', 'ADA', 'ONDO', 'HBAR', 'LINK']);
+const VALID_CONDITIONS = new Set(['below', 'above', 'pctUp', 'pctDown']);
 
 let cachedPortfolio = null;
 if (typeof window !== 'undefined') {
@@ -24,8 +28,31 @@ export function createDefaultAlertConfig() {
     browserNotify: true,
     soundEnabled: true,
     webhookUrl: '',
+    useProxy: true,
     cooldownMinutes: 15,
+    customRules: [],
   };
+}
+
+function normalizeCustomRules(rawRules) {
+  if (!Array.isArray(rawRules)) return [];
+  return rawRules
+    .filter((r) => r && typeof r === 'object')
+    .map((r, idx) => {
+      const symbol = String(r.symbol || 'BTC').toUpperCase();
+      const condition = VALID_CONDITIONS.has(r.condition) ? r.condition : 'below';
+      const target = Number(r.target);
+      return {
+        id: typeof r.id === 'string' && r.id ? r.id : `rule-${Date.now()}-${idx}`,
+        symbol: VALID_SYMBOLS.has(symbol) ? symbol : 'BTC',
+        condition,
+        target: Number.isFinite(target) && target > 0 ? target : 0,
+        enabled: r.enabled !== false,
+        note: typeof r.note === 'string' ? r.note.trim() : '',
+      };
+    })
+    .filter((r) => r.target > 0)
+    .slice(0, 30);
 }
 
 export function readAlertConfig() {
@@ -39,10 +66,12 @@ export function readAlertConfig() {
       browserNotify: parsed.browserNotify !== false,
       soundEnabled: parsed.soundEnabled !== false,
       webhookUrl: typeof parsed.webhookUrl === 'string' ? parsed.webhookUrl.trim() : '',
+      useProxy: parsed.useProxy !== false,
       cooldownMinutes:
         Number.isFinite(Number(parsed.cooldownMinutes)) && Number(parsed.cooldownMinutes) >= 1
           ? Number(parsed.cooldownMinutes)
           : defaults.cooldownMinutes,
+      customRules: normalizeCustomRules(parsed.customRules),
     };
   } catch {
     return defaults;
@@ -55,13 +84,60 @@ export function saveAlertConfig(next) {
     browserNotify: next?.browserNotify !== false,
     soundEnabled: next?.soundEnabled !== false,
     webhookUrl: typeof next?.webhookUrl === 'string' ? next.webhookUrl.trim() : '',
+    useProxy: next?.useProxy !== false,
     cooldownMinutes:
       Number.isFinite(Number(next?.cooldownMinutes)) && Number(next?.cooldownMinutes) >= 1
         ? Number(next.cooldownMinutes)
         : 15,
+    customRules: normalizeCustomRules(next?.customRules),
   };
   localStorage.setItem(ALERT_CONFIG_KEY, JSON.stringify(normalized));
   return normalized;
+}
+
+export function readAlertHistory() {
+  try {
+    const raw = localStorage.getItem(ALERT_HISTORY_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    return Array.isArray(parsed) ? parsed.slice(0, 50) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function appendAlertHistory(items) {
+  if (!Array.isArray(items) || items.length === 0) return readAlertHistory();
+  const prev = readAlertHistory();
+  const nowIso = new Date().toISOString();
+  const added = items.map((it) => ({
+    id: `${it.key || 'alert'}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    key: it.key || 'alert',
+    title: it.title || '',
+    body: it.body || '',
+    triggeredAt: nowIso,
+  }));
+  const next = [...added, ...prev].slice(0, 50);
+  try {
+    localStorage.setItem(ALERT_HISTORY_KEY, JSON.stringify(next));
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(ALERT_HISTORY_UPDATED_EVENT, { detail: next }));
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+  return next;
+}
+
+export function clearAlertHistory() {
+  try {
+    localStorage.removeItem(ALERT_HISTORY_KEY);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(ALERT_HISTORY_UPDATED_EVENT, { detail: [] }));
+    }
+  } catch {
+    // ignore
+  }
+  return [];
 }
 
 export async function requestBrowserNotificationPermission() {
@@ -105,10 +181,37 @@ export function playAlertBeep() {
   }
 }
 
-async function postWebhookMessage(webhookUrl, title, body) {
+async function postWebhookMessage(webhookUrl, title, body, useProxy = true) {
   if (!webhookUrl || !/^https?:\/\//i.test(webhookUrl)) {
     return { webhookAttempted: false, webhookOk: true, webhookStatus: null, webhookError: '' };
   }
+
+  if (useProxy) {
+    try {
+      const proxyRes = await fetch('/api/send-alert', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ webhookUrl, title, body }),
+        signal: AbortSignal.timeout(6000),
+      });
+      const ct = proxyRes.headers.get('content-type') || '';
+      if (ct.includes('application/json')) {
+        const json = await proxyRes.json().catch(() => ({}));
+        if (proxyRes.ok && json?.ok) {
+          return { webhookAttempted: true, webhookOk: true, webhookStatus: proxyRes.status, webhookError: '' };
+        }
+        return {
+          webhookAttempted: true,
+          webhookOk: false,
+          webhookStatus: proxyRes.status,
+          webhookError: json?.error || `Proxy HTTP ${proxyRes.status}`,
+        };
+      }
+    } catch {
+      // fall through to direct fetch when local Vite dev lacks /api/send-alert
+    }
+  }
+
   const message = `**${title}**\n${body}`;
   try {
     const res = await fetch(webhookUrl, {
@@ -153,7 +256,7 @@ export async function sendAlertNotification({ title, body, config, skipSound = f
     }
   }
   if (!skipWebhook && config?.webhookUrl && /^https?:\/\//i.test(config.webhookUrl)) {
-    return postWebhookMessage(config.webhookUrl, title, body);
+    return postWebhookMessage(config.webhookUrl, title, body, config?.useProxy !== false);
   }
   return { webhookAttempted: false, webhookOk: true, webhookStatus: null, webhookError: '' };
 }
@@ -172,11 +275,14 @@ export function evaluatePriceAlerts(prices, config) {
     triggered.push({ key, title, body });
   };
 
+  const portfolio = getPortfolioSnapshot();
+  const thresholds = portfolio.corridorThresholds || {};
+
   for (const sym of ['BTC', 'ETH']) {
     const quote = prices[sym];
     if (!quote || !LIVE_PRICE_SOURCES.has(quote.source)) continue;
     const live = quote.price;
-    const cfg = CORRIDOR_THRESHOLDS?.[sym];
+    const cfg = thresholds[sym];
     if (!Number.isFinite(live) || !cfg) continue;
     if (live <= cfg.low) {
       checkTrigger(
@@ -193,8 +299,7 @@ export function evaluatePriceAlerts(prices, config) {
     }
   }
 
-  const portfolio = getPortfolioSnapshot();
-  const orders = PORTFOLIO_BASELINE?.deepWaterOrders || [];
+  const orders = Array.isArray(portfolio.deepWaterOrders) ? portfolio.deepWaterOrders : [];
   for (const order of orders) {
     if (portfolio.realFilledOrderIds?.[order.id]) continue;
     const quote = prices[order.symbol];
@@ -210,7 +315,44 @@ export function evaluatePriceAlerts(prices, config) {
     }
   }
 
+  const customRules = Array.isArray(config.customRules) ? config.customRules : [];
+  for (const rule of customRules) {
+    if (!rule?.enabled) continue;
+    const quote = prices[rule.symbol];
+    if (!quote || !LIVE_PRICE_SOURCES.has(quote.source)) continue;
+    const live = Number(quote.price);
+    const chg = Number(quote.change24h);
+    const noteSuffix = rule.note ? `（${rule.note}）` : '';
+
+    if (rule.condition === 'below' && Number.isFinite(live) && live <= rule.target) {
+      checkTrigger(
+        `custom-${rule.id}`,
+        `📉 自訂低價警報：${rule.symbol} <= $${rule.target.toLocaleString('en-US')}`,
+        `${rule.symbol} 現價 $${live.toLocaleString('en-US')}${noteSuffix}`
+      );
+    } else if (rule.condition === 'above' && Number.isFinite(live) && live >= rule.target) {
+      checkTrigger(
+        `custom-${rule.id}`,
+        `📈 自訂高價警報：${rule.symbol} >= $${rule.target.toLocaleString('en-US')}`,
+        `${rule.symbol} 現價 $${live.toLocaleString('en-US')}${noteSuffix}`
+      );
+    } else if (rule.condition === 'pctUp' && Number.isFinite(chg) && chg >= rule.target) {
+      checkTrigger(
+        `custom-${rule.id}`,
+        `🚀 24h 急漲警報：${rule.symbol} +${chg.toFixed(2)}%`,
+        `${rule.symbol} 現價 $${live.toLocaleString('en-US')}，超過 +${rule.target}%${noteSuffix}`
+      );
+    } else if (rule.condition === 'pctDown' && Number.isFinite(chg) && chg <= -Math.abs(rule.target)) {
+      checkTrigger(
+        `custom-${rule.id}`,
+        `🩸 24h 急跌警報：${rule.symbol} ${chg.toFixed(2)}%`,
+        `${rule.symbol} 現價 $${live.toLocaleString('en-US')}，跌破 -${Math.abs(rule.target)}%${noteSuffix}`
+      );
+    }
+  }
+
   if (triggered.length > 0) {
+    appendAlertHistory(triggered);
     if (config?.soundEnabled) {
       playAlertBeep();
     }
@@ -225,12 +367,18 @@ export function evaluatePriceAlerts(prices, config) {
     }
     if (config?.webhookUrl && /^https?:\/\//i.test(config.webhookUrl)) {
       if (triggered.length === 1) {
-        postWebhookMessage(config.webhookUrl, triggered[0].title, triggered[0].body);
+        postWebhookMessage(
+          config.webhookUrl,
+          triggered[0].title,
+          triggered[0].body,
+          config?.useProxy !== false
+        );
       } else {
         postWebhookMessage(
           config.webhookUrl,
           `🔔 同時觸發 ${triggered.length} 筆價格預警`,
-          triggered.map((t) => `• ${t.title}：${t.body}`).join('\n')
+          triggered.map((t) => `• ${t.title}：${t.body}`).join('\n'),
+          config?.useProxy !== false
         );
       }
     }
