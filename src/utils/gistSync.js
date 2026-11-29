@@ -65,9 +65,16 @@ function safeParseJson(raw, fallback) {
   }
 }
 
+function parseTimestampMs(val) {
+  if (!val) return 0;
+  const ms = Date.parse(String(val));
+  return Number.isFinite(ms) && ms > 0 ? ms : 0;
+}
+
 export function collectLocalSyncPayload() {
   const accounts = safeParseJson(localStorage.getItem('cws_v17_alpha_accounts'), null);
   const activeAccount = localStorage.getItem('cws_v17_alpha_active_account') || 'acc-main';
+  const alphaAutoBalance = localStorage.getItem('cws_v17_alpha_auto_balance') === 'true';
   const simulatedFills = safeParseJson(localStorage.getItem('cws_v17_simulated_fills'), {});
   const portfolioState = safeParseJson(localStorage.getItem('cws_v17_portfolio_state'), null);
   const alertConfig = safeParseJson(localStorage.getItem('cws_v17_alert_config'), null);
@@ -85,6 +92,7 @@ export function collectLocalSyncPayload() {
     data: {
       cws_v17_alpha_accounts: accounts,
       cws_v17_alpha_active_account: activeAccount,
+      cws_v17_alpha_auto_balance: alphaAutoBalance,
       cws_v17_simulated_fills: simulatedFills,
       cws_v17_portfolio_state: portfolioState,
       cws_v17_alert_config: alertConfig,
@@ -113,7 +121,14 @@ export function applyCloudSyncData(cloudPayload) {
     if (typeof d.cws_v17_alpha_active_account === 'string' && d.cws_v17_alpha_active_account) {
       localStorage.setItem('cws_v17_alpha_active_account', d.cws_v17_alpha_active_account);
     }
-    if (d.cws_v17_simulated_fills && typeof d.cws_v17_simulated_fills === 'object') {
+    if (typeof d.cws_v17_alpha_auto_balance === 'boolean') {
+      localStorage.setItem('cws_v17_alpha_auto_balance', String(d.cws_v17_alpha_auto_balance));
+    }
+    if (
+      d.cws_v17_simulated_fills &&
+      typeof d.cws_v17_simulated_fills === 'object' &&
+      !Array.isArray(d.cws_v17_simulated_fills)
+    ) {
       localStorage.setItem('cws_v17_simulated_fills', JSON.stringify(d.cws_v17_simulated_fills));
     }
     if (d.cws_v17_portfolio_state && typeof d.cws_v17_portfolio_state === 'object') {
@@ -131,7 +146,7 @@ export function applyCloudSyncData(cloudPayload) {
     if (typeof d.cws_v17_privacy_mode === 'boolean') {
       localStorage.setItem('cws_v17_privacy_mode', String(d.cws_v17_privacy_mode));
     }
-    if (cloudPayload.updatedAt) {
+    if (parseTimestampMs(cloudPayload.updatedAt) > 0) {
       localStorage.setItem(LOCAL_UPDATED_AT_KEY, cloudPayload.updatedAt);
     }
     window.dispatchEvent(new CustomEvent(CLOUD_APPLIED_EVENT, { detail: d }));
@@ -283,21 +298,41 @@ export async function smartSyncWithGist(token, gistId) {
   const cloudPayload = await readPayloadFromGistObject(gistObj);
   const localPayload = collectLocalSyncPayload();
 
-  const cloudMs = cloudPayload?.updatedAt ? new Date(cloudPayload.updatedAt).getTime() : 0;
+  const cloudMs = parseTimestampMs(cloudPayload?.updatedAt);
   const localRawTime = getLocalUpdatedAt();
-  const localMs = localRawTime ? new Date(localRawTime).getTime() : 0;
+  const localMs = parseTimestampMs(localRawTime);
 
   const localCount = countAlphaEntries(localPayload.data.cws_v17_alpha_accounts);
   const cloudCount = countAlphaEntries(cloudPayload?.data?.cws_v17_alpha_accounts);
+  const hasLocalNonAlphaEdits = Boolean(
+    localMs > 0 &&
+      (localPayload.data.cws_v17_portfolio_state ||
+        localPayload.data.cws_v17_alert_config ||
+        Object.keys(localPayload.data.cws_v17_simulated_fills || {}).length > 0)
+  );
 
-  // Never let an empty cloud snapshot overwrite existing local entries on a newly-bound device
-  if (cloudCount === 0 && localCount > 0) {
+  // Preserve newer local portfolio/alert edits on a device whose Alpha tab was never initialized
+  if (localCount === 0 && cloudCount > 0 && localMs > cloudMs + 1000 && hasLocalNonAlphaEdits) {
+    applyCloudSyncData({
+      updatedAt: localPayload.updatedAt,
+      data: {
+        cws_v17_alpha_accounts: cloudPayload?.data?.cws_v17_alpha_accounts,
+        cws_v17_alpha_active_account: cloudPayload?.data?.cws_v17_alpha_active_account,
+        cws_v17_alpha_auto_balance: cloudPayload?.data?.cws_v17_alpha_auto_balance,
+      },
+    });
     await pushToGist(token, cleanId);
     return { action: 'pushed', updatedAt: localPayload.updatedAt };
   }
 
-  // If this device has never modified local data (or is empty while cloud has data), pull cloud
-  if ((!localRawTime && cloudCount > 0) || (localCount === 0 && cloudCount > 0) || cloudMs > localMs + 1000) {
+  // Never let an empty cloud snapshot overwrite existing local entries on a newly-bound device
+  if (cloudCount === 0 && localCount > 0 && cloudMs <= localMs + 1000) {
+    await pushToGist(token, cleanId);
+    return { action: 'pushed', updatedAt: localPayload.updatedAt };
+  }
+
+  // If this device has never modified local data (or Alpha is empty while cloud has data), pull cloud
+  if ((localMs === 0 && cloudCount > 0) || (localCount === 0 && cloudCount > 0) || cloudMs > localMs + 1000) {
     applyCloudSyncData(cloudPayload);
     saveGistConfig({
       lastSyncedAt: new Date().toISOString(),

@@ -89,15 +89,31 @@ const CHAIN_META = {
   },
 };
 
-async function loadWorkspaceSnapshot() {
+const snapshotModuleCache = { mtimeMs: -1, mod: null };
+const onchainModuleCache = { mtimeMs: -1, mod: null };
+const archivesCache = { signature: '', entries: {} };
+
+async function loadWorkspaceSnapshot({ includeArchives = true } = {}) {
   const snapshotPath = path.join(WORKSPACE_ROOT, 'src', 'data', 'marketSnapshot.js');
-  const url = `${pathToFileURL(snapshotPath).href}?t=${Date.now()}`;
-  const mod = await import(url);
+  const snapStat = await fs.stat(snapshotPath);
+  const snapMtime = Math.trunc(snapStat.mtimeMs);
+  if (!snapshotModuleCache.mod || snapshotModuleCache.mtimeMs !== snapMtime) {
+    const url = `${pathToFileURL(snapshotPath).href}?m=${snapMtime}`;
+    snapshotModuleCache.mod = await import(url);
+    snapshotModuleCache.mtimeMs = snapMtime;
+  }
+  const mod = snapshotModuleCache.mod;
 
   let defaultWatchlist = FALLBACK_WATCHLIST;
   try {
     const onchainPath = path.join(WORKSPACE_ROOT, 'src', 'utils', 'onchainAlpha.js');
-    const onchainMod = await import(`${pathToFileURL(onchainPath).href}?t=${Date.now()}`);
+    const onchainStat = await fs.stat(onchainPath);
+    const onchainMtime = Math.trunc(onchainStat.mtimeMs);
+    if (!onchainModuleCache.mod || onchainModuleCache.mtimeMs !== onchainMtime) {
+      onchainModuleCache.mod = await import(`${pathToFileURL(onchainPath).href}?m=${onchainMtime}`);
+      onchainModuleCache.mtimeMs = onchainMtime;
+    }
+    const onchainMod = onchainModuleCache.mod;
     if (Array.isArray(onchainMod.DEFAULT_ALPHA_WATCHLIST)) {
       defaultWatchlist = onchainMod.DEFAULT_ALPHA_WATCHLIST;
     }
@@ -106,19 +122,35 @@ async function loadWorkspaceSnapshot() {
   }
 
   let archivedEntries = {};
-  try {
-    const archivesDir = path.join(WORKSPACE_ROOT, 'public', 'archives');
-    const files = await fs.readdir(archivesDir);
-    for (const file of files) {
-      if (!/^\d{4}-\d{2}\.json$/.test(file)) continue;
-      const raw = await fs.readFile(path.join(archivesDir, file), 'utf-8');
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        archivedEntries = { ...archivedEntries, ...parsed };
+  if (includeArchives) {
+    try {
+      const archivesDir = path.join(WORKSPACE_ROOT, 'public', 'archives');
+      const files = (await fs.readdir(archivesDir))
+        .filter((f) => /^\d{4}-\d{2}\.json$/.test(f))
+        .sort();
+      const stats = await Promise.all(
+        files.map(async (f) => {
+          const st = await fs.stat(path.join(archivesDir, f));
+          return `${f}:${Math.trunc(st.mtimeMs)}`;
+        })
+      );
+      const signature = stats.join('|');
+      if (signature !== archivesCache.signature) {
+        let nextEntries = {};
+        for (const file of files) {
+          const raw = await fs.readFile(path.join(archivesDir, file), 'utf-8');
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            nextEntries = { ...nextEntries, ...parsed };
+          }
+        }
+        archivesCache.entries = nextEntries;
+        archivesCache.signature = signature;
       }
+      archivedEntries = archivesCache.entries;
+    } catch {
+      // ignore if archives directory is absent
     }
-  } catch {
-    // ignore if archives directory is absent
   }
 
   return {
@@ -131,7 +163,9 @@ async function loadWorkspaceSnapshot() {
     PORTFOLIO_BASELINE: mod.PORTFOLIO_BASELINE || {},
     ETF_AND_ONCHAIN: mod.ETF_AND_ONCHAIN || {},
     FALLBACK_CROSS_MARKET_NEWS: mod.FALLBACK_CROSS_MARKET_NEWS || [],
-    FOUR_AGENT_ARCHIVES: { ...archivedEntries, ...(mod.FOUR_AGENT_ARCHIVES || {}) },
+    FOUR_AGENT_ARCHIVES: includeArchives
+      ? { ...archivedEntries, ...(mod.FOUR_AGENT_ARCHIVES || {}) }
+      : mod.FOUR_AGENT_ARCHIVES || {},
     MACRO_CHECKLIST_10: mod.MACRO_CHECKLIST_10 || [],
     defaultWatchlist,
   };
@@ -146,11 +180,33 @@ function decodeRssText(str) {
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&#x27;/g, "'")
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&mdash;/g, '—')
+    .replace(/&ndash;/g, '–')
+    .replace(/&rsquo;/g, '’')
+    .replace(/&lsquo;/g, '‘')
+    .replace(/&rdquo;/g, '”')
+    .replace(/&ldquo;/g, '“')
+    .replace(/&hellip;/g, '…')
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => {
+      const code = parseInt(hex, 16);
+      return code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&#(\d+);/g, (_, dec) => {
+      const code = Number(dec);
+      return Number.isInteger(code) && code >= 0 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : '';
+    })
     .replace(/<[^>]+>/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function sanitizeHttpUrl(raw) {
+  const s = String(raw || '').trim();
+  return /^https?:\/\//i.test(s) ? s : '';
 }
 
 function parseRssFeedItems(xml, sourceName) {
@@ -171,7 +227,7 @@ function parseRssFeedItems(xml, sourceName) {
       publishedAt: new Date(Number.isFinite(ts) ? ts : Date.now()).toISOString(),
       title,
       categories: 'Crypto',
-      url: linkMatch ? decodeRssText(linkMatch[1]) : '',
+      url: linkMatch ? sanitizeHttpUrl(decodeRssText(linkMatch[1])) : '',
     });
   }
   return items;
@@ -383,11 +439,17 @@ async function fetchLiveQuotes(coinsConfig) {
   };
 }
 
+function parseDecimals(val) {
+  if (val === null || val === undefined || String(val).trim() === '') return 18;
+  const n = Number(val);
+  return Number.isFinite(n) && n >= 0 ? Math.min(Math.trunc(n), 24) : 18;
+}
+
 function formatUnits(rawStr, decimals) {
-  const dec = Number(decimals ?? 18);
+  const dec = parseDecimals(decimals);
   const raw = Number(rawStr || 0);
-  if (!Number.isFinite(raw) || !Number.isFinite(dec)) return 0;
-  return raw / 10 ** Math.min(dec, 24);
+  if (!Number.isFinite(raw)) return 0;
+  return raw / 10 ** dec;
 }
 
 function isLikelySpam(item) {
@@ -479,7 +541,7 @@ async function scanAlphaOnchain(chainInput, addressInput, settings) {
         tokenAddress: tx.address,
         symbol: tx.token_symbol || 'UNKNOWN',
         name: tx.token_name || 'Unknown Token',
-        decimals: Number(tx.token_decimals ?? 18),
+        decimals: parseDecimals(tx.token_decimals),
         amount: tx.value_decimal ? Number(tx.value_decimal) : formatUnits(tx.value, tx.token_decimals),
       }));
     } else if (blockscoutKey) {
@@ -504,7 +566,7 @@ async function scanAlphaOnchain(chainInput, addressInput, settings) {
         tokenAddress: tx.contractAddress,
         symbol: tx.tokenSymbol || 'UNKNOWN',
         name: tx.tokenName || 'Unknown Token',
-        decimals: Number(tx.tokenDecimal ?? 18),
+        decimals: parseDecimals(tx.tokenDecimal),
         amount: formatUnits(tx.value, tx.tokenDecimal),
       }));
     } else if (chain === 'eth') {
@@ -529,7 +591,7 @@ async function scanAlphaOnchain(chainInput, addressInput, settings) {
         tokenAddress: tx.token?.address_hash || tx.token?.address || '',
         symbol: tx.token?.symbol || 'UNKNOWN',
         name: tx.token?.name || 'Unknown Token',
-        decimals: Number(tx.total?.decimals ?? tx.token?.decimals ?? 18),
+        decimals: parseDecimals(tx.total?.decimals ?? tx.token?.decimals),
         amount: formatUnits(tx.total?.value, tx.total?.decimals ?? tx.token?.decimals),
       }));
     } else {
@@ -791,7 +853,7 @@ server.registerTool(
     },
   },
   async () => {
-    const snap = await loadWorkspaceSnapshot();
+    const snap = await loadWorkspaceSnapshot({ includeArchives: false });
     const quotes = await fetchLiveQuotes(snap.COINS_CONFIG);
     const orders = buildOrdersWithDistance(snap.PORTFOLIO_BASELINE, quotes.bySymbol);
     const structuredContent = {
@@ -968,7 +1030,7 @@ server.registerTool(
       content: [
         {
           type: 'text',
-          text: `即時快訊 (${news.liveMode}, ${news.fetchedAt}):\n${headLines || '無即時英文頭條，使用中文精選備援'}`,
+          text: `即時快訊 (${news.liveMode}, ${news.fetchedAt}):\n${headLines || '無即時快訊頭條，使用中文精選備援'}`,
         },
       ],
       structuredContent: news,

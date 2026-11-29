@@ -40,7 +40,20 @@ function buildInitialPrices() {
     const cached = localStorage.getItem('cws_v17_price_cache');
     if (cached) {
       const parsed = JSON.parse(cached);
-      if (parsed && parsed.BTC?.price) return parsed;
+      if (parsed && parsed.BTC?.price) {
+        const restored = {};
+        for (const sym of Object.keys(parsed)) {
+          const item = parsed[sym];
+          if (item && Number.isFinite(Number(item.price)) && Number(item.price) > 0) {
+            restored[sym] = {
+              price: Number(item.price),
+              change24h: Number.isFinite(Number(item.change24h)) ? Number(item.change24h) : 0,
+              source: 'cached',
+            };
+          }
+        }
+        if (restored.BTC?.price) return restored;
+      }
     }
   } catch {
     // ignore
@@ -54,6 +67,64 @@ function buildInitialPrices() {
     };
   }
   return init;
+}
+
+class TabErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false, errorMessage: '' };
+  }
+
+  static getDerivedStateFromError(error) {
+    return {
+      hasError: true,
+      errorMessage: error?.message || '未知介面錯誤',
+    };
+  }
+
+  componentDidUpdate(prevProps) {
+    if (prevProps.tabKey !== this.props.tabKey && this.state.hasError) {
+      this.setState({ hasError: false, errorMessage: '' });
+    }
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="cws-panel rounded-2xl p-6 text-center space-y-3">
+          <div className="text-base font-bold" style={{ color: 'var(--negative)' }}>
+            此分頁載入時發生錯誤
+          </div>
+          <p className="text-xs font-num" style={{ color: 'var(--text-muted)' }}>
+            {this.state.errorMessage}
+          </p>
+          <div className="flex items-center justify-center gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => this.setState({ hasError: false, errorMessage: '' })}
+              className="px-3.5 py-2 rounded-xl text-xs font-semibold"
+              style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
+            >
+              重試載入
+            </button>
+            {this.props.onResetCache && (
+              <button
+                type="button"
+                onClick={() => {
+                  this.props.onResetCache();
+                  this.setState({ hasError: false, errorMessage: '' });
+                }}
+                className="px-3.5 py-2 rounded-xl text-xs font-semibold cws-elevated"
+              >
+                重置快取
+              </button>
+            )}
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
 }
 
 export default function App() {
@@ -93,6 +164,9 @@ export default function App() {
   const pollTimerRef = useRef(null);
   const flashTimersRef = useRef({});
   const nodeIndexRef = useRef(0);
+  const restInFlightRef = useRef(false);
+  const isPausedRef = useRef(isPaused);
+  isPausedRef.current = isPaused;
   const themeMountedRef = useRef(false);
   const privacyMountedRef = useRef(false);
   const pushDebounceRef = useRef(null);
@@ -269,74 +343,95 @@ export default function App() {
   }, []);
 
   const fetchRestTickers = useCallback(async () => {
+    if (restInFlightRef.current || isPausedRef.current) return;
+    restInFlightRef.current = true;
     const symbolsParam = encodeURIComponent(
       JSON.stringify(COINS_CONFIG.map((c) => c.pair))
     );
     let updated = false;
     try {
-      const res = await fetch(
-        `https://api.binance.com/api/v3/ticker/24hr?symbols=${symbolsParam}`,
-        { signal: AbortSignal.timeout(5000) }
-      );
-      if (res.ok) {
-        const data = await res.json();
-        if (Array.isArray(data) && data.length > 0) {
-          for (const item of data) {
-            const coin = COINS_CONFIG.find((c) => c.pair === item.symbol);
-            if (!coin) continue;
-            applyPriceUpdate(
-              coin.symbol,
-              parseFloat(item.lastPrice),
-              parseFloat(item.priceChangePercent),
-              'rest'
-            );
-          }
-          setStreamStatus({ mode: 'rest', label: 'REST 1s 輪詢中' });
-          updated = true;
-        }
-      }
-    } catch {
-      // fall through to OKX REST fallback
-    }
-
-    if (!updated) {
       try {
-        const okxRes = await fetch('https://www.okx.com/api/v5/market/tickers?instType=SPOT', {
-          signal: AbortSignal.timeout(5000),
-        });
-        if (okxRes.ok) {
-          const okxJson = await okxRes.json();
-          const rows = Array.isArray(okxJson?.data) ? okxJson.data : [];
-          let hits = 0;
-          for (const coin of COINS_CONFIG) {
-            const hit = rows.find((r) => r.instId === `${coin.symbol}-USDT`);
-            if (!hit) continue;
-            const last = parseFloat(hit.last);
-            const open = parseFloat(hit.open24h);
-            if (Number.isFinite(last) && last > 0) {
-              const pct = Number.isFinite(open) && open > 0 ? ((last - open) / open) * 100 : coin.fallbackChange24h;
-              applyPriceUpdate(coin.symbol, last, pct, 'okx-rest');
-              hits += 1;
+        const res = await fetch(
+          `https://api.binance.com/api/v3/ticker/24hr?symbols=${symbolsParam}`,
+          { signal: AbortSignal.timeout(5000) }
+        );
+        if (res.ok) {
+          const data = await res.json();
+          if (Array.isArray(data) && data.length > 0 && !isPausedRef.current) {
+            for (const item of data) {
+              const coin = COINS_CONFIG.find((c) => c.pair === item.symbol);
+              if (!coin) continue;
+              applyPriceUpdate(
+                coin.symbol,
+                parseFloat(item.lastPrice),
+                parseFloat(item.priceChangePercent),
+                'rest'
+              );
             }
-          }
-          if (hits > 0) {
-            setStreamStatus({ mode: 'rest', label: 'OKX REST 備援輪詢' });
+            const wsOpen = wsRef.current && wsRef.current.readyState === WebSocket.OPEN;
+            if (!wsOpen) {
+              setStreamStatus({ mode: 'rest', label: 'REST 1s 輪詢中' });
+            }
             updated = true;
           }
         }
       } catch {
-        // keep snapshot fallback
+        // fall through to OKX REST fallback
       }
-    }
 
-    if (!updated) {
-      setStreamStatus({ mode: 'fallback', label: '基準報價模式' });
+      if (!updated && !isPausedRef.current) {
+        try {
+          const okxRes = await fetch('https://www.okx.com/api/v5/market/tickers?instType=SPOT', {
+            signal: AbortSignal.timeout(5000),
+          });
+          if (okxRes.ok) {
+            const okxJson = await okxRes.json();
+            const rows = Array.isArray(okxJson?.data) ? okxJson.data : [];
+            let hits = 0;
+            for (const coin of COINS_CONFIG) {
+              const hit = rows.find((r) => r.instId === `${coin.symbol}-USDT`);
+              if (!hit) continue;
+              const last = parseFloat(hit.last);
+              const open = parseFloat(hit.open24h);
+              if (Number.isFinite(last) && last > 0) {
+                const pct = Number.isFinite(open) && open > 0 ? ((last - open) / open) * 100 : coin.fallbackChange24h;
+                applyPriceUpdate(coin.symbol, last, pct, 'okx-rest');
+                hits += 1;
+              }
+            }
+            if (hits > 0 && !isPausedRef.current) {
+              const wsOpen = wsRef.current && wsRef.current.readyState === WebSocket.OPEN;
+              if (!wsOpen) {
+                setStreamStatus({ mode: 'rest', label: 'OKX REST 備援輪詢' });
+              }
+              updated = true;
+            }
+          }
+        } catch {
+          // keep snapshot fallback
+        }
+      }
+
+      if (!updated && !isPausedRef.current) {
+        const wsOpen = wsRef.current && wsRef.current.readyState === WebSocket.OPEN;
+        if (!wsOpen) {
+          setStreamStatus({ mode: 'fallback', label: '基準報價模式' });
+        }
+      }
+    } finally {
+      restInFlightRef.current = false;
     }
   }, [applyPriceUpdate]);
 
   useEffect(() => {
     let wsRetryTimer = null;
-    const cleanup = () => {
+    let connectTimeoutId = null;
+
+    const closeExistingWs = () => {
+      if (connectTimeoutId) {
+        clearTimeout(connectTimeoutId);
+        connectTimeoutId = null;
+      }
       if (wsRef.current) {
         wsRef.current.onopen = null;
         wsRef.current.onmessage = null;
@@ -345,6 +440,10 @@ export default function App() {
         wsRef.current.close();
         wsRef.current = null;
       }
+    };
+
+    const cleanup = () => {
+      closeExistingWs();
       if (pollTimerRef.current) {
         clearInterval(pollTimerRef.current);
         pollTimerRef.current = null;
@@ -375,16 +474,19 @@ export default function App() {
       if (!wsRetryTimer) {
         wsRetryTimer = setInterval(() => {
           if (!document.hidden && !cancelled && !wsRef.current) {
-            connectWs(nodeIndexRef.current % WS_NODES.length);
+            connectWs(nodeIndexRef.current % WS_NODES.length, 0);
           }
         }, 60000);
       }
     };
 
-    const connectWs = (attemptNodeIdx) => {
+    const connectWs = (startNodeIdx, attemptCount = 0) => {
       if (cancelled) return;
-      const baseUrl = WS_NODES[attemptNodeIdx % WS_NODES.length];
-      const nodeLabel = attemptNodeIdx % WS_NODES.length === 0 ? 'WS 主節點 (9443)' : 'WS 備援節點 (443)';
+      closeExistingWs();
+
+      const nodeIdx = (startNodeIdx + attemptCount) % WS_NODES.length;
+      const baseUrl = WS_NODES[nodeIdx];
+      const nodeLabel = nodeIdx === 0 ? 'WS 主節點 (9443)' : 'WS 備援節點 (443)';
       setStreamStatus({ mode: 'ws', label: `${nodeLabel} 連線中` });
 
       let ws;
@@ -396,15 +498,19 @@ export default function App() {
       }
       wsRef.current = ws;
 
-      const connectTimeout = setTimeout(() => {
+      connectTimeoutId = setTimeout(() => {
         if (ws.readyState !== WebSocket.OPEN) {
           ws.close();
         }
       }, 4500);
 
       ws.onopen = () => {
-        clearTimeout(connectTimeout);
+        if (connectTimeoutId) {
+          clearTimeout(connectTimeoutId);
+          connectTimeoutId = null;
+        }
         if (cancelled) return;
+        nodeIndexRef.current = nodeIdx;
         if (pollTimerRef.current) {
           clearInterval(pollTimerRef.current);
           pollTimerRef.current = null;
@@ -434,19 +540,26 @@ export default function App() {
       };
 
       ws.onerror = () => {
-        clearTimeout(connectTimeout);
+        if (connectTimeoutId) {
+          clearTimeout(connectTimeoutId);
+          connectTimeoutId = null;
+        }
       };
 
       ws.onclose = () => {
-        clearTimeout(connectTimeout);
+        if (connectTimeoutId) {
+          clearTimeout(connectTimeoutId);
+          connectTimeoutId = null;
+        }
         if (wsRef.current === ws) {
           wsRef.current = null;
         }
         if (cancelled) return;
-        if (attemptNodeIdx < 1) {
-          nodeIndexRef.current = attemptNodeIdx + 1;
-          connectWs(attemptNodeIdx + 1);
+        if (attemptCount + 1 < WS_NODES.length) {
+          nodeIndexRef.current = (startNodeIdx + attemptCount + 1) % WS_NODES.length;
+          connectWs(startNodeIdx, attemptCount + 1);
         } else {
+          nodeIndexRef.current = (startNodeIdx + 1) % WS_NODES.length;
           startRestFallback();
         }
       };
@@ -455,8 +568,12 @@ export default function App() {
     const onVisibility = () => {
       if (document.visibilityState === 'visible' && !cancelled) {
         fetchRestTickers();
-        if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
-          connectWs(nodeIndexRef.current % WS_NODES.length);
+        if (
+          !wsRef.current ||
+          (wsRef.current.readyState !== WebSocket.OPEN &&
+            wsRef.current.readyState !== WebSocket.CONNECTING)
+        ) {
+          connectWs(nodeIndexRef.current % WS_NODES.length, 0);
         }
       }
     };
@@ -464,7 +581,7 @@ export default function App() {
 
     // Initial REST snapshot for immediate 24h % accuracy + WebSocket 1s stream
     fetchRestTickers();
-    connectWs(nodeIndexRef.current % WS_NODES.length);
+    connectWs(nodeIndexRef.current % WS_NODES.length, 0);
 
     return () => {
       cancelled = true;
@@ -536,16 +653,18 @@ export default function App() {
       />
 
       <main className="flex-1 max-w-[1440px] w-full mx-auto px-3 sm:px-5 py-5">
-        {activeTab === 'overview' && <OverviewTab prices={prices} privacyMode={privacyMode} />}
-        {activeTab === 'macro' && <MacroEtfTab />}
-        {activeTab === 'agents' && <MultiAgentTab />}
-        {activeTab === 'alpha' && (
-          <AlphaLedgerTab
-            privacyMode={privacyMode}
-            syncState={syncState}
-            onOpenSyncModal={() => setIsSyncModalOpen(true)}
-          />
-        )}
+        <TabErrorBoundary tabKey={activeTab} onResetCache={handleResetCache}>
+          {activeTab === 'overview' && <OverviewTab prices={prices} privacyMode={privacyMode} />}
+          {activeTab === 'macro' && <MacroEtfTab />}
+          {activeTab === 'agents' && <MultiAgentTab />}
+          {activeTab === 'alpha' && (
+            <AlphaLedgerTab
+              privacyMode={privacyMode}
+              syncState={syncState}
+              onOpenSyncModal={() => setIsSyncModalOpen(true)}
+            />
+          )}
+        </TabErrorBoundary>
       </main>
 
       <CloudSyncModal

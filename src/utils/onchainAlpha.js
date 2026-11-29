@@ -133,18 +133,26 @@ export function isLikelySpamTransfer(item) {
   return false;
 }
 
+function parseDecimals(val) {
+  if (val === null || val === undefined || String(val).trim() === '') return 18;
+  const n = Number(val);
+  return Number.isFinite(n) && n >= 0 ? Math.min(Math.trunc(n), 24) : 18;
+}
+
 function formatUnits(rawStr, decimals) {
-  const dec = Number(decimals ?? 18);
+  const dec = parseDecimals(decimals);
   const raw = Number(rawStr || 0);
-  if (!Number.isFinite(raw) || !Number.isFinite(dec)) return 0;
-  return raw / 10 ** Math.min(dec, 24);
+  if (!Number.isFinite(raw)) return 0;
+  return raw / 10 ** dec;
 }
 
 async function fetchDexPricesBrowser(dexSlug, tokenAddresses) {
   const unique = [...new Set(tokenAddresses.filter(Boolean))].slice(0, 25);
   if (unique.length === 0) return {};
   try {
-    const res = await fetch(`https://api.dexscreener.com/tokens/v1/${dexSlug}/${unique.join(',')}`);
+    const res = await fetch(`https://api.dexscreener.com/tokens/v1/${dexSlug}/${unique.join(',')}`, {
+      signal: AbortSignal.timeout(6000),
+    });
     if (!res.ok) return {};
     const pairs = await res.json();
     if (!Array.isArray(pairs)) return {};
@@ -180,7 +188,10 @@ async function directBrowserFallback(chain, address, keys) {
     provider = 'Moralis Web3 API';
     const r = await fetch(
       `https://deep-index.moralis.io/api/v2.2/${address}/erc20/transfers?chain=${cfg.moralisChain}&limit=25&order=DESC`,
-      { headers: { Accept: 'application/json', 'X-API-Key': keys.moralisKey } }
+      {
+        headers: { Accept: 'application/json', 'X-API-Key': keys.moralisKey },
+        signal: AbortSignal.timeout(7000),
+      }
     );
     if (!r.ok) throw new Error(`Moralis API 錯誤 (${r.status})`);
     const json = await r.json();
@@ -194,12 +205,36 @@ async function directBrowserFallback(chain, address, keys) {
       tokenAddress: tx.address,
       symbol: tx.token_symbol || 'UNKNOWN',
       name: tx.token_name || 'Unknown Token',
-      decimals: Number(tx.token_decimals ?? 18),
+      decimals: parseDecimals(tx.token_decimals),
       amount: tx.value_decimal ? Number(tx.value_decimal) : formatUnits(tx.value, tx.token_decimals),
+    }));
+  } else if (keys.blockscoutKey) {
+    provider = 'Blockscout Multichain API';
+    const url = `https://api.blockscout.com/v2/api?chain_id=${cfg.chainId}&module=account&action=tokentx&address=${address}&sort=desc&page=1&offset=25&apikey=${encodeURIComponent(keys.blockscoutKey)}`;
+    const r = await fetch(url, {
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(7000),
+    });
+    if (!r.ok) throw new Error(`Blockscout API 錯誤 (${r.status})`);
+    const json = await r.json();
+    items = (json?.result || []).map((tx) => ({
+      hash: tx.hash,
+      timestamp: tx.timeStamp ? new Date(Number(tx.timeStamp) * 1000).toISOString() : '',
+      blockNumber: Number(tx.blockNumber || 0),
+      from: tx.from,
+      to: tx.to,
+      direction: String(tx.to || '').toLowerCase() === address.toLowerCase() ? 'IN' : 'OUT',
+      tokenAddress: tx.contractAddress,
+      symbol: tx.tokenSymbol || 'UNKNOWN',
+      name: tx.tokenName || 'Unknown Token',
+      decimals: parseDecimals(tx.tokenDecimal),
+      amount: formatUnits(tx.value, tx.tokenDecimal),
     }));
   } else if (chain === 'eth') {
     provider = 'Ethereum Blockscout (免金鑰)';
-    const r = await fetch(`https://eth.blockscout.com/api/v2/addresses/${address}/token-transfers`);
+    const r = await fetch(`https://eth.blockscout.com/api/v2/addresses/${address}/token-transfers`, {
+      signal: AbortSignal.timeout(7000),
+    });
     if (!r.ok) throw new Error(`ETH Blockscout 請求失敗 (${r.status})`);
     const json = await r.json();
     items = (json?.items || []).slice(0, 25).map((tx) => ({
@@ -212,7 +247,7 @@ async function directBrowserFallback(chain, address, keys) {
       tokenAddress: tx.token?.address_hash || tx.token?.address || '',
       symbol: tx.token?.symbol || 'UNKNOWN',
       name: tx.token?.name || 'Unknown Token',
-      decimals: Number(tx.total?.decimals ?? tx.token?.decimals ?? 18),
+      decimals: parseDecimals(tx.total?.decimals ?? tx.token?.decimals),
       amount: formatUnits(tx.total?.value, tx.total?.decimals ?? tx.token?.decimals),
     }));
   } else {
@@ -257,7 +292,7 @@ export async function fetchOnchainAlphaTransfers(chain, address) {
   try {
     const res = await fetch(
       `/api/alpha-onchain?chain=${encodeURIComponent(chain)}&address=${encodeURIComponent(address)}`,
-      { headers, cache: 'no-store' }
+      { headers, cache: 'no-store', signal: AbortSignal.timeout(9000) }
     );
     const contentType = res.headers.get('content-type') || '';
     if (contentType.includes('application/json')) {

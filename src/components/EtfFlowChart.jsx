@@ -25,11 +25,13 @@ export default function EtfFlowChart({ rows, etfTab, formatFlowM, flowColor }) {
     let maxInflow = 0;
     let maxOutflow = 0;
     let sum = 0;
+    let tradingDays = 0;
     let inflowDays = 0;
     let outflowDays = 0;
 
     for (const r of chronoRows) {
       if (typeof r.totalM !== 'number') continue;
+      tradingDays += 1;
       sum += r.totalM;
       if (r.totalM > 0) {
         inflowDays += 1;
@@ -42,8 +44,9 @@ export default function EtfFlowChart({ rows, etfTab, formatFlowM, flowColor }) {
 
     return {
       maxInflow,
-      maxOutflow: Math.max(maxOutflow, 1),
+      maxOutflow,
       sum,
+      tradingDays,
       inflowDays,
       outflowDays,
     };
@@ -69,7 +72,7 @@ export default function EtfFlowChart({ rows, etfTab, formatFlowM, flowColor }) {
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
         <div className="cws-elevated rounded-xl px-3 py-2">
           <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-            區間累計淨流 ({stats.inflowDays + stats.outflowDays} 交易日)
+            區間累計淨流 ({stats.tradingDays} 交易日)
           </div>
           <div className="font-num font-bold text-sm mt-0.5" style={{ color: flowColor(stats.sum) }}>
             {formatFlowM(stats.sum)}
@@ -98,7 +101,7 @@ export default function EtfFlowChart({ rows, etfTab, formatFlowM, flowColor }) {
             區間單日最大流出
           </div>
           <div className="font-num font-bold text-sm mt-0.5" style={{ color: 'var(--negative)' }}>
-            -${stats.maxOutflow.toFixed(1)}M
+            {stats.maxOutflow > 0 ? `-$${stats.maxOutflow.toFixed(1)}M` : '無淨流出日'}
           </div>
         </div>
       </div>
@@ -135,7 +138,7 @@ export default function EtfFlowChart({ rows, etfTab, formatFlowM, flowColor }) {
                   ? Math.max(10, Math.round((val / Math.max(stats.maxInflow, val)) * (positiveZonePx - 22)))
                   : 0;
                 const negBarPx = isNeg
-                  ? Math.max(8, Math.round((Math.abs(val) / stats.maxOutflow) * (negativeZonePx - 24)))
+                  ? Math.max(8, Math.round((Math.abs(val) / Math.max(stats.maxOutflow, 1)) * (negativeZonePx - 24)))
                   : 0;
 
                 return (

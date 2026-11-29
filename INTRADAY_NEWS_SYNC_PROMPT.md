@@ -12,4 +12,4 @@
      - `SNAPSHOT_META.updatedAt`（更新為當下 `YYYY-MM-DD HH:mm (UTC+8)`）
 2. **無實質新消息則不空推版**：
    - 若市場無重大新頭條且 Alpha 無新排程，僅更新本機檔案或直接回報「無重大異動」，避免無意義觸發 GitHub / Vercel 部署。
-   - 若有實質異動，依 `.agent/rules/auto-sync-github.md` 執行 `npm run build`、`git add .`、`git commit -m "chore: intraday news sync YYYY-MM-DD HHmm"`、`git push origin main`。
+   - 若有實質異動，依 `.agent/rules/auto-sync-github.md` 執行 `npm run validate` 與 `npm run build`，並只暫存專案安全路徑（勿用 `git add .` 誤納入未追蹤外部目錄）：`git add src/ public/ scripts/ api/ index.html package.json package-lock.json DAILY_SYNC_PROMPT.md INTRADAY_NEWS_SYNC_PROMPT.md .agent/rules/ .agent/plugins/crypto-wealth-studio/ .gitignore`、`git commit -m "chore: intraday news sync YYYY-MM-DD HHmm"`、`git push origin main`。

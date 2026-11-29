@@ -10,24 +10,58 @@ const KEEP_INLINE_COUNT = 3;
 
 async function readExistingArchives() {
   const merged = {};
+  let files = [];
   try {
-    const files = await fs.readdir(ARCHIVES_DIR);
-    for (const file of files) {
-      if (!/^\d{4}-\d{2}\.json$/.test(file)) continue;
-      try {
-        const raw = await fs.readFile(path.join(ARCHIVES_DIR, file), 'utf-8');
-        const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          Object.assign(merged, parsed);
-        }
-      } catch {
-        // ignore malformed archive file
-      }
+    files = await fs.readdir(ARCHIVES_DIR);
+  } catch (err) {
+    if (err?.code === 'ENOENT') return merged;
+    throw err;
+  }
+
+  for (const file of files) {
+    if (!/^\d{4}-\d{2}\.json$/.test(file)) continue;
+    const raw = await fs.readFile(path.join(ARCHIVES_DIR, file), 'utf-8');
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error(`Invalid archive structure in ${file}`);
     }
-  } catch {
-    // archives directory does not exist yet
+    Object.assign(merged, parsed);
   }
   return merged;
+}
+
+async function pruneStaleMonthFiles(activeMonths) {
+  const activeSet = new Set(activeMonths);
+  const files = await fs.readdir(ARCHIVES_DIR);
+  for (const file of files) {
+    const m = file.match(/^(\d{4}-\d{2})\.json$/);
+    if (m && !activeSet.has(m[1])) {
+      await fs.unlink(path.join(ARCHIVES_DIR, file));
+    }
+  }
+}
+
+async function trimInlineSnapshotIfNeeded(inlineSet, allArchives) {
+  const inlineKeysCount = Object.keys(allArchives).length;
+  if (inlineKeysCount === 0) return false;
+  const source = await fs.readFile(SNAPSHOT_PATH, 'utf-8');
+  const marker = 'export const FOUR_AGENT_ARCHIVES =';
+  const markerIdx = source.indexOf(marker);
+  if (markerIdx < 0) {
+    throw new Error('Could not locate FOUR_AGENT_ARCHIVES in src/data/marketSnapshot.js');
+  }
+  if (source.indexOf('\nexport ', markerIdx + marker.length) !== -1) {
+    throw new Error('FOUR_AGENT_ARCHIVES is not the final export in src/data/marketSnapshot.js');
+  }
+
+  const trimmedObj = {};
+  for (const dt of [...inlineSet].sort((a, b) => b.localeCompare(a))) {
+    trimmedObj[dt] = allArchives[dt];
+  }
+  const head = source.slice(0, markerIdx);
+  const nextSource = `${head}${marker} ${JSON.stringify(trimmedObj, null, 2)};\n`;
+  await fs.writeFile(SNAPSHOT_PATH, nextSource, 'utf-8');
+  return true;
 }
 
 async function main() {
@@ -64,6 +98,13 @@ async function main() {
     );
   }
 
+  await pruneStaleMonthFiles(months);
+
+  const inlineWasTrimmed =
+    Object.keys(inlineArchives).length > KEEP_INLINE_COUNT
+      ? await trimInlineSnapshotIfNeeded(inlineSet, allArchives)
+      : false;
+
   const indexPayload = {
     updatedAt: new Date().toISOString(),
     inlineDates: [...inlineSet].sort((a, b) => b.localeCompare(a)),
@@ -82,7 +123,7 @@ async function main() {
   );
 
   console.log(
-    `Exported ${archivedDates.length} archived dates across ${months.length} month file(s); kept ${inlineSet.size} inline.`
+    `Exported ${archivedDates.length} archived dates across ${months.length} month file(s); kept ${inlineSet.size} inline${inlineWasTrimmed ? ' (trimmed marketSnapshot.js)' : ''}.`
   );
 }
 

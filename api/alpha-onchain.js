@@ -10,7 +10,7 @@ async function fetchDexPrices(dexSlug, tokenAddresses) {
   try {
     const res = await fetch(
       `https://api.dexscreener.com/tokens/v1/${dexSlug}/${unique.join(',')}`,
-      { headers: { Accept: 'application/json' } }
+      { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(6000) }
     );
     if (!res.ok) return {};
     const pairs = await res.json();
@@ -36,11 +36,17 @@ async function fetchDexPrices(dexSlug, tokenAddresses) {
   }
 }
 
-function formatUnits(rawStr, decimals) {
-  const dec = Number(decimals ?? 18);
+export function parseDecimals(val) {
+  if (val === null || val === undefined || String(val).trim() === '') return 18;
+  const n = Number(val);
+  return Number.isFinite(n) && n >= 0 ? Math.min(Math.trunc(n), 24) : 18;
+}
+
+export function formatUnits(rawStr, decimals) {
+  const dec = parseDecimals(decimals);
   const raw = Number(rawStr || 0);
-  if (!Number.isFinite(raw) || !Number.isFinite(dec)) return 0;
-  return raw / 10 ** Math.min(dec, 24);
+  if (!Number.isFinite(raw)) return 0;
+  return raw / 10 ** dec;
 }
 
 export default async function handler(req, res) {
@@ -68,6 +74,7 @@ export default async function handler(req, res) {
       const url = `https://deep-index.moralis.io/api/v2.2/${address}/erc20/transfers?chain=${meta.moralisChain}&limit=25&order=DESC`;
       const r = await fetch(url, {
         headers: { Accept: 'application/json', 'X-API-Key': moralisKey },
+        signal: AbortSignal.timeout(7000),
       });
       if (!r.ok) {
         const msg = await r.text();
@@ -85,13 +92,16 @@ export default async function handler(req, res) {
         tokenAddress: tx.address,
         symbol: tx.token_symbol || 'UNKNOWN',
         name: tx.token_name || 'Unknown Token',
-        decimals: Number(tx.token_decimals ?? 18),
+        decimals: parseDecimals(tx.token_decimals),
         amount: tx.value_decimal ? Number(tx.value_decimal) : formatUnits(tx.value, tx.token_decimals),
       }));
     } else if (blockscoutKey) {
       provider = 'Blockscout Multichain API';
       const url = `https://api.blockscout.com/v2/api?chain_id=${meta.chainId}&module=account&action=tokentx&address=${address}&sort=desc&page=1&offset=25&apikey=${encodeURIComponent(blockscoutKey)}`;
-      const r = await fetch(url, { headers: { Accept: 'application/json' } });
+      const r = await fetch(url, {
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(7000),
+      });
       if (!r.ok) {
         return res.status(r.status).json({ error: `Blockscout API error (${r.status})` });
       }
@@ -107,13 +117,16 @@ export default async function handler(req, res) {
         tokenAddress: tx.contractAddress,
         symbol: tx.tokenSymbol || 'UNKNOWN',
         name: tx.tokenName || 'Unknown Token',
-        decimals: Number(tx.tokenDecimal ?? 18),
+        decimals: parseDecimals(tx.tokenDecimal),
         amount: formatUnits(tx.value, tx.tokenDecimal),
       }));
     } else if (chain === 'eth') {
       provider = 'Ethereum Blockscout (免金鑰公開節點)';
       const url = `https://eth.blockscout.com/api/v2/addresses/${address}/token-transfers`;
-      const r = await fetch(url, { headers: { Accept: 'application/json' } });
+      const r = await fetch(url, {
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(7000),
+      });
       if (!r.ok) {
         return res.status(r.status).json({ error: `ETH Blockscout 請求失敗 (${r.status})` });
       }
@@ -129,7 +142,7 @@ export default async function handler(req, res) {
         tokenAddress: tx.token?.address_hash || tx.token?.address || '',
         symbol: tx.token?.symbol || 'UNKNOWN',
         name: tx.token?.name || 'Unknown Token',
-        decimals: Number(tx.total?.decimals ?? tx.token?.decimals ?? 18),
+        decimals: parseDecimals(tx.total?.decimals ?? tx.token?.decimals),
         amount: formatUnits(tx.total?.value, tx.total?.decimals ?? tx.token?.decimals),
       }));
     } else {

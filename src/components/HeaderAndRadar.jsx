@@ -586,7 +586,12 @@ export default function HeaderAndRadar({
               </div>
 
               {testAlertStatus && (
-                <div className="text-xs font-semibold" style={{ color: 'var(--positive)' }}>
+                <div
+                  className="text-xs font-semibold"
+                  style={{
+                    color: testAlertStatus.includes('失敗') ? 'var(--warning)' : 'var(--positive)',
+                  }}
+                >
                   {testAlertStatus}
                 </div>
               )}
@@ -596,12 +601,18 @@ export default function HeaderAndRadar({
               <button
                 type="button"
                 onClick={async () => {
-                  await sendAlertNotification({
+                  const result = await sendAlertNotification({
                     title: '🔔 Crypto Wealth Studio 測試警報',
                     body: `BTC $${btcPrice.toLocaleString('en-US')} / ETH $${ethPrice.toLocaleString('en-US')} 推播通道測試完成`,
                     config: { ...alertDraft, enabled: true },
                   });
-                  setTestAlertStatus('已發送測試警報（音效 / 通知 / Webhook）');
+                  if (result?.webhookAttempted && !result.webhookOk) {
+                    setTestAlertStatus(
+                      `本地測試已觸發，但 Webhook 推播失敗（${result.webhookError || '請檢查 URL / CORS'}）`
+                    );
+                  } else {
+                    setTestAlertStatus('已發送測試警報（音效 / 通知 / Webhook）');
+                  }
                 }}
                 className="px-3 py-2 rounded-xl text-xs font-semibold cws-elevated"
               >

@@ -35,6 +35,55 @@ function csvCell(v) {
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
+function NumericCellInput({
+  value,
+  onCommit,
+  emptyWhenZero = false,
+  className = '',
+  style,
+  ...rest
+}) {
+  const [focused, setFocused] = useState(false);
+  const [draft, setDraft] = useState('');
+  const displayed = focused
+    ? draft
+    : emptyWhenZero && Number(value) === 0
+    ? ''
+    : String(value ?? '');
+
+  return (
+    <input
+      {...rest}
+      type="number"
+      value={displayed}
+      onFocus={() => {
+        const initText = emptyWhenZero && Number(value) === 0 ? '' : String(value ?? '');
+        setDraft(initText);
+        setFocused(true);
+      }}
+      onChange={(e) => {
+        const raw = e.target.value;
+        setDraft(raw);
+        if (raw === '') {
+          onCommit(0);
+        } else if (/^\d+(\.\d+)?$/.test(raw.trim())) {
+          const parsed = Number(raw);
+          if (Number.isFinite(parsed)) {
+            onCommit(Math.max(0, parsed));
+          }
+        }
+      }}
+      onBlur={() => {
+        setFocused(false);
+        const parsed = Number(draft);
+        onCommit(Number.isFinite(parsed) && parsed >= 0 ? parsed : 0);
+      }}
+      className={className}
+      style={style}
+    />
+  );
+}
+
 function computeAccountRolling15(acc, anchorDate, autoBalanceUnlogged) {
   const entries = acc?.entries || {};
   const hasAnyEntry = Object.keys(entries).length > 0;
@@ -182,9 +231,15 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
   const fileInputRef = useRef(null);
   const accountsMountedRef = useRef(false);
   const activeAccMountedRef = useRef(false);
+  const autoBalMountedRef = useRef(false);
 
   useEffect(() => {
     localStorage.setItem(AUTO_BAL_KEY, String(autoBalanceUnlogged));
+    if (autoBalMountedRef.current && !isApplyingRemote()) {
+      notifyLocalDataChanged();
+    } else {
+      autoBalMountedRef.current = true;
+    }
   }, [autoBalanceUnlogged]);
 
   useEffect(() => {
@@ -213,6 +268,9 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
       }
       if (typeof d.cws_v17_alpha_active_account === 'string' && d.cws_v17_alpha_active_account) {
         setActiveAccId(d.cws_v17_alpha_active_account);
+      }
+      if (typeof d.cws_v17_alpha_auto_balance === 'boolean') {
+        setAutoBalanceUnlogged(d.cws_v17_alpha_auto_balance);
       }
     };
     window.addEventListener(CLOUD_APPLIED_EVENT, onCloudApplied);
@@ -313,10 +371,10 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
 
   // Cross-month 15-day rolling points calculation (with -15 claim deduction & T-14 expiring warning)
   const rolling15Info = useMemo(() => {
-    const isCurrentMonth =
-      yearNum === now.getFullYear() && monthNum === now.getMonth() + 1;
+    const [ty, tm, td] = todayKey.split('-').map(Number);
+    const isCurrentMonth = yearNum === ty && monthNum === tm;
     const anchorDate = isCurrentMonth
-      ? new Date(yearNum, monthNum - 1, now.getDate())
+      ? new Date(yearNum, monthNum - 1, td)
       : new Date(yearNum, monthNum - 1, validDaysInMonth);
     const anchorDateKey = formatDateKey(
       anchorDate.getFullYear(),
@@ -329,12 +387,13 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
       anchorDateKey,
       isCurrentMonth,
     };
-  }, [activeAccount, yearNum, monthNum, validDaysInMonth, autoBalanceUnlogged]);
+  }, [activeAccount, yearNum, monthNum, validDaysInMonth, autoBalanceUnlogged, todayKey]);
 
   // All-account matrix + cumulative all-time ROI
   const allAccountMatrix = useMemo(() => {
-    const todayAnchor = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    const monthPrefix = `${selectedMonth}-`;
+    const [ty, tm, td] = todayKey.split('-').map(Number);
+    const todayAnchor = new Date(ty, tm - 1, td);
+    const monthPrefix = `${yearNum}-${pad2(monthNum)}-`;
     const rows = accounts.map((acc) => {
       const entries = acc.entries || {};
       const todayEntry = entries[todayKey];
@@ -393,7 +452,7 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
     );
 
     return { rows, totals };
-  }, [accounts, selectedMonth, todayKey, autoBalanceUnlogged]);
+  }, [accounts, yearNum, monthNum, todayKey, autoBalanceUnlogged]);
 
   const updateEntry = (dateKey, patch) => {
     if (!dateKey) return;
@@ -611,13 +670,13 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
     if (!slot.isValid) return;
     setModalDay(slot.day);
     setModalDraft({
-      actualVolume: slot.entry ? Number(slot.entry.actualVolume ?? 0) : 16384,
+      actualVolume: String(slot.entry ? Number(slot.entry.actualVolume ?? 0) : 16384),
       multiplier: slot.multiplier || 4,
       balancePts: slot.entry ? slot.balancePts : activeAccount.defaultBalancePts ?? 2,
-      wearCost: slot.wearCost || 0,
+      wearCost: String(slot.wearCost || 0),
       claimDeductPts: slot.entry ? Number(slot.entry.claimDeductPts || 0) : 0,
       airdropName: slot.airdropName || '',
-      airdropIncome: slot.airdropIncome || 0,
+      airdropIncome: String(slot.airdropIncome || 0),
     });
   };
 
@@ -756,7 +815,11 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
           <input
             type="month"
             value={selectedMonth}
-            onChange={(e) => setSelectedMonth(e.target.value)}
+            onChange={(e) => {
+              if (/^\d{4}-\d{2}$/.test(e.target.value)) {
+                setSelectedMonth(e.target.value);
+              }
+            }}
             className="cws-input rounded-xl px-2.5 py-1.5 font-num font-semibold"
           />
           <button
@@ -879,8 +942,22 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
                       <td className="py-2 px-2 text-right font-num font-bold" style={{ color: 'var(--accent)' }}>
                         {r.rolling15Net} 分
                       </td>
-                      <td className="py-2 px-2 text-right font-num" style={{ color: r.expiringTomorrow > 0 ? 'var(--warning)' : 'var(--text-muted)' }}>
-                        {r.expiringTomorrow > 0 ? `-${r.expiringTomorrow} 分` : '0'}
+                      <td
+                        className="py-2 px-2 text-right font-num"
+                        style={{
+                          color:
+                            r.expiringTomorrow > 0
+                              ? 'var(--warning)'
+                              : r.expiringTomorrow < 0
+                              ? 'var(--positive)'
+                              : 'var(--text-muted)',
+                        }}
+                      >
+                        {r.expiringTomorrow > 0
+                          ? `-${r.expiringTomorrow} 分`
+                          : r.expiringTomorrow < 0
+                          ? `+${Math.abs(r.expiringTomorrow)} 分 (回補)`
+                          : '0'}
                       </td>
                       <td
                         className="py-2 px-2 text-right font-num font-semibold"
@@ -949,8 +1026,22 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
           </div>
           <div className="text-[11px] font-num" style={{ color: 'var(--text-muted)' }}>
             毛分 {rolling15Info.grossPts} · 領獎扣 -{rolling15Info.totalDeducted} ｜ 明日過期{' '}
-            <span style={{ color: rolling15Info.expiringTomorrowPts > 0 ? 'var(--warning)' : 'inherit' }}>
-              {rolling15Info.expiringTomorrowPts > 0 ? `-${rolling15Info.expiringTomorrowPts}` : '0'} 分
+            <span
+              style={{
+                color:
+                  rolling15Info.expiringTomorrowPts > 0
+                    ? 'var(--warning)'
+                    : rolling15Info.expiringTomorrowPts < 0
+                    ? 'var(--positive)'
+                    : 'inherit',
+              }}
+            >
+              {rolling15Info.expiringTomorrowPts > 0
+                ? `-${rolling15Info.expiringTomorrowPts}`
+                : rolling15Info.expiringTomorrowPts < 0
+                ? `+${Math.abs(rolling15Info.expiringTomorrowPts)} (回補)`
+                : '0'}{' '}
+              分
             </span>
           </div>
         </div>
@@ -1121,9 +1212,10 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
                         <span style={{ color: 'var(--text-muted)' }}>磨損</span>
                         <span style={{ color: 'var(--negative)' }}>{mask(`-$${slot.wearCost.toFixed(2)}`)}</span>
                       </div>
-                      {slot.airdropIncome > 0 && (
+                      {(slot.airdropIncome > 0 || slot.airdropName) && (
                         <div className="truncate font-semibold text-emerald-400">
-                          🎁 {slot.airdropName || '空投'} {mask(`+$${slot.airdropIncome.toFixed(1)}`)}
+                          🎁 {slot.airdropName || '空投'}{' '}
+                          {slot.airdropIncome > 0 ? mask(`+$${slot.airdropIncome.toFixed(1)}`) : '待記金額'}
                         </div>
                       )}
                       <div
@@ -1198,14 +1290,21 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
                         </select>
                       </td>
                       <td className="py-1.5 px-2 text-right">
-                        <input
-                          type="number"
-                          min="0"
-                          value={slot.actualVolume || ''}
-                          placeholder="0"
-                          onChange={(e) => updateEntry(slot.dateKey, { actualVolume: Number(e.target.value) || 0 })}
-                          className="cws-input rounded px-2 py-0.5 w-24 text-right font-num"
-                        />
+                        {privacyMode ? (
+                          <span className="font-num text-xs" style={{ color: 'var(--text-muted)' }}>
+                            •••••
+                          </span>
+                        ) : (
+                          <NumericCellInput
+                            min="0"
+                            step="any"
+                            value={slot.actualVolume}
+                            emptyWhenZero
+                            placeholder="0"
+                            onCommit={(val) => updateEntry(slot.dateKey, { actualVolume: val })}
+                            className="cws-input rounded px-2 py-0.5 w-24 text-right font-num"
+                          />
+                        )}
                       </td>
                       <td className="py-1.5 px-2 text-right font-num">
                         {mask(`$${slot.effectiveVolume.toLocaleString('en-US')}`)}
@@ -1213,39 +1312,47 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
                       <td className="py-1.5 px-2 text-center font-num font-semibold" style={{ color: 'var(--accent)' }}>
                         <div className="inline-flex items-center gap-1">
                           <span>{slot.tradePts} +</span>
-                          <input
-                            type="number"
+                          <NumericCellInput
                             min="0"
                             max="10"
                             value={slot.entry ? slot.balancePts : activeAccount.defaultBalancePts}
-                            onChange={(e) => updateEntry(slot.dateKey, { balancePts: Number(e.target.value) || 0 })}
+                            onCommit={(val) => updateEntry(slot.dateKey, { balancePts: val })}
                             className="cws-input rounded px-1 py-0.5 w-10 text-center font-num"
                           />
+                          {slot.claimDeductPts > 0 && (
+                            <span style={{ color: 'var(--negative)' }}>-{slot.claimDeductPts}</span>
+                          )}
                           <span>= {slot.entry ? slot.totalPts : activeAccount.defaultBalancePts}</span>
                         </div>
                       </td>
                       <td className="py-1.5 px-2 text-center">
-                        <input
-                          type="number"
+                        <NumericCellInput
                           min="0"
                           step="15"
-                          value={slot.claimDeductPts || ''}
+                          value={slot.claimDeductPts}
+                          emptyWhenZero
                           placeholder="0"
-                          onChange={(e) => updateEntry(slot.dateKey, { claimDeductPts: Number(e.target.value) || 0 })}
+                          onCommit={(val) => updateEntry(slot.dateKey, { claimDeductPts: val })}
                           className="cws-input rounded px-1.5 py-0.5 w-14 text-center font-num"
                           style={slot.claimDeductPts > 0 ? { color: 'var(--negative)' } : undefined}
                         />
                       </td>
                       <td className="py-1.5 px-2 text-right">
-                        <input
-                          type="number"
-                          step="0.01"
-                          min="0"
-                          value={slot.wearCost || ''}
-                          placeholder="0"
-                          onChange={(e) => updateEntry(slot.dateKey, { wearCost: Number(e.target.value) || 0 })}
-                          className="cws-input rounded px-2 py-0.5 w-20 text-right font-num"
-                        />
+                        {privacyMode ? (
+                          <span className="font-num text-xs" style={{ color: 'var(--text-muted)' }}>
+                            •••••
+                          </span>
+                        ) : (
+                          <NumericCellInput
+                            step="any"
+                            min="0"
+                            value={slot.wearCost}
+                            emptyWhenZero
+                            placeholder="0"
+                            onCommit={(val) => updateEntry(slot.dateKey, { wearCost: val })}
+                            className="cws-input rounded px-2 py-0.5 w-20 text-right font-num"
+                          />
+                        )}
                       </td>
                       <td className="py-1.5 px-2">
                         <input
@@ -1257,15 +1364,21 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
                         />
                       </td>
                       <td className="py-1.5 px-2 text-right">
-                        <input
-                          type="number"
-                          step="0.01"
-                          min="0"
-                          value={slot.airdropIncome || ''}
-                          placeholder="0"
-                          onChange={(e) => updateEntry(slot.dateKey, { airdropIncome: Number(e.target.value) || 0 })}
-                          className="cws-input rounded px-2 py-0.5 w-20 text-right font-num"
-                        />
+                        {privacyMode ? (
+                          <span className="font-num text-xs" style={{ color: 'var(--text-muted)' }}>
+                            •••••
+                          </span>
+                        ) : (
+                          <NumericCellInput
+                            step="any"
+                            min="0"
+                            value={slot.airdropIncome}
+                            emptyWhenZero
+                            placeholder="0"
+                            onCommit={(val) => updateEntry(slot.dateKey, { airdropIncome: val })}
+                            className="cws-input rounded px-2 py-0.5 w-20 text-right font-num"
+                          />
+                        )}
                       </td>
                       <td
                         className="py-1.5 px-2 text-right font-num font-bold"
@@ -1372,7 +1485,7 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
                       onClick={() =>
                         setModalDraft((d) => ({
                           ...d,
-                          actualVolume: neededActual,
+                          actualVolume: String(neededActual),
                         }))
                       }
                       className="px-2.5 py-1.5 rounded-lg text-[11px] font-num font-semibold cws-elevated hover:border-emerald-400"
@@ -1392,16 +1505,18 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
                 </label>
                 <input
                   type="number"
+                  min="0"
+                  step="any"
                   value={modalDraft.actualVolume}
-                  onChange={(e) => setModalDraft((d) => ({ ...d, actualVolume: Number(e.target.value) || 0 }))}
+                  onChange={(e) => setModalDraft((d) => ({ ...d, actualVolume: e.target.value }))}
                   className="cws-input rounded-xl px-3 py-2 w-full font-num font-bold"
                 />
               </div>
               <div className="cws-elevated rounded-xl p-2.5 flex flex-col justify-center">
                 <span style={{ color: 'var(--text-muted)' }}>有效刷量 & 交易分</span>
                 <span className="font-num font-bold text-sm mt-0.5" style={{ color: 'var(--accent)' }}>
-                  ${(modalDraft.actualVolume * modalDraft.multiplier).toLocaleString('en-US')} ➔{' '}
-                  {calcTradePts(modalDraft.actualVolume * modalDraft.multiplier)} 分
+                  ${((Number(modalDraft.actualVolume) || 0) * (Number(modalDraft.multiplier) || 1)).toLocaleString('en-US')} ➔{' '}
+                  {calcTradePts((Number(modalDraft.actualVolume) || 0) * (Number(modalDraft.multiplier) || 1))} 分
                 </span>
               </div>
             </div>
@@ -1448,9 +1563,10 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
                 </label>
                 <input
                   type="number"
-                  step="0.01"
+                  min="0"
+                  step="any"
                   value={modalDraft.wearCost}
-                  onChange={(e) => setModalDraft((d) => ({ ...d, wearCost: Number(e.target.value) || 0 }))}
+                  onChange={(e) => setModalDraft((d) => ({ ...d, wearCost: e.target.value }))}
                   className="cws-input rounded-xl px-2.5 py-2 w-full font-num"
                 />
               </div>
@@ -1494,9 +1610,10 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
                 </label>
                 <input
                   type="number"
-                  step="0.01"
+                  min="0"
+                  step="any"
                   value={modalDraft.airdropIncome}
-                  onChange={(e) => setModalDraft((d) => ({ ...d, airdropIncome: Number(e.target.value) || 0 }))}
+                  onChange={(e) => setModalDraft((d) => ({ ...d, airdropIncome: e.target.value }))}
                   className="cws-input rounded-xl px-2.5 py-2 w-full font-num"
                 />
               </div>

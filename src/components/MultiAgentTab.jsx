@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Brain,
@@ -73,6 +73,10 @@ export default function MultiAgentTab() {
   const [archiveIndex, setArchiveIndex] = useState([]);
   const [loadedArchives, setLoadedArchives] = useState({});
   const [loadingArchive, setLoadingArchive] = useState(false);
+  const [archiveError, setArchiveError] = useState('');
+  const fetchedMonthsRef = useRef(new Set());
+  const loadedArchivesRef = useRef(loadedArchives);
+  loadedArchivesRef.current = loadedArchives;
 
   useEffect(() => {
     let cancelled = false;
@@ -95,26 +99,50 @@ export default function MultiAgentTab() {
   }, [archiveIndex]);
 
   useEffect(() => {
-    if (!selectedDate || FOUR_AGENT_ARCHIVES[selectedDate] || loadedArchives[selectedDate]) return;
+    if (!selectedDate || FOUR_AGENT_ARCHIVES[selectedDate] || loadedArchivesRef.current[selectedDate]) {
+      setArchiveError('');
+      setLoadingArchive(false);
+      return;
+    }
     const month = selectedDate.slice(0, 7);
+    if (fetchedMonthsRef.current.has(month)) {
+      setLoadingArchive(false);
+      setArchiveError(`找不到 ${selectedDate} 的歷史歸檔（${month}.json 中無該筆資料或載入失敗）。`);
+      return;
+    }
+    fetchedMonthsRef.current.add(month);
     let cancelled = false;
+    setArchiveError('');
     setLoadingArchive(true);
     fetch(`/archives/${month}.json`)
       .then((r) => (r.ok ? r.json() : null))
       .then((json) => {
-        if (!cancelled && json && typeof json === 'object') {
+        if (cancelled) return;
+        if (json && typeof json === 'object' && !Array.isArray(json)) {
           setLoadedArchives((prev) => ({ ...prev, ...json }));
+          if (!json[selectedDate]) {
+            setArchiveError(`找不到 ${selectedDate} 的歷史歸檔，暫時顯示 ${INLINE_ARCHIVE_DATES[0]} 基準報告。`);
+          }
+        } else {
+          setArchiveError(`無法載入 ${month} 歷史歸檔（離線或檔案不存在），暫時顯示 ${INLINE_ARCHIVE_DATES[0]} 基準報告。`);
         }
       })
-      .catch(() => {})
+      .catch(() => {
+        if (!cancelled) {
+          setArchiveError(`無法載入 ${month} 歷史歸檔（網路異常），暫時顯示 ${INLINE_ARCHIVE_DATES[0]} 基準報告。`);
+        }
+      })
       .finally(() => {
         if (!cancelled) setLoadingArchive(false);
       });
     return () => {
       cancelled = true;
     };
-  }, [selectedDate, loadedArchives]);
+  }, [selectedDate]);
 
+  const isMissingSelected = Boolean(
+    selectedDate && !FOUR_AGENT_ARCHIVES[selectedDate] && !loadedArchives[selectedDate]
+  );
   const archive =
     FOUR_AGENT_ARCHIVES[selectedDate] ||
     loadedArchives[selectedDate] ||
@@ -128,7 +156,7 @@ export default function MultiAgentTab() {
 
   const handleCopyMarkdown = () => {
     const md = buildMarkdownReport(archive);
-    navigator.clipboard?.writeText(md);
+    navigator.clipboard?.writeText(md)?.catch(() => {});
     setCopiedMd(true);
     setTimeout(() => setCopiedMd(false), 1800);
   };
@@ -217,6 +245,11 @@ export default function MultiAgentTab() {
             <p className="text-xs mt-1 font-medium" style={{ color: 'var(--text-secondary)' }}>
               {archive.headline}
             </p>
+            {isMissingSelected && !loadingArchive && archiveError && (
+              <p className="text-xs mt-1.5 px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-400">
+                ⚠️ {archiveError}
+              </p>
+            )}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <div className="flex flex-wrap items-center gap-1.5 cws-elevated rounded-xl px-2.5 py-1.5 text-xs">

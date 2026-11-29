@@ -121,20 +121,83 @@ async function main() {
     validateArchiveEntry(k, inlineArchives[k], 'FOUR_AGENT_ARCHIVES');
   }
 
-  let archivedCount = 0;
+  const inlineSet = new Set(inlineKeys);
+  const seenArchivedKeys = new Set();
+  const diskMonths = [];
+  let files = [];
+
   try {
-    const files = await fs.readdir(ARCHIVES_DIR);
-    for (const file of files) {
-      if (!/^\d{4}-\d{2}\.json$/.test(file)) continue;
-      const raw = await fs.readFile(path.join(ARCHIVES_DIR, file), 'utf-8');
-      const parsed = JSON.parse(raw);
-      for (const k of Object.keys(parsed)) {
-        validateArchiveEntry(k, parsed[k], `public/archives/${file}`);
-        archivedCount += 1;
-      }
+    files = await fs.readdir(ARCHIVES_DIR);
+  } catch (err) {
+    if (err?.code !== 'ENOENT') {
+      errors.push(`public/archives read failed: ${err?.message || String(err)}`);
     }
-  } catch {
-    // no public/archives directory yet
+  }
+
+  for (const file of files) {
+    const monthMatch = file.match(/^(\d{4}-\d{2})\.json$/);
+    if (!monthMatch) continue;
+    const month = monthMatch[1];
+    diskMonths.push(month);
+    let parsed;
+    try {
+      const raw = await fs.readFile(path.join(ARCHIVES_DIR, file), 'utf-8');
+      parsed = JSON.parse(raw);
+    } catch (err) {
+      errors.push(`public/archives/${file}: invalid JSON (${err?.message || String(err)})`);
+      continue;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      errors.push(`public/archives/${file}: root value must be an object`);
+      continue;
+    }
+    for (const k of Object.keys(parsed)) {
+      if (!k.startsWith(`${month}-`)) {
+        errors.push(`public/archives/${file}[${k}]: date key does not match month ${month}`);
+      }
+      if (inlineSet.has(k)) {
+        errors.push(`public/archives/${file}[${k}]: duplicated in inline FOUR_AGENT_ARCHIVES`);
+      }
+      if (seenArchivedKeys.has(k)) {
+        errors.push(`public/archives/${file}[${k}]: duplicated across archive files`);
+      }
+      seenArchivedKeys.add(k);
+      validateArchiveEntry(k, parsed[k], `public/archives/${file}`);
+    }
+  }
+
+  const archivedCount = seenArchivedKeys.size;
+  if (diskMonths.length > 0) {
+    try {
+      const indexRaw = await fs.readFile(path.join(ARCHIVES_DIR, 'index.json'), 'utf-8');
+      const indexJson = JSON.parse(indexRaw);
+      const sortedDiskMonths = [...diskMonths].sort((a, b) => b.localeCompare(a));
+      const sortedInlineDates = [...inlineKeys].sort((a, b) => b.localeCompare(a));
+      const sortedArchivedDates = [...seenArchivedKeys].sort((a, b) => b.localeCompare(a));
+      const indexMonths = Array.isArray(indexJson?.months)
+        ? [...indexJson.months].sort((a, b) => b.localeCompare(a))
+        : [];
+      const indexInline = Array.isArray(indexJson?.inlineDates)
+        ? [...indexJson.inlineDates].sort((a, b) => b.localeCompare(a))
+        : [];
+      const indexDates = Array.isArray(indexJson?.dates)
+        ? indexJson.dates.map((d) => d?.date).filter(Boolean).sort((a, b) => b.localeCompare(a))
+        : [];
+      assert(
+        JSON.stringify(indexMonths) === JSON.stringify(sortedDiskMonths),
+        `public/archives/index.json months out of sync with disk files`
+      );
+      assert(
+        JSON.stringify(indexInline) === JSON.stringify(sortedInlineDates),
+        `public/archives/index.json inlineDates out of sync with FOUR_AGENT_ARCHIVES`
+      );
+      assert(
+        JSON.stringify(indexDates) === JSON.stringify(sortedArchivedDates),
+        `public/archives/index.json dates out of sync with archived month files`
+      );
+    } catch (err) {
+      errors.push(`public/archives/index.json missing or invalid JSON (${err?.message || String(err)})`);
+    }
   }
 
   if (errors.length > 0) {

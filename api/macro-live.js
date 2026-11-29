@@ -6,9 +6,10 @@ const FNG_ZH_MAP = {
   'Extreme Greed': '極度貪婪',
 };
 
-function toBillions(val) {
+export function toBillions(val) {
+  if (val === null || val === undefined || String(val).trim() === '') return null;
   const n = Number(val);
-  return Number.isFinite(n) ? n / 1e9 : null;
+  return Number.isFinite(n) && n > 0 ? n / 1e9 : null;
 }
 
 function formatBillionDelta(label, deltaB) {
@@ -28,14 +29,21 @@ async function fetchFearAndGreed() {
   if (rows.length === 0) throw new Error('Empty Fear & Greed response');
   const latest = rows[0];
   const prev = rows[1] || null;
-  const value = Number(latest.value);
-  const prevValue = prev ? Number(prev.value) : null;
+  const rawVal = latest.value;
+  const rawPrev = prev?.value;
+  const value =
+    rawVal === null || rawVal === undefined || String(rawVal).trim() === '' ? NaN : Number(rawVal);
+  const prevValue =
+    rawPrev === null || rawPrev === undefined || String(rawPrev).trim() === '' ? null : Number(rawPrev);
   const classification = String(latest.value_classification || '');
   const tsSec = Number(latest.timestamp || 0);
   return {
     value: Number.isFinite(value) ? value : null,
-    prevValue: Number.isFinite(prevValue) ? prevValue : null,
-    delta: Number.isFinite(value) && Number.isFinite(prevValue) ? value - prevValue : null,
+    prevValue: prevValue !== null && Number.isFinite(prevValue) ? prevValue : null,
+    delta:
+      Number.isFinite(value) && prevValue !== null && Number.isFinite(prevValue)
+        ? value - prevValue
+        : null,
     classification,
     zhLabel: FNG_ZH_MAP[classification] || classification,
     updatedAtIso: tsSec > 0 ? new Date(tsSec * 1000).toISOString() : new Date().toISOString(),
@@ -86,10 +94,6 @@ async function fetchStablecoins() {
 
 export default async function handler(req, res) {
   const isForce = String(req?.query?.force || '') === '1';
-  res.setHeader(
-    'Cache-Control',
-    isForce ? 'no-store' : 's-maxage=1800, stale-while-revalidate=3600'
-  );
 
   const tasks = await Promise.allSettled([fetchFearAndGreed(), fetchStablecoins()]);
   const fearGreed = tasks[0].status === 'fulfilled' ? tasks[0].value : null;
@@ -97,6 +101,11 @@ export default async function handler(req, res) {
   const sources = [];
   if (fearGreed) sources.push('Alternative.me');
   if (stablecoins) sources.push('DefiLlama');
+
+  res.setHeader(
+    'Cache-Control',
+    isForce || sources.length === 0 ? 'no-store' : 's-maxage=1800, stale-while-revalidate=3600'
+  );
 
   return res.status(200).json({
     fetchedAt: new Date().toISOString(),

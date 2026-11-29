@@ -1,16 +1,37 @@
-function decodeEntities(str) {
+export function decodeEntities(str) {
   return String(str || '')
     .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
     .replace(/&amp;/g, '&')
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&#x27;/g, "'")
-    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&mdash;/g, '—')
+    .replace(/&ndash;/g, '–')
+    .replace(/&rsquo;/g, '’')
+    .replace(/&lsquo;/g, '‘')
+    .replace(/&rdquo;/g, '”')
+    .replace(/&ldquo;/g, '“')
+    .replace(/&hellip;/g, '…')
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => {
+      const code = parseInt(hex, 16);
+      return code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&#(\d+);/g, (_, dec) => {
+      const code = Number(dec);
+      return Number.isInteger(code) && code >= 0 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : '';
+    })
     .replace(/<[^>]+>/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+export function sanitizeHttpUrl(raw) {
+  const s = String(raw || '').trim();
+  return /^https?:\/\//i.test(s) ? s : '';
 }
 
 function extractTag(block, tag) {
@@ -93,7 +114,7 @@ function parseRssItems(xml, sourceName, maxCount = 4) {
         hour12: false,
       }),
       rawTitle: title,
-      url: link || '',
+      url: sanitizeHttpUrl(link),
     });
   }
   return items;
@@ -135,17 +156,13 @@ async function fetchOkxAnnouncements() {
         hour12: false,
       }),
       rawTitle: d.title || '',
-      url: d.url || '',
+      url: sanitizeHttpUrl(d.url),
     };
   });
 }
 
 export default async function handler(req, res) {
   const isForce = String(req?.query?.force || '') === '1';
-  res.setHeader(
-    'Cache-Control',
-    isForce ? 'no-store' : 's-maxage=300, stale-while-revalidate=600'
-  );
 
   const googleZhQuery = encodeURIComponent('比特幣 OR 以太幣 OR 聯準會 OR 美股');
   const tasks = await Promise.allSettled([
@@ -192,6 +209,11 @@ export default async function handler(req, res) {
         url: item.url,
       };
     })
+  );
+
+  res.setHeader(
+    'Cache-Control',
+    isForce || translatedItems.length === 0 ? 'no-store' : 's-maxage=300, stale-while-revalidate=600'
   );
 
   return res.status(200).json({

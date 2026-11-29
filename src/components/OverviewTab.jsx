@@ -53,11 +53,27 @@ function maskValue(privacyMode, formatted) {
   return privacyMode ? '•••••' : formatted;
 }
 
+function parseNewsDate(raw, fallbackMs) {
+  const s = String(raw || '').trim();
+  if (!s) return fallbackMs;
+  const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(s)
+    ? `${s.replace(' ', 'T')}Z`
+    : s;
+  const parsed = Date.parse(normalized);
+  return Number.isFinite(parsed) ? parsed : fallbackMs;
+}
+
+function sanitizeHttpUrl(raw) {
+  const s = String(raw || '').trim();
+  return /^https?:\/\//i.test(s) ? s : '';
+}
+
 export default function OverviewTab({ prices, privacyMode }) {
   const [simulatedFills, setSimulatedFills] = useState(() => {
     try {
       const saved = localStorage.getItem('cws_v17_simulated_fills');
-      return saved ? JSON.parse(saved) : {};
+      const parsed = saved ? JSON.parse(saved) : null;
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
     } catch {
       return {};
     }
@@ -69,7 +85,10 @@ export default function OverviewTab({ prices, privacyMode }) {
   const [tasks, setTasks] = useState(() => {
     try {
       const saved = localStorage.getItem('cws_v17_discipline_tasks');
-      return saved ? JSON.parse(saved) : DEFAULT_DISCIPLINE_TASKS;
+      const parsed = saved ? JSON.parse(saved) : null;
+      return Array.isArray(parsed)
+        ? parsed.filter((t) => t && typeof t === 'object' && typeof t.text === 'string')
+        : DEFAULT_DISCIPLINE_TASKS;
     } catch {
       return DEFAULT_DISCIPLINE_TASKS;
     }
@@ -112,7 +131,7 @@ export default function OverviewTab({ prices, privacyMode }) {
   useEffect(() => {
     const onCloudApplied = (evt) => {
       const d = evt.detail || {};
-      if (d.cws_v17_simulated_fills && typeof d.cws_v17_simulated_fills === 'object') {
+      if (d.cws_v17_simulated_fills && typeof d.cws_v17_simulated_fills === 'object' && !Array.isArray(d.cws_v17_simulated_fills)) {
         setSimulatedFills(d.cws_v17_simulated_fills);
       }
       if (Array.isArray(d.cws_v17_discipline_tasks)) {
@@ -194,7 +213,7 @@ export default function OverviewTab({ prices, privacyMode }) {
             category: 'crypto',
             categoryLabel: '🪙 中文即時快訊',
             source: '動區動趨 BlockTempo',
-            publishedAt: new Date(item.pubDate || nowMs).toLocaleString('zh-TW', {
+            publishedAt: new Date(parseNewsDate(item.pubDate, nowMs)).toLocaleString('zh-TW', {
               timeZone: 'Asia/Taipei',
               month: '2-digit',
               day: '2-digit',
@@ -206,7 +225,7 @@ export default function OverviewTab({ prices, privacyMode }) {
             sentiment: '中性警戒',
             title: item.title,
             transmission: '繁體中文 RSS 每小時自動抓取最新頭條；點擊標題可開啟原文。',
-            url: item.link,
+            url: sanitizeHttpUrl(item.link),
           }));
           sourcesLabel = '動區動趨';
         }
@@ -356,7 +375,23 @@ export default function OverviewTab({ prices, privacyMode }) {
   };
 
   const openEditPortfolioModal = () => {
-    setPortfolioDraft(JSON.parse(JSON.stringify(portfolio)));
+    const draft = JSON.parse(JSON.stringify(portfolio));
+    draft.binanceAvailableUsdt = String(draft.binanceAvailableUsdt ?? 0);
+    draft.binanceDailyDca = String(draft.binanceDailyDca ?? 0);
+    draft.okxAvailableUsdt = String(draft.okxAvailableUsdt ?? 0);
+    draft.okxDailyDca = String(draft.okxDailyDca ?? 0);
+    if (draft.positions && typeof draft.positions === 'object') {
+      for (const sym of Object.keys(draft.positions)) {
+        const p = draft.positions[sym] || {};
+        draft.positions[sym] = {
+          ...p,
+          held: String(p.held ?? 0),
+          avgPrice: String(p.avgPrice ?? 0),
+          target: p.target === null || p.target === undefined ? null : String(p.target),
+        };
+      }
+    }
+    setPortfolioDraft(draft);
     setIsEditPortfolioOpen(true);
   };
 
@@ -384,7 +419,7 @@ export default function OverviewTab({ prices, privacyMode }) {
   };
 
   const handleCopyLimit = (order) => {
-    navigator.clipboard?.writeText(String(order.limitPrice));
+    navigator.clipboard?.writeText(String(order.limitPrice))?.catch(() => {});
     setCopiedId(order.id);
     setTimeout(() => setCopiedId(null), 1500);
   };
@@ -445,7 +480,7 @@ export default function OverviewTab({ prices, privacyMode }) {
   const binanceSpotTotal = btcValue + ethValue + adaValue;
   const okxSpotTotal = ondoValue + hbarValue + linkValue;
   const dualAccountTotalUsd =
-    binanceSpotTotal + portfolio.binanceAvailableUsdt + okxSpotTotal + portfolio.okxAvailableUsdt;
+    binanceSpotTotal + orderCalculations.remainingCashAfterFills + okxSpotTotal + portfolio.okxAvailableUsdt;
   const dualTotalPnl = btcPnl + ethPnl + adaPnl + ondoPnl + hbarPnl + linkPnl;
   const okxRunwayDays =
     portfolio.okxDailyDca > 0 ? Math.round(portfolio.okxAvailableUsdt / portfolio.okxDailyDca) : 0;
@@ -506,8 +541,8 @@ export default function OverviewTab({ prices, privacyMode }) {
               </span>
             </div>
             <div className="text-xs mt-1.5 space-y-1" style={{ color: 'var(--text-secondary)' }}>
-              <div>• 幣安主帳戶：主流組 BTC/ETH/ADA ${portfolio.binanceDailyDca}/天</div>
-              <div>• OKX 獨立帳戶：RWA 鐵三角 ONDO/HBAR/LINK ${portfolio.okxDailyDca}/天</div>
+              <div>• 幣安主帳戶：主流組 BTC/ETH/ADA {maskValue(privacyMode, `$${portfolio.binanceDailyDca}`)}/天</div>
+              <div>• OKX 獨立帳戶：RWA 鐵三角 ONDO/HBAR/LINK {maskValue(privacyMode, `$${portfolio.okxDailyDca}`)}/天</div>
             </div>
           </div>
           <div className="cws-elevated rounded-xl px-3 py-2 text-xs space-y-1">
@@ -530,10 +565,10 @@ export default function OverviewTab({ prices, privacyMode }) {
         <div className="cws-card rounded-2xl p-4 flex flex-col justify-between gap-2.5">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
-              BTC 主流底倉（目標 {posBtc.target ?? '-'} 顆）
+              BTC 主流底倉（目標 {maskValue(privacyMode, String(posBtc.target ?? '-'))} 顆）
             </span>
             <span className="font-num text-xs font-bold px-2 py-0.5 rounded-full" style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}>
-              {btcProgressPct.toFixed(2)}%
+              {maskValue(privacyMode, `${btcProgressPct.toFixed(2)}%`)}
             </span>
           </div>
           <div>
@@ -559,7 +594,7 @@ export default function OverviewTab({ prices, privacyMode }) {
               </span>
             </div>
             <div className="flex items-center justify-between">
-              <span style={{ color: 'var(--text-muted)' }}>即時補齊缺口 ({btcGapQty.toFixed(5)})</span>
+              <span style={{ color: 'var(--text-muted)' }}>即時補齊缺口 ({maskValue(privacyMode, btcGapQty.toFixed(5))})</span>
               <span className="font-num font-semibold" style={{ color: 'var(--warning)' }}>
                 {maskValue(privacyMode, `$${btcGapMarketCost.toFixed(2)} U`)}
               </span>
@@ -571,10 +606,10 @@ export default function OverviewTab({ prices, privacyMode }) {
         <div className="cws-card rounded-2xl p-4 flex flex-col justify-between gap-2.5">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
-              ETH 主流底倉（目標 {posEth.target ?? '-'} 顆）
+              ETH 主流底倉（目標 {maskValue(privacyMode, String(posEth.target ?? '-'))} 顆）
             </span>
             <span className="font-num text-xs font-bold px-2 py-0.5 rounded-full" style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}>
-              {ethProgressPct.toFixed(2)}%
+              {maskValue(privacyMode, `${ethProgressPct.toFixed(2)}%`)}
             </span>
           </div>
           <div>
@@ -600,7 +635,7 @@ export default function OverviewTab({ prices, privacyMode }) {
               </span>
             </div>
             <div className="flex items-center justify-between">
-              <span style={{ color: 'var(--text-muted)' }}>即時補齊缺口 ({ethGapQty.toFixed(4)})</span>
+              <span style={{ color: 'var(--text-muted)' }}>即時補齊缺口 ({maskValue(privacyMode, ethGapQty.toFixed(4))})</span>
               <span className="font-num font-semibold" style={{ color: 'var(--warning)' }}>
                 {maskValue(privacyMode, `$${ethGapMarketCost.toFixed(2)} U`)}
               </span>
@@ -656,7 +691,9 @@ export default function OverviewTab({ prices, privacyMode }) {
           </div>
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <div className="cws-elevated rounded-xl px-3 py-1.5">
-              <span style={{ color: 'var(--text-muted)' }}>雙帳戶總淨值：</span>
+              <span style={{ color: 'var(--text-muted)' }}>
+                雙帳戶總淨值{orderCalculations.filledCost > 0 ? '（含模擬）' : ''}：
+              </span>
               <span className="font-num font-bold text-sm" style={{ color: 'var(--accent)' }}>
                 {maskValue(privacyMode, `$${dualAccountTotalUsd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} U`)}
               </span>
@@ -752,7 +789,12 @@ export default function OverviewTab({ prices, privacyMode }) {
                 {maskValue(privacyMode, `$${totalGapMarketCost.toFixed(2)} U`)}
               </span>
               <span className="ml-1.5 text-[11px] opacity-85">
-                ({cashAfterGapBuy >= 0 ? `買齊後剩 $${cashAfterGapBuy.toFixed(0)} U` : `現金尚缺 $${Math.abs(cashAfterGapBuy).toFixed(0)} U`})
+                ({maskValue(
+                  privacyMode,
+                  cashAfterGapBuy >= 0
+                    ? `買齊後剩 $${cashAfterGapBuy.toFixed(0)} U`
+                    : `現金尚缺 $${Math.abs(cashAfterGapBuy).toFixed(0)} U`
+                )})
               </span>
             </div>
             <div className="cws-elevated rounded-xl px-3 py-1.5">
@@ -979,9 +1021,9 @@ export default function OverviewTab({ prices, privacyMode }) {
                   </span>
                 </div>
                 <h3 className="text-sm font-semibold leading-snug">
-                  {item.url ? (
+                  {sanitizeHttpUrl(item.url) ? (
                     <a
-                      href={item.url}
+                      href={sanitizeHttpUrl(item.url)}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="hover:underline"
@@ -993,7 +1035,7 @@ export default function OverviewTab({ prices, privacyMode }) {
                   )}
                 </h3>
                 <div className="flex flex-wrap gap-1.5">
-                  {item.tickers.map((tk) => (
+                  {(Array.isArray(item.tickers) ? item.tickers : []).map((tk) => (
                     <span key={tk} className="font-num text-[11px] px-1.5 py-0.5 rounded" style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}>
                       {tk}
                     </span>
@@ -1114,11 +1156,11 @@ export default function OverviewTab({ prices, privacyMode }) {
                 </label>
                 <input
                   type="number"
-                  step="0.01"
+                  step="any"
                   min="0"
                   value={portfolioDraft.binanceAvailableUsdt}
                   onChange={(e) =>
-                    setPortfolioDraft((d) => ({ ...d, binanceAvailableUsdt: Number(e.target.value) || 0 }))
+                    setPortfolioDraft((d) => ({ ...d, binanceAvailableUsdt: e.target.value }))
                   }
                   className="cws-input rounded-xl px-2.5 py-2 w-full font-num"
                 />
@@ -1129,11 +1171,11 @@ export default function OverviewTab({ prices, privacyMode }) {
                 </label>
                 <input
                   type="number"
-                  step="0.01"
+                  step="any"
                   min="0"
                   value={portfolioDraft.binanceDailyDca}
                   onChange={(e) =>
-                    setPortfolioDraft((d) => ({ ...d, binanceDailyDca: Number(e.target.value) || 0 }))
+                    setPortfolioDraft((d) => ({ ...d, binanceDailyDca: e.target.value }))
                   }
                   className="cws-input rounded-xl px-2.5 py-2 w-full font-num"
                 />
@@ -1144,11 +1186,11 @@ export default function OverviewTab({ prices, privacyMode }) {
                 </label>
                 <input
                   type="number"
-                  step="0.01"
+                  step="any"
                   min="0"
                   value={portfolioDraft.okxAvailableUsdt}
                   onChange={(e) =>
-                    setPortfolioDraft((d) => ({ ...d, okxAvailableUsdt: Number(e.target.value) || 0 }))
+                    setPortfolioDraft((d) => ({ ...d, okxAvailableUsdt: e.target.value }))
                   }
                   className="cws-input rounded-xl px-2.5 py-2 w-full font-num"
                 />
@@ -1159,11 +1201,11 @@ export default function OverviewTab({ prices, privacyMode }) {
                 </label>
                 <input
                   type="number"
-                  step="0.01"
+                  step="any"
                   min="0"
                   value={portfolioDraft.okxDailyDca}
                   onChange={(e) =>
-                    setPortfolioDraft((d) => ({ ...d, okxDailyDca: Number(e.target.value) || 0 }))
+                    setPortfolioDraft((d) => ({ ...d, okxDailyDca: e.target.value }))
                   }
                   className="cws-input rounded-xl px-2.5 py-2 w-full font-num"
                 />
@@ -1182,7 +1224,7 @@ export default function OverviewTab({ prices, privacyMode }) {
                 </thead>
                 <tbody className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
                   {['BTC', 'ETH', 'ADA', 'ONDO', 'HBAR', 'LINK'].map((sym) => {
-                    const pos = portfolioDraft.positions?.[sym] || { held: 0, avgPrice: 0, target: null };
+                    const pos = portfolioDraft.positions?.[sym] || { held: '0', avgPrice: '0', target: null };
                     return (
                       <tr key={sym}>
                         <td className="py-2 px-2 font-bold">{sym}</td>
@@ -1193,13 +1235,16 @@ export default function OverviewTab({ prices, privacyMode }) {
                             min="0"
                             value={pos.held}
                             onChange={(e) =>
-                              setPortfolioDraft((d) => ({
-                                ...d,
-                                positions: {
-                                  ...d.positions,
-                                  [sym]: { ...pos, held: Number(e.target.value) || 0 },
-                                },
-                              }))
+                              setPortfolioDraft((d) => {
+                                const curPos = d.positions?.[sym] || { held: '0', avgPrice: '0', target: null };
+                                return {
+                                  ...d,
+                                  positions: {
+                                    ...d.positions,
+                                    [sym]: { ...curPos, held: e.target.value },
+                                  },
+                                };
+                              })
                             }
                             className="cws-input rounded-lg px-2 py-1 w-full text-right font-num"
                           />
@@ -1211,13 +1256,16 @@ export default function OverviewTab({ prices, privacyMode }) {
                             min="0"
                             value={pos.avgPrice}
                             onChange={(e) =>
-                              setPortfolioDraft((d) => ({
-                                ...d,
-                                positions: {
-                                  ...d.positions,
-                                  [sym]: { ...pos, avgPrice: Number(e.target.value) || 0 },
-                                },
-                              }))
+                              setPortfolioDraft((d) => {
+                                const curPos = d.positions?.[sym] || { held: '0', avgPrice: '0', target: null };
+                                return {
+                                  ...d,
+                                  positions: {
+                                    ...d.positions,
+                                    [sym]: { ...curPos, avgPrice: e.target.value },
+                                  },
+                                };
+                              })
                             }
                             className="cws-input rounded-lg px-2 py-1 w-full text-right font-num"
                           />
@@ -1230,16 +1278,19 @@ export default function OverviewTab({ prices, privacyMode }) {
                             value={pos.target ?? ''}
                             placeholder="無"
                             onChange={(e) =>
-                              setPortfolioDraft((d) => ({
-                                ...d,
-                                positions: {
-                                  ...d.positions,
-                                  [sym]: {
-                                    ...pos,
-                                    target: e.target.value === '' ? null : Number(e.target.value) || 0,
+                              setPortfolioDraft((d) => {
+                                const curPos = d.positions?.[sym] || { held: '0', avgPrice: '0', target: null };
+                                return {
+                                  ...d,
+                                  positions: {
+                                    ...d.positions,
+                                    [sym]: {
+                                      ...curPos,
+                                      target: e.target.value === '' ? null : e.target.value,
+                                    },
                                   },
-                                },
-                              }))
+                                };
+                              })
                             }
                             className="cws-input rounded-lg px-2 py-1 w-full text-right font-num"
                           />

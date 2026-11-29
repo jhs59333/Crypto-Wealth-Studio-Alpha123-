@@ -52,6 +52,16 @@ function getBaselineMonthLabel() {
   return m ? `${Number(m[1])} 月累計` : '當月累計';
 }
 
+function getFearGreedTone(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return { color: 'var(--warning)', label: '極度恐慌' };
+  if (n <= 24) return { color: 'var(--negative)', label: '極度恐慌' };
+  if (n <= 44) return { color: 'var(--warning)', label: '恐慌' };
+  if (n <= 55) return { color: 'var(--info)', label: '中性' };
+  if (n <= 74) return { color: 'var(--positive)', label: '貪婪' };
+  return { color: 'var(--positive)', label: '極度貪婪' };
+}
+
 export default function MacroEtfTab() {
   const [etfTab, setEtfTab] = useState('btc');
   const [liveMacro, setLiveMacro] = useState(null);
@@ -162,7 +172,24 @@ export default function MacroEtfTab() {
       localStorage.setItem(MACRO_CACHE_DATA_KEY, JSON.stringify(payload));
       setMacroSyncMeta({ status: 'live-synced', timeLabel: fmtUtc8(nowMs) });
     } else {
-      setMacroSyncMeta({ status: 'fallback', timeLabel: '' });
+      let restored = null;
+      if (cachedRaw && cachedAtRaw > 0) {
+        try {
+          const parsed = JSON.parse(cachedRaw);
+          if (parsed && (parsed.fearGreed || parsed.stablecoins)) {
+            restored = parsed;
+          }
+        } catch {
+          // ignore
+        }
+      }
+      if (restored) {
+        setLiveMacro(restored);
+        setMacroSyncMeta({ status: 'cached-hourly', timeLabel: fmtUtc8(cachedAtRaw) });
+      } else {
+        setLiveMacro(null);
+        setMacroSyncMeta({ status: 'fallback', timeLabel: '' });
+      }
     }
   }, []);
 
@@ -176,9 +203,10 @@ export default function MacroEtfTab() {
   const btcMonthlyFlow = ETF_AND_ONCHAIN.btcEtfMonthlyFlow ?? ETF_AND_ONCHAIN.btcEtfNovFlow;
   const ethMonthlyFlow = ETF_AND_ONCHAIN.ethEtfMonthlyFlow ?? ETF_AND_ONCHAIN.ethEtfNovFlow;
   const fearGreedValue = liveMacro?.fearGreed?.value ?? ETF_AND_ONCHAIN.fearGreedIndex;
+  const fngTone = getFearGreedTone(fearGreedValue);
   const fearGreedText = liveMacro?.fearGreed
     ? `${liveMacro.fearGreed.zhLabel} (${liveMacro.fearGreed.classification}${
-        liveMacro.fearGreed.delta !== null
+        Number.isFinite(liveMacro.fearGreed.delta)
           ? `，較昨日 ${liveMacro.fearGreed.delta >= 0 ? '+' : ''}${liveMacro.fearGreed.delta}`
           : ''
       })`
@@ -373,20 +401,20 @@ export default function MacroEtfTab() {
               <span className="font-semibold" style={{ color: 'var(--text-secondary)' }}>
                 恐懼與貪婪指數
               </span>
-              <Flame className="w-4 h-4" style={{ color: 'var(--negative)' }} />
+              <Flame className="w-4 h-4" style={{ color: fngTone.color }} />
             </div>
             <div className="flex items-baseline gap-2">
-              <span className="font-num text-2xl font-bold" style={{ color: 'var(--negative)' }}>
+              <span className="font-num text-2xl font-bold" style={{ color: fngTone.color }}>
                 {fearGreedValue}
               </span>
-              <span className="text-xs font-semibold" style={{ color: 'var(--warning)' }}>
+              <span className="text-xs font-semibold" style={{ color: fngTone.color }}>
                 {fearGreedText}
               </span>
             </div>
             <div className="h-2 rounded-full overflow-hidden" style={{ backgroundColor: 'var(--bg-input)' }}>
               <div
                 className="h-full rounded-full"
-                style={{ width: `${Math.max(0, Math.min(100, Number(fearGreedValue) || 0))}%`, backgroundColor: 'var(--negative)' }}
+                style={{ width: `${Math.max(0, Math.min(100, Number(fearGreedValue) || 0))}%`, backgroundColor: fngTone.color }}
               />
             </div>
           </div>
@@ -446,7 +474,7 @@ export default function MacroEtfTab() {
             />
           </div>
           <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-            熊市進入後段（第 400+ 天）且情緒落至極度恐慌（{fearGreedValue}）時，歷史上為分批吸籌高勝率區，但仍須防範 ETF 贖回潮引發的最後一跌。
+            熊市進入後段（第 400+ 天）且目前市場情緒處於「{fngTone.label}（{fearGreedValue}）」時，極端恐慌區在歷史上常為分批吸籌高勝率區，但仍須防範 ETF 贖回潮引發的最後一跌。
           </p>
         </div>
 

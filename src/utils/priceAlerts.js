@@ -1,7 +1,22 @@
 import { CORRIDOR_THRESHOLDS, PORTFOLIO_BASELINE } from '../data/marketSnapshot';
-import { readPortfolioState } from './portfolioStore';
+import { PORTFOLIO_UPDATED_EVENT, readPortfolioState } from './portfolioStore';
 
 export const ALERT_CONFIG_KEY = 'cws_v17_alert_config';
+const LIVE_PRICE_SOURCES = new Set(['ws', 'rest', 'okx-rest']);
+
+let cachedPortfolio = null;
+if (typeof window !== 'undefined') {
+  window.addEventListener(PORTFOLIO_UPDATED_EVENT, (evt) => {
+    cachedPortfolio = evt?.detail || readPortfolioState();
+  });
+}
+
+function getPortfolioSnapshot() {
+  if (!cachedPortfolio) {
+    cachedPortfolio = readPortfolioState();
+  }
+  return cachedPortfolio;
+}
 
 export function createDefaultAlertConfig() {
   return {
@@ -61,11 +76,19 @@ export async function requestBrowserNotificationPermission() {
   }
 }
 
+let sharedAudioCtx = null;
+
 export function playAlertBeep() {
   try {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) return;
-    const ctx = new AudioCtx();
+    if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
+      sharedAudioCtx = new AudioCtx();
+    }
+    const ctx = sharedAudioCtx;
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = 'triangle';
@@ -77,16 +100,44 @@ export function playAlertBeep() {
     gain.connect(ctx.destination);
     osc.start();
     osc.stop(ctx.currentTime + 0.36);
-    setTimeout(() => {
-      ctx.close().catch(() => {});
-    }, 500);
   } catch {
     // ignore audio autoplay restrictions
   }
 }
 
-export async function sendAlertNotification({ title, body, config }) {
-  if (config?.soundEnabled) {
+async function postWebhookMessage(webhookUrl, title, body) {
+  if (!webhookUrl || !/^https?:\/\//i.test(webhookUrl)) {
+    return { webhookAttempted: false, webhookOk: true, webhookStatus: null, webhookError: '' };
+  }
+  const message = `**${title}**\n${body}`;
+  try {
+    const res = await fetch(webhookUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: message, text: `${title} - ${body}` }),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) {
+      return {
+        webhookAttempted: true,
+        webhookOk: false,
+        webhookStatus: res.status,
+        webhookError: `HTTP ${res.status}`,
+      };
+    }
+    return { webhookAttempted: true, webhookOk: true, webhookStatus: res.status, webhookError: '' };
+  } catch (err) {
+    return {
+      webhookAttempted: true,
+      webhookOk: false,
+      webhookStatus: null,
+      webhookError: err?.message || '網路或 CORS 錯誤',
+    };
+  }
+}
+
+export async function sendAlertNotification({ title, body, config, skipSound = false, skipWebhook = false }) {
+  if (config?.soundEnabled && !skipSound) {
     playAlertBeep();
   }
   if (
@@ -101,18 +152,10 @@ export async function sendAlertNotification({ title, body, config }) {
       // ignore notification construction errors
     }
   }
-  if (config?.webhookUrl && /^https?:\/\//i.test(config.webhookUrl)) {
-    const message = `**${title}**\n${body}`;
-    try {
-      await fetch(config.webhookUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ content: message, text: `${title} - ${body}` }),
-      });
-    } catch {
-      // ignore webhook CORS/network errors
-    }
+  if (!skipWebhook && config?.webhookUrl && /^https?:\/\//i.test(config.webhookUrl)) {
+    return postWebhookMessage(config.webhookUrl, title, body);
   }
+  return { webhookAttempted: false, webhookOk: true, webhookStatus: null, webhookError: '' };
 }
 
 const lastTriggered = {};
@@ -130,7 +173,9 @@ export function evaluatePriceAlerts(prices, config) {
   };
 
   for (const sym of ['BTC', 'ETH']) {
-    const live = prices[sym]?.price;
+    const quote = prices[sym];
+    if (!quote || !LIVE_PRICE_SOURCES.has(quote.source)) continue;
+    const live = quote.price;
     const cfg = CORRIDOR_THRESHOLDS?.[sym];
     if (!Number.isFinite(live) || !cfg) continue;
     if (live <= cfg.low) {
@@ -148,11 +193,13 @@ export function evaluatePriceAlerts(prices, config) {
     }
   }
 
-  const portfolio = readPortfolioState();
+  const portfolio = getPortfolioSnapshot();
   const orders = PORTFOLIO_BASELINE?.deepWaterOrders || [];
   for (const order of orders) {
     if (portfolio.realFilledOrderIds?.[order.id]) continue;
-    const live = prices[order.symbol]?.price;
+    const quote = prices[order.symbol];
+    if (!quote || !LIVE_PRICE_SOURCES.has(quote.source)) continue;
+    const live = quote.price;
     if (!Number.isFinite(live) || live <= 0) continue;
     if (live <= order.limitPrice) {
       checkTrigger(
@@ -163,8 +210,30 @@ export function evaluatePriceAlerts(prices, config) {
     }
   }
 
-  for (const item of triggered) {
-    sendAlertNotification({ title: item.title, body: item.body, config });
+  if (triggered.length > 0) {
+    if (config?.soundEnabled) {
+      playAlertBeep();
+    }
+    for (const item of triggered) {
+      sendAlertNotification({
+        title: item.title,
+        body: item.body,
+        config,
+        skipSound: true,
+        skipWebhook: true,
+      });
+    }
+    if (config?.webhookUrl && /^https?:\/\//i.test(config.webhookUrl)) {
+      if (triggered.length === 1) {
+        postWebhookMessage(config.webhookUrl, triggered[0].title, triggered[0].body);
+      } else {
+        postWebhookMessage(
+          config.webhookUrl,
+          `🔔 同時觸發 ${triggered.length} 筆價格預警`,
+          triggered.map((t) => `• ${t.title}：${t.body}`).join('\n')
+        );
+      }
+    }
   }
   return triggered;
 }
