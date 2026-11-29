@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
   AlertOctagon,
@@ -7,6 +7,7 @@ import {
   ExternalLink,
   Flame,
   Globe,
+  RefreshCw,
   TrendingDown,
   TrendingUp,
 } from 'lucide-react';
@@ -34,6 +35,18 @@ function flowColor(val) {
   return 'var(--text-secondary)';
 }
 
+const MACRO_CACHE_TIME_KEY = 'cws_v17_macro_live_at';
+const MACRO_CACHE_DATA_KEY = 'cws_v17_macro_live_cache';
+const MACRO_TTL_MS = 60 * 60 * 1000;
+
+const FNG_ZH_MAP = {
+  'Extreme Fear': '極度恐慌',
+  Fear: '恐慌',
+  Neutral: '中性',
+  Greed: '貪婪',
+  'Extreme Greed': '極度貪婪',
+};
+
 function getBaselineMonthLabel() {
   const m = String(SNAPSHOT_META?.baselineDate || '').match(/^\d{4}\/(\d{1,2})\/\d{1,2}$/);
   return m ? `${Number(m[1])} 月累計` : '當月累計';
@@ -41,9 +54,136 @@ function getBaselineMonthLabel() {
 
 export default function MacroEtfTab() {
   const [etfTab, setEtfTab] = useState('btc');
+  const [liveMacro, setLiveMacro] = useState(null);
+  const [macroSyncMeta, setMacroSyncMeta] = useState({ status: 'fallback', timeLabel: '' });
+
+  const fetchLiveMacro = useCallback(async (force = false) => {
+    const nowMs = Date.now();
+    const fmtUtc8 = (ms) =>
+      new Date(ms).toLocaleTimeString('zh-TW', {
+        timeZone: 'Asia/Taipei',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      });
+
+    const cachedAtRaw = Number(localStorage.getItem(MACRO_CACHE_TIME_KEY) || '0');
+    const cachedRaw = localStorage.getItem(MACRO_CACHE_DATA_KEY);
+    if (!force && cachedAtRaw > 0 && nowMs - cachedAtRaw < MACRO_TTL_MS && cachedRaw) {
+      try {
+        const parsed = JSON.parse(cachedRaw);
+        if (parsed && (parsed.fearGreed || parsed.stablecoins)) {
+          setLiveMacro(parsed);
+          setMacroSyncMeta({ status: 'cached-hourly', timeLabel: fmtUtc8(cachedAtRaw) });
+          return;
+        }
+      } catch {
+        // ignore parse failure
+      }
+    }
+
+    setMacroSyncMeta((prev) => ({ ...prev, status: 'loading' }));
+    let payload = null;
+
+    try {
+      const endpoint = force ? '/api/macro-live?force=1' : '/api/macro-live';
+      const res = await fetch(endpoint, { cache: 'no-store', signal: AbortSignal.timeout(6500) });
+      const ct = res.headers.get('content-type') || '';
+      if (res.ok && ct.includes('application/json')) {
+        const json = await res.json();
+        if (json?.fearGreed || json?.stablecoins) {
+          payload = json;
+        }
+      }
+    } catch {
+      // fallback directly in browser when running local Vite dev
+    }
+
+    if (!payload) {
+      try {
+        const [fngRes, llamaRes] = await Promise.allSettled([
+          fetch('https://api.alternative.me/fng/?limit=2', { signal: AbortSignal.timeout(5500) }),
+          fetch('https://stablecoins.llama.fi/stablecoins?includePrices=false', { signal: AbortSignal.timeout(5500) }),
+        ]);
+
+        let fearGreed = null;
+        if (fngRes.status === 'fulfilled' && fngRes.value.ok) {
+          const fj = await fngRes.value.json();
+          const rows = Array.isArray(fj?.data) ? fj.data : [];
+          if (rows.length > 0) {
+            const val = Number(rows[0].value);
+            const prev = rows[1] ? Number(rows[1].value) : null;
+            const cls = String(rows[0].value_classification || '');
+            fearGreed = {
+              value: Number.isFinite(val) ? val : null,
+              prevValue: Number.isFinite(prev) ? prev : null,
+              delta: Number.isFinite(val) && Number.isFinite(prev) ? val - prev : null,
+              classification: cls,
+              zhLabel: FNG_ZH_MAP[cls] || cls,
+            };
+          }
+        }
+
+        let stablecoins = null;
+        if (llamaRes.status === 'fulfilled' && llamaRes.value.ok) {
+          const lj = await llamaRes.value.json();
+          const assets = Array.isArray(lj?.peggedAssets) ? lj.peggedAssets : [];
+          const usdt = assets.find((a) => a.symbol === 'USDT');
+          const usdc = assets.find((a) => a.symbol === 'USDC');
+          if (usdt?.circulating?.peggedUSD) {
+            const usdtB = Number(usdt.circulating.peggedUSD) / 1e9;
+            const prevW = Number(usdt.circulatingPrevWeek?.peggedUSD || 0) / 1e9;
+            const prevM = Number(usdt.circulatingPrevMonth?.peggedUSD || 0) / 1e9;
+            const d7 = prevW > 0 ? usdtB - prevW : null;
+            const d30 = prevM > 0 ? usdtB - prevM : null;
+            const parts = [
+              d7 !== null ? `7D ${d7 >= 0 ? '+' : ''}${d7.toFixed(2)}B` : '',
+              d30 !== null ? `30D ${d30 >= 0 ? '+' : ''}${d30.toFixed(2)}B` : '',
+            ].filter(Boolean);
+            stablecoins = {
+              usdtB,
+              usdcB: usdc?.circulating?.peggedUSD ? Number(usdc.circulating.peggedUSD) / 1e9 : null,
+              usdtFormatted: `$${usdtB.toFixed(2)}B${parts.length > 0 ? ` (${parts.join(' / ')})` : ''}`,
+            };
+          }
+        }
+
+        if (fearGreed || stablecoins) {
+          payload = { fetchedAt: new Date(nowMs).toISOString(), fearGreed, stablecoins };
+        }
+      } catch {
+        // ignore fallback errors
+      }
+    }
+
+    if (payload && (payload.fearGreed || payload.stablecoins)) {
+      setLiveMacro(payload);
+      localStorage.setItem(MACRO_CACHE_TIME_KEY, String(nowMs));
+      localStorage.setItem(MACRO_CACHE_DATA_KEY, JSON.stringify(payload));
+      setMacroSyncMeta({ status: 'live-synced', timeLabel: fmtUtc8(nowMs) });
+    } else {
+      setMacroSyncMeta({ status: 'fallback', timeLabel: '' });
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchLiveMacro(false);
+    const timer = setInterval(() => fetchLiveMacro(false), 5 * 60 * 1000);
+    return () => clearInterval(timer);
+  }, [fetchLiveMacro]);
+
   const monthLabel = getBaselineMonthLabel();
   const btcMonthlyFlow = ETF_AND_ONCHAIN.btcEtfMonthlyFlow ?? ETF_AND_ONCHAIN.btcEtfNovFlow;
   const ethMonthlyFlow = ETF_AND_ONCHAIN.ethEtfMonthlyFlow ?? ETF_AND_ONCHAIN.ethEtfNovFlow;
+  const fearGreedValue = liveMacro?.fearGreed?.value ?? ETF_AND_ONCHAIN.fearGreedIndex;
+  const fearGreedText = liveMacro?.fearGreed
+    ? `${liveMacro.fearGreed.zhLabel} (${liveMacro.fearGreed.classification}${
+        liveMacro.fearGreed.delta !== null
+          ? `，較昨日 ${liveMacro.fearGreed.delta >= 0 ? '+' : ''}${liveMacro.fearGreed.delta}`
+          : ''
+      })`
+    : ETF_AND_ONCHAIN.fearGreedLabel;
+  const usdtSupplyText = liveMacro?.stablecoins?.usdtFormatted ?? ETF_AND_ONCHAIN.usdtSupply;
   const bearProgressPct = Math.min(
     100,
     Math.round((ETF_AND_ONCHAIN.bearMarketDay / ETF_AND_ONCHAIN.bearCycleTotalAvgDays) * 100)
@@ -172,9 +312,32 @@ export default function MacroEtfTab() {
             <BarChart3 className="w-4 h-4" style={{ color: 'var(--accent)' }} />
             美國現貨 BTC / ETH ETF 流向、鏈上流動性與熊市進度
           </h2>
-          <span className="text-xs font-num" style={{ color: 'var(--text-muted)' }}>
-            本輪熊市第 {ETF_AND_ONCHAIN.bearMarketDay} 天
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              className="text-[11px] px-2.5 py-1 rounded-full cws-elevated font-num"
+              style={{
+                color:
+                  macroSyncMeta.status === 'live-synced' || macroSyncMeta.status === 'cached-hourly'
+                    ? 'var(--positive)'
+                    : 'var(--text-muted)',
+              }}
+            >
+              {macroSyncMeta.status === 'live-synced' || macroSyncMeta.status === 'cached-hourly'
+                ? `即時同步 ${macroSyncMeta.timeLabel} UTC+8`
+                : '快照備援'}
+            </span>
+            <button
+              type="button"
+              onClick={() => fetchLiveMacro(true)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs cws-elevated hover:opacity-80"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${macroSyncMeta.status === 'loading' ? 'animate-spin' : ''}`} />
+              <span>刷新即時指標</span>
+            </button>
+            <span className="text-xs font-num" style={{ color: 'var(--text-muted)' }}>
+              本輪熊市第 {ETF_AND_ONCHAIN.bearMarketDay} 天
+            </span>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
@@ -214,16 +377,16 @@ export default function MacroEtfTab() {
             </div>
             <div className="flex items-baseline gap-2">
               <span className="font-num text-2xl font-bold" style={{ color: 'var(--negative)' }}>
-                {ETF_AND_ONCHAIN.fearGreedIndex}
+                {fearGreedValue}
               </span>
               <span className="text-xs font-semibold" style={{ color: 'var(--warning)' }}>
-                {ETF_AND_ONCHAIN.fearGreedLabel}
+                {fearGreedText}
               </span>
             </div>
             <div className="h-2 rounded-full overflow-hidden" style={{ backgroundColor: 'var(--bg-input)' }}>
               <div
                 className="h-full rounded-full"
-                style={{ width: `${ETF_AND_ONCHAIN.fearGreedIndex}%`, backgroundColor: 'var(--negative)' }}
+                style={{ width: `${Math.max(0, Math.min(100, Number(fearGreedValue) || 0))}%`, backgroundColor: 'var(--negative)' }}
               />
             </div>
           </div>
@@ -236,13 +399,21 @@ export default function MacroEtfTab() {
             <div className="text-xs space-y-1.5">
               <div className="flex justify-between gap-2">
                 <span style={{ color: 'var(--text-muted)' }}>USDT 總發行量</span>
-                <span className="font-num font-bold" style={{ color: 'var(--positive)' }}>
-                  {ETF_AND_ONCHAIN.usdtSupply}
+                <span className="font-num font-bold text-right" style={{ color: 'var(--positive)' }}>
+                  {usdtSupplyText}
                 </span>
               </div>
+              {liveMacro?.stablecoins?.usdcB !== null && liveMacro?.stablecoins?.usdcB !== undefined && (
+                <div className="flex justify-between gap-2">
+                  <span style={{ color: 'var(--text-muted)' }}>USDC 流通市值</span>
+                  <span className="font-num font-bold" style={{ color: 'var(--info)' }}>
+                    ${liveMacro.stablecoins.usdcB.toFixed(2)}B
+                  </span>
+                </div>
+              )}
               <div className="flex justify-between gap-2">
                 <span style={{ color: 'var(--text-muted)' }}>CEX 7D BTC 淨流</span>
-                <span className="font-num font-bold" style={{ color: 'var(--warning)' }}>
+                <span className="font-num font-bold text-right" style={{ color: 'var(--warning)' }}>
                   {ETF_AND_ONCHAIN.cexNetFlow7d}
                 </span>
               </div>
@@ -275,7 +446,7 @@ export default function MacroEtfTab() {
             />
           </div>
           <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-            熊市進入後段（第 400+ 天）且情緒落至極度恐慌（{ETF_AND_ONCHAIN.fearGreedIndex}）時，歷史上為分批吸籌高勝率區，但仍須防範 ETF 贖回潮引發的最後一跌。
+            熊市進入後段（第 400+ 天）且情緒落至極度恐慌（{fearGreedValue}）時，歷史上為分批吸籌高勝率區，但仍須防範 ETF 贖回潮引發的最後一跌。
           </p>
         </div>
 

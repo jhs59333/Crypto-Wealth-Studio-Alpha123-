@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Brain,
@@ -16,7 +16,7 @@ import {
   SCENARIO_SIMULATOR_PRESETS,
 } from '../data/marketSnapshot';
 
-const ARCHIVE_DATES = Object.keys(FOUR_AGENT_ARCHIVES).sort((a, b) => b.localeCompare(a));
+const INLINE_ARCHIVE_DATES = Object.keys(FOUR_AGENT_ARCHIVES).sort((a, b) => b.localeCompare(a));
 
 function buildMarkdownReport(archive) {
   const { date, headline, agent4, agents } = archive;
@@ -67,11 +67,58 @@ function buildMarkdownReport(archive) {
 }
 
 export default function MultiAgentTab() {
-  const [selectedDate, setSelectedDate] = useState(ARCHIVE_DATES[0]);
+  const [selectedDate, setSelectedDate] = useState(INLINE_ARCHIVE_DATES[0]);
   const [simKey, setSimKey] = useState('base');
   const [copiedMd, setCopiedMd] = useState(false);
+  const [archiveIndex, setArchiveIndex] = useState([]);
+  const [loadedArchives, setLoadedArchives] = useState({});
+  const [loadingArchive, setLoadingArchive] = useState(false);
 
-  const archive = FOUR_AGENT_ARCHIVES[selectedDate] || FOUR_AGENT_ARCHIVES[ARCHIVE_DATES[0]];
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/archives/index.json')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((json) => {
+        if (!cancelled && Array.isArray(json?.dates)) {
+          setArchiveIndex(json.dates);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const allArchiveDates = useMemo(() => {
+    const set = new Set([...INLINE_ARCHIVE_DATES, ...archiveIndex.map((d) => d.date).filter(Boolean)]);
+    return [...set].sort((a, b) => b.localeCompare(a));
+  }, [archiveIndex]);
+
+  useEffect(() => {
+    if (!selectedDate || FOUR_AGENT_ARCHIVES[selectedDate] || loadedArchives[selectedDate]) return;
+    const month = selectedDate.slice(0, 7);
+    let cancelled = false;
+    setLoadingArchive(true);
+    fetch(`/archives/${month}.json`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((json) => {
+        if (!cancelled && json && typeof json === 'object') {
+          setLoadedArchives((prev) => ({ ...prev, ...json }));
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setLoadingArchive(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedDate, loadedArchives]);
+
+  const archive =
+    FOUR_AGENT_ARCHIVES[selectedDate] ||
+    loadedArchives[selectedDate] ||
+    FOUR_AGENT_ARCHIVES[INLINE_ARCHIVE_DATES[0]];
   const sim = SCENARIO_SIMULATOR_PRESETS[simKey];
 
   const scenarioProbSum = useMemo(
@@ -172,10 +219,10 @@ export default function MultiAgentTab() {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center gap-1.5 cws-elevated rounded-xl px-2.5 py-1.5 text-xs">
+            <div className="flex flex-wrap items-center gap-1.5 cws-elevated rounded-xl px-2.5 py-1.5 text-xs">
               <History className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
               <span>存檔日期：</span>
-              {ARCHIVE_DATES.map((dt) => (
+              {allArchiveDates.slice(0, 3).map((dt) => (
                 <button
                   key={dt}
                   type="button"
@@ -190,6 +237,25 @@ export default function MultiAgentTab() {
                   {dt}
                 </button>
               ))}
+              {allArchiveDates.length > 3 && (
+                <select
+                  value={selectedDate}
+                  onChange={(e) => setSelectedDate(e.target.value)}
+                  className="cws-input rounded-lg px-2 py-0.5 font-num font-semibold text-xs"
+                  aria-label="選擇歷史存檔日期"
+                >
+                  {allArchiveDates.map((dt) => (
+                    <option key={dt} value={dt}>
+                      {dt} {FOUR_AGENT_ARCHIVES[dt] ? '' : '(歷史歸檔)'}
+                    </option>
+                  ))}
+                </select>
+              )}
+              {loadingArchive && (
+                <span className="text-[11px]" style={{ color: 'var(--accent)' }}>
+                  載入中...
+                </span>
+              )}
             </div>
             <button
               type="button"

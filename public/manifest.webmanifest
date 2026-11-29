@@ -1,0 +1,19 @@
+{
+  "name": "Crypto Wealth Studio × Alpha123",
+  "short_name": "CryptoStudio",
+  "description": "加密貨幣總經戰情室 × Alpha123 記帳本",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0a101d",
+  "theme_color": "#0a101d",
+  "orientation": "any",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

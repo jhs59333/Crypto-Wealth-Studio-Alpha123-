@@ -487,6 +487,8 @@ export default function App() {
     localStorage.removeItem('cws_v17_live_news_cache');
     localStorage.removeItem('cws_v17_news_fetched_at_zh_v2');
     localStorage.removeItem('cws_v17_live_news_cache_zh_v2');
+    localStorage.removeItem('cws_v17_macro_live_at');
+    localStorage.removeItem('cws_v17_macro_live_cache');
     const fresh = {};
     for (const c of COINS_CONFIG) {
       fresh[c.symbol] = {

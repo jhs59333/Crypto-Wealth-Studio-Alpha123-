@@ -13,9 +13,9 @@
    - **跨市場 5 則焦點快訊**：產出 5 則最新中文精選（涵蓋 `tech` / `macro` / `crypto`），每則附 `$Ticker`、情緒判別與「對幣圈與掛單傳導」一句話判讀（更新 `FALLBACK_CROSS_MARKET_NEWS`）。
 
 2. **產出當日 4-Agent 總經智庫存檔與戰術對齊**：
-   - 在 `src/data/marketSnapshot.js` 的 `FOUR_AGENT_ARCHIVES` 新增當日日期鍵（例如 `'YYYY-MM-DD'`），保留既有歷史日期存檔。
+   - 在 `src/data/marketSnapshot.js` 的 `FOUR_AGENT_ARCHIVES` 新增當日日期鍵（例如 `'YYYY-MM-DD'`）；若 `FOUR_AGENT_ARCHIVES` 內嵌超過 3～5 天，執行 `npm run archive:export` 將舊存檔歸檔至 `public/archives/YYYY-MM.json` 並維持內嵌精簡。
    - 完整填入 `agent4`（9 大章節，確保情境權重總和為 `100%`）與 `agents`（`dove` / `hawk` / `neutral` 三方獨立報告與 Confidence 評級），並同步核對更新 `SCENARIO_SIMULATOR_PRESETS`、`CORRIDOR_THRESHOLDS`、`MACRO_CHECKLIST_10`、`SNAPSHOT_META.baselineDate`（當日日期 `YYYY/MM/DD`）、`SNAPSHOT_META.updatedAt` 與 `SNAPSHOT_META.bearMarketDay`（同步檢查 Header 顯示的 `戰情基準 ｜ 數據同步 ｜ 熊市第 N 天` 是否皆已更新至當日）。
 
 3. **驗證並推送 GitHub（自動觸發 Vercel 同步更新）**：
-   - 執行 `npm run build` 確認 0 錯誤。
+   - 依序執行 `npm run validate` 與 `npm run build` 確認 0 錯誤。
    - 依照 `.agent/rules/auto-sync-github.md` 執行安全路徑暫存（勿用 `git add .` 誤納入未追蹤外部目錄）、`git commit -m "chore: daily sync YYYY-MM-DD"` 與 `git push origin main`。

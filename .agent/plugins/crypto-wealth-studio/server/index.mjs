@@ -105,6 +105,22 @@ async function loadWorkspaceSnapshot() {
     // fallback silently
   }
 
+  let archivedEntries = {};
+  try {
+    const archivesDir = path.join(WORKSPACE_ROOT, 'public', 'archives');
+    const files = await fs.readdir(archivesDir);
+    for (const file of files) {
+      if (!/^\d{4}-\d{2}\.json$/.test(file)) continue;
+      const raw = await fs.readFile(path.join(archivesDir, file), 'utf-8');
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        archivedEntries = { ...archivedEntries, ...parsed };
+      }
+    }
+  } catch {
+    // ignore if archives directory is absent
+  }
+
   return {
     snapshotPath,
     SNAPSHOT_META: mod.SNAPSHOT_META || {},
@@ -115,7 +131,7 @@ async function loadWorkspaceSnapshot() {
     PORTFOLIO_BASELINE: mod.PORTFOLIO_BASELINE || {},
     ETF_AND_ONCHAIN: mod.ETF_AND_ONCHAIN || {},
     FALLBACK_CROSS_MARKET_NEWS: mod.FALLBACK_CROSS_MARKET_NEWS || [],
-    FOUR_AGENT_ARCHIVES: mod.FOUR_AGENT_ARCHIVES || {},
+    FOUR_AGENT_ARCHIVES: { ...archivedEntries, ...(mod.FOUR_AGENT_ARCHIVES || {}) },
     MACRO_CHECKLIST_10: mod.MACRO_CHECKLIST_10 || [],
     defaultWatchlist,
   };
