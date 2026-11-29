@@ -61,7 +61,6 @@ const SENTIMENT_STYLE = {
 };
 
 const PINNED_NEWS_KEY = 'cws_v17_pinned_news';
-const LIVE_PRICE_SOURCES = new Set(['ws', 'rest', 'okx-rest']);
 
 function maskValue(privacyMode, formatted) {
   return privacyMode ? '•••••' : formatted;
@@ -508,6 +507,7 @@ export default function OverviewTab({ prices, privacyMode, currencyPrefs }) {
       const nextAvg = nextHeld > 0 ? totalCost / nextHeld : order.limitPrice;
       const historyItem = {
         id: `fill-${order.id}-${Date.now()}`,
+        orderId: order.id,
         type: 'order-fill',
         timestamp: new Date().toISOString(),
         dateKey,
@@ -552,7 +552,7 @@ export default function OverviewTab({ prices, privacyMode, currencyPrefs }) {
             deductedCash: Number((prevCash - nextCash).toFixed(2)),
           },
         },
-        tradeHistory: [historyItem, ...(Array.isArray(prev.tradeHistory) ? prev.tradeHistory : [])].slice(0, 100),
+        tradeHistory: [historyItem, ...(Array.isArray(prev.tradeHistory) ? prev.tradeHistory : [])].slice(0, 1000),
       };
     });
     setSimulatedFills((prev) => {
@@ -605,6 +605,14 @@ export default function OverviewTab({ prices, privacyMode, currencyPrefs }) {
           },
         },
         realFilledOrderIds: nextFilled,
+        tradeHistory: (Array.isArray(prev.tradeHistory) ? prev.tradeHistory : []).filter(
+          (t) =>
+            !(
+              t &&
+              (t.orderId === order.id ||
+                (t.type === 'order-fill' && String(t.id || '').startsWith(`fill-${order.id}-`)))
+            )
+        ),
       };
     });
   };
@@ -746,7 +754,7 @@ export default function OverviewTab({ prices, privacyMode, currencyPrefs }) {
         binanceAvailableUsdt: Math.max(0, Number((prev.binanceAvailableUsdt - bSpent).toFixed(2))),
         okxAvailableUsdt: Math.max(0, Number((prev.okxAvailableUsdt - oSpent).toFixed(2))),
         positions: nextPositions,
-        tradeHistory: [record, ...(Array.isArray(prev.tradeHistory) ? prev.tradeHistory : [])].slice(0, 100),
+        tradeHistory: [record, ...(Array.isArray(prev.tradeHistory) ? prev.tradeHistory : [])].slice(0, 1000),
       };
     });
 
@@ -916,42 +924,6 @@ export default function OverviewTab({ prices, privacyMode, currencyPrefs }) {
   const dualTotalPnl = btcPnl + ethPnl + adaPnl + ondoPnl + hbarPnl + linkPnl;
   const okxRunwayDays =
     portfolio.okxDailyDca > 0 ? Math.round(orderCalculations.okxRemainingCashAfterFills / portfolio.okxDailyDca) : 0;
-
-  // Record 1 daily net-worth snapshot per Taipei date once live prices are flowing (only for real un-simulated net worth)
-  const hasLiveFeed = LIVE_PRICE_SOURCES.has(prices?.BTC?.source) || LIVE_PRICE_SOURCES.has(prices?.ETH?.source);
-  const realTotalNetWorth =
-    posBtc.held * btcPrice +
-    posEth.held * ethPrice +
-    posAda.held * adaPrice +
-    posOndo.held * ondoPrice +
-    posHbar.held * hbarPrice +
-    posLink.held * linkPrice +
-    portfolio.binanceAvailableUsdt +
-    portfolio.okxAvailableUsdt;
-
-  useEffect(() => {
-    if (!hasLiveFeed || !Number.isFinite(realTotalNetWorth) || realTotalNetWorth <= 0) return;
-    const todayDate = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Taipei' });
-    setPortfolio((prev) => {
-      const list = Array.isArray(prev.netWorthHistory) ? prev.netWorthHistory : [];
-      const existing = list.find((item) => item.date === todayDate);
-      const roundedTotal = Number(realTotalNetWorth.toFixed(2));
-      if (existing && Math.abs(Number(existing.totalUsd) - roundedTotal) < 5) {
-        return prev;
-      }
-      const bSpot = Number((posBtc.held * btcPrice + posEth.held * ethPrice + posAda.held * adaPrice).toFixed(2));
-      const oSpot = Number((posOndo.held * ondoPrice + posHbar.held * hbarPrice + posLink.held * linkPrice).toFixed(2));
-      const cCash = Number((prev.binanceAvailableUsdt + prev.okxAvailableUsdt).toFixed(2));
-      const filtered = list.filter((item) => item.date !== todayDate);
-      return {
-        ...prev,
-        netWorthHistory: [
-          ...filtered,
-          { date: todayDate, totalUsd: roundedTotal, binanceSpotUsd: bSpot, okxSpotUsd: oSpot, cashUsd: cCash },
-        ].slice(-90),
-      };
-    });
-  }, [hasLiveFeed, realTotalNetWorth, btcPrice, ethPrice, adaPrice, ondoPrice, hbarPrice, linkPrice, posBtc.held, posEth.held, posAda.held, posOndo.held, posHbar.held, posLink.held]);
 
   const btcProgressPct = posBtc.target > 0 ? (btcTotalHeld / posBtc.target) * 100 : 0;
   const ethProgressPct = posEth.target > 0 ? (ethTotalHeld / posEth.target) * 100 : 0;

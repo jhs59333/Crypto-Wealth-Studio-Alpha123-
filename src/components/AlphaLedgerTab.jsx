@@ -28,11 +28,14 @@ import {
   isApplyingRemote,
   notifyLocalDataChanged,
 } from '../utils/gistSync';
-
-const STORAGE_KEY = 'cws_v17_alpha_accounts';
-const ACTIVE_ACC_KEY = 'cws_v17_alpha_active_account';
-const AUTO_BAL_KEY = 'cws_v17_alpha_auto_balance';
-const UTC_CUTOFF_KEY = 'cws_v17_alpha_utc_cutoff';
+import {
+  ALPHA_ACTIVE_ACC_KEY,
+  ALPHA_AUTO_BAL_KEY,
+  ALPHA_STORAGE_KEY,
+  ALPHA_UTC_CUTOFF_KEY,
+  ALPHA_UPDATED_EVENT,
+  getEntryAirdrops,
+} from '../utils/alphaStore';
 
 const POWER2_AMOUNTS = [4096, 8192, 16384, 32768, 65536, 131072, 262144];
 const WEEKDAY_LABELS = ['日', '一', '二', '三', '四', '五', '六'];
@@ -89,25 +92,6 @@ function NumericCellInput({
       style={style}
     />
   );
-}
-
-function getEntryAirdrops(entry) {
-  if (!entry || typeof entry !== 'object') return [];
-  if (Array.isArray(entry.airdrops) && entry.airdrops.length > 0) {
-    return entry.airdrops
-      .filter((a) => a && typeof a === 'object')
-      .map((a) => ({
-        name: String(a.name || '').trim(),
-        income: Number(a.income || 0),
-      }))
-      .filter((a) => a.name || a.income > 0);
-  }
-  const inc = Number(entry.airdropIncome || 0);
-  const nm = String(entry.airdropName || '').trim();
-  if (nm || inc > 0) {
-    return [{ name: nm || '空投', income: inc }];
-  }
-  return [];
 }
 
 function computeEntryDayNet(acc, dateKey, entry, autoBalanceUnlogged) {
@@ -296,7 +280,7 @@ function buildDemoEntries(year, month1Based) {
 export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal, currencyPrefs }) {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [useUtcCutoff, setUseUtcCutoff] = useState(() => {
-    const saved = localStorage.getItem(UTC_CUTOFF_KEY);
+    const saved = localStorage.getItem(ALPHA_UTC_CUTOFF_KEY);
     return saved === null ? true : saved === 'true';
   });
 
@@ -307,7 +291,7 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
 
   useEffect(() => {
     try {
-      localStorage.setItem(UTC_CUTOFF_KEY, String(useUtcCutoff));
+      localStorage.setItem(ALPHA_UTC_CUTOFF_KEY, String(useUtcCutoff));
     } catch {
       // ignore
     }
@@ -317,7 +301,7 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
 
   const [accounts, setAccounts] = useState(() => {
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
+      const raw = localStorage.getItem(ALPHA_STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed) && parsed.length > 0) return parsed;
@@ -329,7 +313,7 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
   });
 
   const [activeAccId, setActiveAccId] = useState(() => {
-    return localStorage.getItem(ACTIVE_ACC_KEY) || 'acc-main';
+    return localStorage.getItem(ALPHA_ACTIVE_ACC_KEY) || 'acc-main';
   });
 
   const [selectedMonth, setSelectedMonth] = useState(() => {
@@ -343,7 +327,7 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
   const [renamingAccId, setRenamingAccId] = useState(null);
   const [renameDraft, setRenameDraft] = useState('');
   const [autoBalanceUnlogged, setAutoBalanceUnlogged] = useState(() => {
-    return localStorage.getItem(AUTO_BAL_KEY) === 'true';
+    return localStorage.getItem(ALPHA_AUTO_BAL_KEY) === 'true';
   });
   const [matrixOpen, setMatrixOpen] = useState(() => accounts.length > 1);
   const [sandboxOpen, setSandboxOpen] = useState(true);
@@ -362,7 +346,7 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
   const maskMoney = (usd, opts) => mask(formatMoney(usd, currencyPrefs, opts));
 
   useEffect(() => {
-    localStorage.setItem(AUTO_BAL_KEY, String(autoBalanceUnlogged));
+    localStorage.setItem(ALPHA_AUTO_BAL_KEY, String(autoBalanceUnlogged));
     if (autoBalMountedRef.current && !isApplyingRemote()) {
       notifyLocalDataChanged();
     } else {
@@ -371,7 +355,8 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
   }, [autoBalanceUnlogged]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(accounts));
+    localStorage.setItem(ALPHA_STORAGE_KEY, JSON.stringify(accounts));
+    window.dispatchEvent(new CustomEvent(ALPHA_UPDATED_EVENT));
     if (accountsMountedRef.current && !isApplyingRemote()) {
       notifyLocalDataChanged();
     } else {
@@ -380,7 +365,7 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
   }, [accounts]);
 
   useEffect(() => {
-    localStorage.setItem(ACTIVE_ACC_KEY, activeAccId);
+    localStorage.setItem(ALPHA_ACTIVE_ACC_KEY, activeAccId);
     if (activeAccMountedRef.current && !isApplyingRemote()) {
       notifyLocalDataChanged();
     } else {
@@ -399,6 +384,9 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
       }
       if (typeof d.cws_v17_alpha_auto_balance === 'boolean') {
         setAutoBalanceUnlogged(d.cws_v17_alpha_auto_balance);
+      }
+      if (typeof d.cws_v17_alpha_utc_cutoff === 'boolean') {
+        setUseUtcCutoff(d.cws_v17_alpha_utc_cutoff);
       }
     };
     window.addEventListener(CLOUD_APPLIED_EVENT, onCloudApplied);

@@ -1,12 +1,19 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { BarChart3, Brain, Coins, LayoutDashboard } from 'lucide-react';
+import { BarChart3, Brain, Coins, LayoutDashboard, LineChart, Wallet } from 'lucide-react';
 import HeaderAndRadar from './components/HeaderAndRadar';
 import OverviewTab from './components/OverviewTab';
+import WealthLedgerTab from './components/WealthLedgerTab';
+import MarketStructureTab from './components/MarketStructureTab';
 import MacroEtfTab from './components/MacroEtfTab';
 import MultiAgentTab from './components/MultiAgentTab';
 import AlphaLedgerTab from './components/AlphaLedgerTab';
 import CloudSyncModal from './components/CloudSyncModal';
 import { COINS_CONFIG } from './data/marketSnapshot';
+import {
+  readPortfolioState,
+  savePortfolioState,
+  upsertNetWorthSnapshot,
+} from './utils/portfolioStore';
 import {
   CLOUD_APPLIED_EVENT,
   LOCAL_CHANGED_EVENT,
@@ -30,10 +37,12 @@ import {
 } from './utils/currencyStore';
 
 const TABS = [
-  { id: 'overview', label: '總覽 × 深水掛單', icon: LayoutDashboard },
-  { id: 'macro', label: '總經 × 美股 × ETF', icon: BarChart3 },
-  { id: 'agents', label: '4-Agent 總經智庫', icon: Brain },
-  { id: 'alpha', label: 'Alpha 每日刷量記帳本', icon: Coins },
+  { id: 'overview', label: '總覽 × 掛單', icon: LayoutDashboard },
+  { id: 'wealth', label: '資產 × 止盈', icon: Wallet },
+  { id: 'market', label: '技術 × 圖譜', icon: LineChart },
+  { id: 'macro', label: '總經 × ETF', icon: BarChart3 },
+  { id: 'agents', label: '4-Agent 智庫', icon: Brain },
+  { id: 'alpha', label: 'Alpha 記帳', icon: Coins },
 ];
 
 const WS_NODES = [
@@ -651,6 +660,11 @@ export default function App() {
     localStorage.removeItem('cws_v17_macro_live_cache');
     localStorage.removeItem('cws_v17_fx_cache');
     localStorage.removeItem('cws_v17_derivatives_cache');
+    localStorage.removeItem('cws_v17_derivatives_at');
+    localStorage.removeItem('cws_v17_derivatives_all_cache');
+    localStorage.removeItem('cws_v17_derivatives_all_at');
+    localStorage.removeItem('cws_v17_klines_cache');
+    localStorage.removeItem('cws_v17_measured_betas');
     const fresh = {};
     for (const c of COINS_CONFIG) {
       fresh[c.symbol] = {
@@ -682,6 +696,21 @@ export default function App() {
   useEffect(() => {
     evaluatePriceAlerts(prices, alertConfig);
   }, [prices, alertConfig]);
+
+  useEffect(() => {
+    const btc = prices?.BTC;
+    const eth = prices?.ETH;
+    if (!btc || btc.source === 'baseline' || btc.source === 'cached') return;
+    const btcPrice = Number(btc.price);
+    const ethPrice = Number(eth?.price);
+    if (!Number.isFinite(btcPrice) || btcPrice <= 0 || !Number.isFinite(ethPrice) || ethPrice <= 0) return;
+    const todayDate = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Taipei' });
+    const prev = readPortfolioState();
+    const next = upsertNetWorthSnapshot(prev, prices, todayDate);
+    if (next !== prev) {
+      savePortfolioState(next);
+    }
+  }, [prices]);
 
   return (
     <div className="min-h-screen flex flex-col">
@@ -715,6 +744,21 @@ export default function App() {
               prices={prices}
               privacyMode={privacyMode}
               currencyPrefs={currencyPrefs}
+            />
+          )}
+          {activeTab === 'wealth' && (
+            <WealthLedgerTab
+              prices={prices}
+              privacyMode={privacyMode}
+              currencyPrefs={currencyPrefs}
+            />
+          )}
+          {activeTab === 'market' && (
+            <MarketStructureTab
+              prices={prices}
+              privacyMode={privacyMode}
+              currencyPrefs={currencyPrefs}
+              onJumpToOverview={() => setActiveTab('overview')}
             />
           )}
           {activeTab === 'macro' && (

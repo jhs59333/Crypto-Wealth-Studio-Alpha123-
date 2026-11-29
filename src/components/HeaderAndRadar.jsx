@@ -786,7 +786,7 @@ export default function HeaderAndRadar({
               </button>
             );
           })}
-          <div className="ml-auto hidden xl:flex items-center gap-1.5 text-xs" style={{ color: 'var(--text-muted)' }}>
+          <div className="ml-auto hidden 2xl:flex items-center gap-1.5 text-xs" style={{ color: 'var(--text-muted)' }}>
             <Activity className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
             <span>
               雙線防禦：幣安主流組{' '}

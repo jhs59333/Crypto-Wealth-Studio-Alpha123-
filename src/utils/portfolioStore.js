@@ -1,4 +1,4 @@
-import { CORRIDOR_THRESHOLDS, PORTFOLIO_BASELINE } from '../data/marketSnapshot.js';
+import { COINS_CONFIG, CORRIDOR_THRESHOLDS, PORTFOLIO_BASELINE } from '../data/marketSnapshot.js';
 
 export const PORTFOLIO_STORAGE_KEY = 'cws_v17_portfolio_state';
 export const PORTFOLIO_UPDATED_EVENT = 'cws-portfolio-updated';
@@ -11,6 +11,8 @@ const DEFAULT_RWA_POSITIONS = {
 
 const VALID_SYMBOLS = new Set(['BTC', 'ETH', 'ADA', 'ONDO', 'HBAR', 'LINK']);
 const OKX_SYMBOLS = new Set(['ONDO', 'HBAR', 'LINK']);
+const DEFAULT_TARGET_ALLOCATION = { BTC: 40, ETH: 25, ADA: 10, ONDO: 9, HBAR: 8, LINK: 8 };
+const TRADE_HISTORY_CAP = 1000;
 
 export function getDefaultExchangeForSymbol(symbol) {
   return OKX_SYMBOLS.has(String(symbol || '').toUpperCase()) ? 'okx' : 'binance';
@@ -129,6 +131,43 @@ function normalizeDcaWeights(rawWeights, defaults) {
   return result;
 }
 
+function normalizeTakeProfitPlans(rawPlans) {
+  if (!rawPlans || typeof rawPlans !== 'object' || Array.isArray(rawPlans)) return {};
+  const out = {};
+  for (const key of Object.keys(rawPlans)) {
+    const sym = String(key || '').toUpperCase();
+    if (!VALID_SYMBOLS.has(sym) || !Array.isArray(rawPlans[key])) continue;
+    const items = rawPlans[key]
+      .filter((p) => p && typeof p === 'object')
+      .map((p, idx) => {
+        const targetPrice = Number(p.targetPrice);
+        const sellPct = Number(p.sellPct);
+        return {
+          id: typeof p.id === 'string' && p.id ? p.id : `tp-${sym.toLowerCase()}-${idx + 1}`,
+          label: typeof p.label === 'string' && p.label.trim() ? p.label.trim() : `止盈 #${idx + 1}`,
+          targetPrice: Number.isFinite(targetPrice) && targetPrice > 0 ? targetPrice : 0,
+          sellPct: Number.isFinite(sellPct) && sellPct > 0 ? sellPct : 0,
+        };
+      })
+      .filter((p) => p.targetPrice > 0 && p.sellPct > 0);
+    if (items.length > 0) {
+      out[sym] = items;
+    }
+  }
+  return out;
+}
+
+function normalizeTargetAllocation(rawAlloc) {
+  const defaults = { ...DEFAULT_TARGET_ALLOCATION };
+  if (!rawAlloc || typeof rawAlloc !== 'object' || Array.isArray(rawAlloc)) return defaults;
+  const out = {};
+  for (const sym of Object.keys(defaults)) {
+    const val = Number(rawAlloc[sym]);
+    out[sym] = Number.isFinite(val) && val > 0 ? val : defaults[sym];
+  }
+  return out;
+}
+
 export function createDefaultPortfolioState() {
   const basePos = PORTFOLIO_BASELINE?.positions || {};
   return {
@@ -149,6 +188,9 @@ export function createDefaultPortfolioState() {
     deepWaterOrders: createDefaultDeepWaterOrders(),
     corridorThresholds: createDefaultCorridorThresholds(),
     dcaWeights: createDefaultDcaWeights(),
+    takeProfitPlans: {},
+    targetAllocation: { ...DEFAULT_TARGET_ALLOCATION },
+    realizedPnlTotal: 0,
     tradeHistory: [],
     netWorthHistory: [],
   };
@@ -169,6 +211,7 @@ export function normalizePortfolioState(raw) {
       };
     }
   }
+  const rawRealized = Number(raw.realizedPnlTotal);
   return {
     asOf: typeof raw.asOf === 'string' && raw.asOf ? raw.asOf : defaults.asOf,
     binanceAvailableUsdt: Number.isFinite(Number(raw.binanceAvailableUsdt))
@@ -191,8 +234,11 @@ export function normalizePortfolioState(raw) {
     deepWaterOrders: normalizeOrders(raw.deepWaterOrders, defaults.deepWaterOrders),
     corridorThresholds: normalizeCorridorThresholds(raw.corridorThresholds, defaults.corridorThresholds),
     dcaWeights: normalizeDcaWeights(raw.dcaWeights, defaults.dcaWeights),
+    takeProfitPlans: normalizeTakeProfitPlans(raw.takeProfitPlans),
+    targetAllocation: normalizeTargetAllocation(raw.targetAllocation),
+    realizedPnlTotal: Number.isFinite(rawRealized) ? rawRealized : defaults.realizedPnlTotal,
     tradeHistory: Array.isArray(raw.tradeHistory)
-      ? raw.tradeHistory.filter((t) => t && typeof t === 'object').slice(0, 100)
+      ? raw.tradeHistory.filter((t) => t && typeof t === 'object').slice(0, TRADE_HISTORY_CAP)
       : [],
     netWorthHistory: Array.isArray(raw.netWorthHistory)
       ? raw.netWorthHistory
@@ -202,8 +248,182 @@ export function normalizePortfolioState(raw) {
   };
 }
 
+function resolveDateKey(dateKey) {
+  if (typeof dateKey === 'string' && dateKey.trim()) {
+    return dateKey.trim().replace(/\//g, '-');
+  }
+  return new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Taipei' });
+}
+
+export function recordRealSell(prevPortfolio, { symbol, exchange, qty, price, feeUsd = 0, note = '', dateKey } = {}) {
+  const prev = prevPortfolio && typeof prevPortfolio === 'object' ? prevPortfolio : createDefaultPortfolioState();
+  const sym = String(symbol || '').toUpperCase();
+  if (!VALID_SYMBOLS.has(sym)) return prevPortfolio;
+
+  const reqQty = Number(qty);
+  const sellPrice = Number(price);
+  const fee = Number.isFinite(Number(feeUsd)) && Number(feeUsd) >= 0 ? Number(feeUsd) : 0;
+  if (!Number.isFinite(reqQty) || reqQty <= 0 || !Number.isFinite(sellPrice) || sellPrice <= 0) {
+    return prevPortfolio;
+  }
+
+  const prevPos = prev.positions?.[sym] || { held: 0, avgPrice: 0, target: null, note: '' };
+  const prevHeld = Number(prevPos.held || 0);
+  const prevAvgPrice = Number(prevPos.avgPrice || 0);
+  const actualQty = Math.min(prevHeld, reqQty);
+  if (actualQty <= 0) return prevPortfolio;
+
+  const rawRem = prevHeld - actualQty;
+  const remainingHeld = rawRem <= 1e-8 ? 0 : Number(rawRem.toFixed(8));
+  const nextAvgPrice = remainingHeld <= 1e-8 ? 0 : prevAvgPrice;
+
+  const grossProceeds = actualQty * sellPrice;
+  const netProceeds = Math.max(0, grossProceeds - fee);
+  const realizedPnl = (sellPrice - prevAvgPrice) * actualQty - fee;
+
+  const ex = exchange === 'okx' || exchange === 'binance' ? exchange : getDefaultExchangeForSymbol(sym);
+  const cashField = ex === 'okx' ? 'okxAvailableUsdt' : 'binanceAvailableUsdt';
+  const prevCash = Number(prev[cashField] || 0);
+  const nextCash = Number((prevCash + netProceeds).toFixed(2));
+  const resolvedDateKey = resolveDateKey(dateKey);
+  const asOfStr = resolvedDateKey.replace(/-/g, '/');
+
+  const roundedProceeds = Number(netProceeds.toFixed(2));
+  const roundedPnl = Number(realizedPnl.toFixed(2));
+  const roundedFee = Number(fee.toFixed(2));
+  const prevRealizedTotal = Number.isFinite(Number(prev.realizedPnlTotal)) ? Number(prev.realizedPnlTotal) : 0;
+
+  const historyItem = {
+    id: `sell-${sym.toLowerCase()}-${Date.now()}`,
+    type: 'sell',
+    timestamp: new Date().toISOString(),
+    dateKey: resolvedDateKey,
+    exchange: ex,
+    totalProceedsUsd: roundedProceeds,
+    realizedPnlUsd: roundedPnl,
+    feeUsd: roundedFee,
+    items: [
+      {
+        symbol: sym,
+        qty: Number(actualQty.toFixed(8)),
+        price: sellPrice,
+        avgCostAtSell: prevAvgPrice,
+        proceeds: roundedProceeds,
+        realizedPnl: roundedPnl,
+        prevHeld,
+        prevAvgPrice,
+      },
+    ],
+    note: String(note || '').trim() || `賣出止盈：${sym}`,
+  };
+
+  return {
+    ...prev,
+    asOf: asOfStr,
+    [cashField]: nextCash,
+    realizedPnlTotal: Number((prevRealizedTotal + realizedPnl).toFixed(2)),
+    positions: {
+      ...(prev.positions || {}),
+      [sym]: {
+        ...prevPos,
+        held: remainingHeld,
+        avgPrice: nextAvgPrice,
+      },
+    },
+    tradeHistory: [historyItem, ...(Array.isArray(prev.tradeHistory) ? prev.tradeHistory : [])].slice(0, TRADE_HISTORY_CAP),
+  };
+}
+
+export function recordCashFlow(prevPortfolio, { type = 'deposit', exchange = 'binance', amountUsd, note = '', dateKey } = {}) {
+  const prev = prevPortfolio && typeof prevPortfolio === 'object' ? prevPortfolio : createDefaultPortfolioState();
+  const amt = Number(amountUsd);
+  if (!Number.isFinite(amt) || amt <= 0) return prevPortfolio;
+
+  const flowType = type === 'withdraw' ? 'withdraw' : 'deposit';
+  const ex = exchange === 'okx' ? 'okx' : 'binance';
+  const cashField = ex === 'okx' ? 'okxAvailableUsdt' : 'binanceAvailableUsdt';
+  const prevCash = Number(prev[cashField] || 0);
+  const rawNextCash = flowType === 'withdraw' ? prevCash - amt : prevCash + amt;
+  const nextCash = Math.max(0, Number(rawNextCash.toFixed(2)));
+  const resolvedDateKey = resolveDateKey(dateKey);
+  const asOfStr = resolvedDateKey.replace(/-/g, '/');
+
+  const historyItem = {
+    id: `${flowType}-${ex}-${Date.now()}`,
+    type: flowType,
+    timestamp: new Date().toISOString(),
+    dateKey: resolvedDateKey,
+    exchange: ex,
+    amountUsd: Number(amt.toFixed(2)),
+    prevCash,
+    nextCash,
+    note: String(note || '').trim() || (flowType === 'withdraw' ? '出金提現' : '入金儲值'),
+  };
+
+  return {
+    ...prev,
+    asOf: asOfStr,
+    [cashField]: nextCash,
+    tradeHistory: [historyItem, ...(Array.isArray(prev.tradeHistory) ? prev.tradeHistory : [])].slice(0, TRADE_HISTORY_CAP),
+  };
+}
+
+export function upsertNetWorthSnapshot(prevPortfolio, prices, todayDate) {
+  if (!prevPortfolio || typeof prevPortfolio !== 'object') return prevPortfolio;
+  const resolvedDate = resolveDateKey(todayDate);
+  let bSpot = 0;
+  let oSpot = 0;
+
+  for (const coin of COINS_CONFIG) {
+    const sym = coin.symbol;
+    const pos = prevPortfolio.positions?.[sym];
+    const held = Number(pos?.held || 0);
+    if (held <= 0) continue;
+    const rawPrice = Number(prices?.[sym]?.price);
+    const spotPrice = Number.isFinite(rawPrice) && rawPrice > 0 ? rawPrice : Number(coin.fallbackPrice || 0);
+    if (!Number.isFinite(spotPrice) || spotPrice <= 0) continue;
+    const val = held * spotPrice;
+    if (getDefaultExchangeForSymbol(sym) === 'okx') {
+      oSpot += val;
+    } else {
+      bSpot += val;
+    }
+  }
+
+  const cCash = Number(prevPortfolio.binanceAvailableUsdt || 0) + Number(prevPortfolio.okxAvailableUsdt || 0);
+  const totalNetWorth = bSpot + oSpot + cCash;
+  if (!Number.isFinite(totalNetWorth) || totalNetWorth <= 0) return prevPortfolio;
+
+  const roundedTotal = Number(totalNetWorth.toFixed(2));
+  const list = Array.isArray(prevPortfolio.netWorthHistory) ? prevPortfolio.netWorthHistory : [];
+  const existing = list.find((item) => item && item.date === resolvedDate);
+  if (existing && Math.abs(Number(existing.totalUsd) - roundedTotal) < 5) {
+    return prevPortfolio;
+  }
+
+  const filtered = list.filter((item) => item && item.date !== resolvedDate);
+  const nextHistory = [
+    ...filtered,
+    {
+      date: resolvedDate,
+      totalUsd: roundedTotal,
+      binanceSpotUsd: Number(bSpot.toFixed(2)),
+      okxSpotUsd: Number(oSpot.toFixed(2)),
+      cashUsd: Number(cCash.toFixed(2)),
+    },
+  ]
+    .sort((a, b) => String(a.date).localeCompare(String(b.date)))
+    .slice(-90);
+
+  return {
+    ...prevPortfolio,
+    netWorthHistory: nextHistory,
+  };
+}
+
 export function readPortfolioState() {
   try {
+    if (typeof localStorage === 'undefined') return createDefaultPortfolioState();
     const raw = localStorage.getItem(PORTFOLIO_STORAGE_KEY);
     if (raw) {
       return normalizePortfolioState(JSON.parse(raw));
@@ -216,14 +436,22 @@ export function readPortfolioState() {
 
 export function savePortfolioState(next) {
   const normalized = normalizePortfolioState(next);
-  localStorage.setItem(PORTFOLIO_STORAGE_KEY, JSON.stringify(normalized));
-  window.dispatchEvent(new CustomEvent(PORTFOLIO_UPDATED_EVENT, { detail: normalized }));
+  if (typeof localStorage !== 'undefined') {
+    localStorage.setItem(PORTFOLIO_STORAGE_KEY, JSON.stringify(normalized));
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(PORTFOLIO_UPDATED_EVENT, { detail: normalized }));
+  }
   return normalized;
 }
 
 export function resetPortfolioState() {
   const defaults = createDefaultPortfolioState();
-  localStorage.setItem(PORTFOLIO_STORAGE_KEY, JSON.stringify(defaults));
-  window.dispatchEvent(new CustomEvent(PORTFOLIO_UPDATED_EVENT, { detail: defaults }));
+  if (typeof localStorage !== 'undefined') {
+    localStorage.setItem(PORTFOLIO_STORAGE_KEY, JSON.stringify(defaults));
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(PORTFOLIO_UPDATED_EVENT, { detail: defaults }));
+  }
   return defaults;
 }

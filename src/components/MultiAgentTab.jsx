@@ -30,6 +30,30 @@ const PRESET_DEFAULT_SHOCK = {
   hawkish: -12,
 };
 
+const MEASURED_BETAS_KEY = 'cws_v17_measured_betas';
+const BETAS_UPDATED_EVENT = 'cws-betas-updated';
+const ALT_SYMBOLS = ['ETH', 'ADA', 'ONDO', 'HBAR', 'LINK'];
+
+function readMeasuredBetas() {
+  try {
+    const raw = localStorage.getItem(MEASURED_BETAS_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    const map = parsed?.betas && typeof parsed.betas === 'object' ? parsed.betas : parsed;
+    if (!map || typeof map !== 'object') return null;
+    const out = {};
+    for (const sym of ALT_SYMBOLS) {
+      const val = Number(map[sym]);
+      if (Number.isFinite(val) && val > 0) {
+        out[sym] = Math.max(0.4, Math.min(2.5, val));
+      }
+    }
+    return Object.keys(out).length > 0 ? out : null;
+  } catch {
+    return null;
+  }
+}
+
 function parseConfidencePct(str) {
   const m = String(str || '').match(/(\d+(?:\.\d+)?)\s*%/);
   return m ? Math.round(Number(m[1])) : null;
@@ -109,6 +133,7 @@ export default function MultiAgentTab({ prices, privacyMode, currencyPrefs }) {
   const [loadingArchive, setLoadingArchive] = useState(false);
   const [archiveError, setArchiveError] = useState('');
   const [portfolio, setPortfolio] = useState(readPortfolioState);
+  const [measuredBetas, setMeasuredBetas] = useState(readMeasuredBetas);
 
   const fetchedMonthsRef = useRef(new Set());
   const loadedArchivesRef = useRef(loadedArchives);
@@ -119,11 +144,16 @@ export default function MultiAgentTab({ prices, privacyMode, currencyPrefs }) {
 
   useEffect(() => {
     const syncP = () => setPortfolio(readPortfolioState());
+    const syncBetas = () => setMeasuredBetas(readMeasuredBetas());
     window.addEventListener(PORTFOLIO_UPDATED_EVENT, syncP);
     window.addEventListener(CLOUD_APPLIED_EVENT, syncP);
+    window.addEventListener(BETAS_UPDATED_EVENT, syncBetas);
+    window.addEventListener('storage', syncBetas);
     return () => {
       window.removeEventListener(PORTFOLIO_UPDATED_EVENT, syncP);
       window.removeEventListener(CLOUD_APPLIED_EVENT, syncP);
+      window.removeEventListener(BETAS_UPDATED_EVENT, syncBetas);
+      window.removeEventListener('storage', syncBetas);
     };
   }, []);
 
@@ -227,15 +257,20 @@ export default function MultiAgentTab({ prices, privacyMode, currencyPrefs }) {
       return prices?.[sym]?.price ?? fallback;
     };
     const shockMul = 1 + shockPct / 100;
-    const altShockMul = 1 + (shockPct * 1.2) / 100;
+    const getBeta = (sym) => {
+      const val = Number(measuredBetas?.[sym]);
+      return Number.isFinite(val) && val > 0 ? Math.max(0.4, Math.min(2.5, val)) : 1.2;
+    };
+    const ethBeta = getBeta('ETH');
+    const hasMeasuredBetas = Boolean(measuredBetas && Object.keys(measuredBetas).length > 0);
 
     const projPrices = {
       BTC: Math.max(1, getSpot('BTC') * shockMul),
-      ETH: Math.max(1, getSpot('ETH') * altShockMul),
-      ADA: Math.max(0.01, getSpot('ADA') * altShockMul),
-      ONDO: Math.max(0.01, getSpot('ONDO') * altShockMul),
-      HBAR: Math.max(0.005, getSpot('HBAR') * altShockMul),
-      LINK: Math.max(0.1, getSpot('LINK') * altShockMul),
+      ETH: Math.max(1, getSpot('ETH') * (1 + (shockPct * ethBeta) / 100)),
+      ADA: Math.max(0.01, getSpot('ADA') * (1 + (shockPct * getBeta('ADA')) / 100)),
+      ONDO: Math.max(0.01, getSpot('ONDO') * (1 + (shockPct * getBeta('ONDO')) / 100)),
+      HBAR: Math.max(0.005, getSpot('HBAR') * (1 + (shockPct * getBeta('HBAR')) / 100)),
+      LINK: Math.max(0.1, getSpot('LINK') * (1 + (shockPct * getBeta('LINK')) / 100)),
     };
 
     const triggeredOrders = (portfolio.deepWaterOrders || []).filter((o) => {
@@ -290,6 +325,8 @@ export default function MultiAgentTab({ prices, privacyMode, currencyPrefs }) {
     return {
       projBtc: projPrices.BTC,
       projEth: projPrices.ETH,
+      ethBeta,
+      hasMeasuredBetas,
       triggeredOrders,
       projNetWorth,
       deltaUsd,
@@ -298,7 +335,7 @@ export default function MultiAgentTab({ prices, privacyMode, currencyPrefs }) {
       remBinanceRunway:
         portfolio.binanceDailyDca > 0 ? Math.round(remBinanceCash / portfolio.binanceDailyDca) : 0,
     };
-  }, [prices, portfolio, shockPct]);
+  }, [prices, portfolio, shockPct, measuredBetas]);
 
   // Cross-month confidence trend timeline (from index.json or inline fallback)
   const timelineData = useMemo(() => {
@@ -427,9 +464,23 @@ export default function MultiAgentTab({ prices, privacyMode, currencyPrefs }) {
         {/* Real Portfolio Shock Stress Preview */}
         <div className="cws-card rounded-xl p-3.5 space-y-3 border" style={{ borderColor: 'var(--border-strong)' }}>
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="font-bold" style={{ color: 'var(--accent)' }}>
-              即時雙帳戶壓力試算（BTC {shockPct >= 0 ? `+${shockPct}` : shockPct}% / ETH・山寨 {(shockPct * 1.2) >= 0 ? `+${(shockPct * 1.2).toFixed(0)}` : (shockPct * 1.2).toFixed(0)}%）
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-bold" style={{ color: 'var(--accent)' }}>
+                即時雙帳戶壓力試算（BTC {shockPct >= 0 ? `+${shockPct}` : shockPct}% / ETH {(shockPct * stressPortfolioPreview.ethBeta) >= 0 ? `+${(shockPct * stressPortfolioPreview.ethBeta).toFixed(0)}` : (shockPct * stressPortfolioPreview.ethBeta).toFixed(0)}%{stressPortfolioPreview.hasMeasuredBetas ? ' · 山寨依 30D Beta' : '・山寨同步'}）
+              </span>
+              <span
+                className="px-2 py-0.5 rounded-full text-[11px] font-num border"
+                style={{
+                  borderColor: stressPortfolioPreview.hasMeasuredBetas ? 'var(--positive)' : 'var(--border-subtle)',
+                  color: stressPortfolioPreview.hasMeasuredBetas ? 'var(--positive)' : 'var(--text-muted)',
+                  backgroundColor: 'var(--bg-elevated)',
+                }}
+              >
+                {stressPortfolioPreview.hasMeasuredBetas
+                  ? `實測 30D Beta (ETH ${stressPortfolioPreview.ethBeta.toFixed(2)}x)`
+                  : '預設 1.2x'}
+              </span>
+            </div>
             <div className="flex items-center gap-2 font-num">
               <span style={{ color: 'var(--text-muted)' }}>-25%</span>
               <input

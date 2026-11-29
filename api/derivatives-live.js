@@ -1,7 +1,22 @@
-const OKX_SYMBOLS = [
+const MAJOR_SYMBOLS = [
   { symbol: 'BTC', instId: 'BTC-USDT-SWAP', ccy: 'BTC' },
   { symbol: 'ETH', instId: 'ETH-USDT-SWAP', ccy: 'ETH' },
 ];
+
+const ALL_SYMBOLS = [
+  ...MAJOR_SYMBOLS,
+  { symbol: 'ADA', instId: 'ADA-USDT-SWAP', ccy: 'ADA' },
+  { symbol: 'ONDO', instId: 'ONDO-USDT-SWAP', ccy: 'ONDO' },
+  { symbol: 'HBAR', instId: 'HBAR-USDT-SWAP', ccy: 'HBAR' },
+  { symbol: 'LINK', instId: 'LINK-USDT-SWAP', ccy: 'LINK' },
+];
+
+const BATCH_SIZE = 3;
+const BATCH_DELAY_MS = 150;
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 export function classifyFundingRisk(fundingRatePct) {
   if (!Number.isFinite(fundingRatePct)) {
@@ -35,34 +50,50 @@ async function fetchOkxDerivativesForCoin({ symbol, instId, ccy }) {
   let fundingRatePct = null;
   let nextFundingTime = '';
   if (frRes.status === 'fulfilled' && frRes.value.ok) {
-    const fj = await frRes.value.json();
-    const row = fj?.data?.[0];
-    const r = Number(row?.fundingRate);
-    if (Number.isFinite(r)) {
-      fundingRatePct = r * 100;
-      nextFundingTime = row?.nextFundingTime
-        ? new Date(Number(row.nextFundingTime)).toISOString()
-        : '';
+    try {
+      const fj = await frRes.value.json();
+      const row = fj?.data?.[0];
+      const r = Number(row?.fundingRate);
+      if (row && Number.isFinite(r)) {
+        fundingRatePct = r * 100;
+        nextFundingTime = row?.nextFundingTime
+          ? new Date(Number(row.nextFundingTime)).toISOString()
+          : '';
+      }
+    } catch {
+      // ignore malformed funding JSON
     }
   }
 
   let openInterestUsd = null;
   let openInterestCoin = null;
   if (oiRes.status === 'fulfilled' && oiRes.value.ok) {
-    const oj = await oiRes.value.json();
-    const row = oj?.data?.[0];
-    const oiUsd = Number(row?.oiUsd);
-    const oiCcy = Number(row?.oiCcy);
-    if (Number.isFinite(oiUsd) && oiUsd > 0) openInterestUsd = oiUsd;
-    if (Number.isFinite(oiCcy) && oiCcy > 0) openInterestCoin = oiCcy;
+    try {
+      const oj = await oiRes.value.json();
+      const row = oj?.data?.[0];
+      const oiUsd = Number(row?.oiUsd);
+      const oiCcy = Number(row?.oiCcy);
+      if (Number.isFinite(oiUsd) && oiUsd > 0) openInterestUsd = oiUsd;
+      if (Number.isFinite(oiCcy) && oiCcy > 0) openInterestCoin = oiCcy;
+    } catch {
+      // ignore malformed OI JSON
+    }
   }
 
   let longShortRatio = null;
   if (lsRes.status === 'fulfilled' && lsRes.value.ok) {
-    const lj = await lsRes.value.json();
-    const first = lj?.data?.[0];
-    const ratio = Array.isArray(first) ? Number(first[1]) : Number(first?.longShortRatio);
-    if (Number.isFinite(ratio) && ratio > 0) longShortRatio = ratio;
+    try {
+      const lj = await lsRes.value.json();
+      const first = Array.isArray(lj?.data) ? lj.data[0] : null;
+      const rawRatio = Array.isArray(first) ? first[1] : first?.longShortRatio;
+      const ratio =
+        rawRatio !== null && rawRatio !== undefined && String(rawRatio).trim() !== ''
+          ? Number(rawRatio)
+          : NaN;
+      if (Number.isFinite(ratio) && ratio > 0) longShortRatio = ratio;
+    } catch {
+      // gracefully leave longShortRatio as null for smaller caps / empty rubik responses
+    }
   }
 
   if (fundingRatePct === null && openInterestUsd === null && longShortRatio === null) {
@@ -131,42 +162,52 @@ async function fetchBinanceFuturesFallback({ symbol }) {
   };
 }
 
+async function fetchCoinDerivatives(item) {
+  try {
+    const okxData = await fetchOkxDerivativesForCoin(item);
+    if (okxData) return okxData;
+  } catch {
+    // fallback below
+  }
+  try {
+    return await fetchBinanceFuturesFallback(item);
+  } catch {
+    return null;
+  }
+}
+
 export default async function handler(req, res) {
   const isForce = String(req?.query?.force || '') === '1';
+  const scope = String(req?.query?.scope || 'major').trim().toLowerCase() === 'all' ? 'all' : 'major';
+  const targetSymbols = scope === 'all' ? ALL_SYMBOLS : MAJOR_SYMBOLS;
 
   const coins = {};
   const sourceSet = new Set();
 
-  const results = await Promise.all(
-    OKX_SYMBOLS.map(async (item) => {
-      try {
-        const okxData = await fetchOkxDerivativesForCoin(item);
-        if (okxData) return okxData;
-      } catch {
-        // fallback below
+  for (let i = 0; i < targetSymbols.length; i += BATCH_SIZE) {
+    if (i > 0) {
+      await sleep(BATCH_DELAY_MS);
+    }
+    const batch = targetSymbols.slice(i, i + BATCH_SIZE);
+    const results = await Promise.all(batch.map((item) => fetchCoinDerivatives(item)));
+    for (const data of results) {
+      if (data) {
+        coins[data.symbol] = data;
+        sourceSet.add(data.provider);
       }
-      try {
-        return await fetchBinanceFuturesFallback(item);
-      } catch {
-        return null;
-      }
-    })
-  );
-
-  for (const data of results) {
-    if (data) {
-      coins[data.symbol] = data;
-      sourceSet.add(data.provider);
     }
   }
 
   const sources = [...sourceSet];
+  const ok = Object.keys(coins).length > 0;
   res.setHeader(
     'Cache-Control',
-    isForce || sources.length === 0 ? 'no-store' : 's-maxage=300, stale-while-revalidate=600'
+    isForce || !ok ? 'no-store' : 'public, s-maxage=300, stale-while-revalidate=600'
   );
 
   return res.status(200).json({
+    ok,
+    scope,
     fetchedAt: new Date().toISOString(),
     sources,
     coins,

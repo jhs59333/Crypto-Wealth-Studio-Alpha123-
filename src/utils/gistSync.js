@@ -1,4 +1,4 @@
-import { DEFAULT_DISCIPLINE_TASKS } from '../data/marketSnapshot';
+import { DEFAULT_DISCIPLINE_TASKS } from '../data/marketSnapshot.js';
 
 export const GIST_CONFIG_KEY = 'cws_v17_gist_config';
 export const LOCAL_UPDATED_AT_KEY = 'cws_v17_local_updated_at';
@@ -75,6 +75,8 @@ export function collectLocalSyncPayload() {
   const accounts = safeParseJson(localStorage.getItem('cws_v17_alpha_accounts'), null);
   const activeAccount = localStorage.getItem('cws_v17_alpha_active_account') || 'acc-main';
   const alphaAutoBalance = localStorage.getItem('cws_v17_alpha_auto_balance') === 'true';
+  const utcCutoffRaw = localStorage.getItem('cws_v17_alpha_utc_cutoff');
+  const alphaUtcCutoff = utcCutoffRaw === null ? true : utcCutoffRaw === 'true';
   const simulatedFills = safeParseJson(localStorage.getItem('cws_v17_simulated_fills'), {});
   const portfolioState = safeParseJson(localStorage.getItem('cws_v17_portfolio_state'), null);
   const alertConfig = safeParseJson(localStorage.getItem('cws_v17_alert_config'), null);
@@ -94,6 +96,7 @@ export function collectLocalSyncPayload() {
       cws_v17_alpha_accounts: accounts,
       cws_v17_alpha_active_account: activeAccount,
       cws_v17_alpha_auto_balance: alphaAutoBalance,
+      cws_v17_alpha_utc_cutoff: alphaUtcCutoff,
       cws_v17_simulated_fills: simulatedFills,
       cws_v17_portfolio_state: portfolioState,
       cws_v17_alert_config: alertConfig,
@@ -125,6 +128,11 @@ export function applyCloudSyncData(cloudPayload) {
     }
     if (typeof d.cws_v17_alpha_auto_balance === 'boolean') {
       localStorage.setItem('cws_v17_alpha_auto_balance', String(d.cws_v17_alpha_auto_balance));
+    }
+    if (typeof d.cws_v17_alpha_utc_cutoff === 'boolean') {
+      localStorage.setItem('cws_v17_alpha_utc_cutoff', String(d.cws_v17_alpha_utc_cutoff));
+    } else if (d.cws_v17_alpha_utc_cutoff === 'true' || d.cws_v17_alpha_utc_cutoff === 'false') {
+      localStorage.setItem('cws_v17_alpha_utc_cutoff', d.cws_v17_alpha_utc_cutoff);
     }
     if (
       d.cws_v17_simulated_fills &&
@@ -352,6 +360,7 @@ export async function smartSyncWithGist(token, gistId) {
         cws_v17_alpha_accounts: cloudPayload?.data?.cws_v17_alpha_accounts,
         cws_v17_alpha_active_account: cloudPayload?.data?.cws_v17_alpha_active_account,
         cws_v17_alpha_auto_balance: cloudPayload?.data?.cws_v17_alpha_auto_balance,
+        cws_v17_alpha_utc_cutoff: cloudPayload?.data?.cws_v17_alpha_utc_cutoff,
       },
     });
     await pushToGist(token, cleanId);
