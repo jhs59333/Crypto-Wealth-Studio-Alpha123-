@@ -1,11 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { BarChart3, Brain, Coins, LayoutDashboard, LineChart, Wallet } from 'lucide-react';
+import { Coins, LayoutDashboard, LineChart, Wallet } from 'lucide-react';
 import HeaderAndRadar from './components/HeaderAndRadar';
 import OverviewTab from './components/OverviewTab';
 import WealthLedgerTab from './components/WealthLedgerTab';
 import MarketStructureTab from './components/MarketStructureTab';
-import MacroEtfTab from './components/MacroEtfTab';
-import MultiAgentTab from './components/MultiAgentTab';
 import AlphaLedgerTab from './components/AlphaLedgerTab';
 import CloudSyncModal from './components/CloudSyncModal';
 import { COINS_CONFIG } from './data/marketSnapshot';
@@ -38,12 +36,22 @@ import {
 
 const TABS = [
   { id: 'overview', label: '總覽 × 掛單', icon: LayoutDashboard },
-  { id: 'wealth', label: '資產 × 止盈', icon: Wallet },
-  { id: 'market', label: '技術 × 圖譜', icon: LineChart },
-  { id: 'macro', label: '總經 × ETF', icon: BarChart3 },
-  { id: 'agents', label: '4-Agent 智庫', icon: Brain },
+  { id: 'wealth', label: '資產 × 止盈流水', icon: Wallet },
   { id: 'alpha', label: 'Alpha 記帳', icon: Coins },
+  { id: 'market', label: '技術結構 × 即時總經', icon: LineChart },
 ];
+
+const VALID_TAB_IDS = new Set(TABS.map((t) => t.id));
+
+function normalizeThemeId(rawTheme) {
+  return rawTheme === 'paper' ? 'paper' : 'cyber';
+}
+
+function normalizeTabId(rawTab) {
+  if (rawTab === 'macro') return 'market';
+  if (rawTab === 'agents') return 'overview';
+  return VALID_TAB_IDS.has(rawTab) ? rawTab : 'overview';
+}
 
 const WS_NODES = [
   'wss://stream.binance.com:9443/stream?streams=',
@@ -153,13 +161,13 @@ export default function App() {
       localStorage.setItem('cws_v17_theme', 'cyber');
       return 'cyber';
     }
-    return localStorage.getItem('cws_v17_theme') || 'cyber';
+    return normalizeThemeId(localStorage.getItem('cws_v17_theme'));
   });
   const [privacyMode, setPrivacyMode] = useState(() => {
     return localStorage.getItem('cws_v17_privacy_mode') === 'true';
   });
   const [activeTab, setActiveTab] = useState(() => {
-    return localStorage.getItem('cws_v17_active_tab') || 'overview';
+    return normalizeTabId(localStorage.getItem('cws_v17_active_tab'));
   });
   const [prices, setPrices] = useState(buildInitialPrices);
   const [priceFlashes, setPriceFlashes] = useState({});
@@ -219,7 +227,7 @@ export default function App() {
     const onCloudApplied = (evt) => {
       const d = evt.detail || {};
       if (typeof d.cws_v17_theme === 'string' && d.cws_v17_theme) {
-        setTheme(d.cws_v17_theme);
+        setTheme(normalizeThemeId(d.cws_v17_theme));
       }
       if (typeof d.cws_v17_privacy_mode === 'boolean') {
         setPrivacyMode(d.cws_v17_privacy_mode);
@@ -664,7 +672,6 @@ export default function App() {
     localStorage.removeItem('cws_v17_derivatives_all_cache');
     localStorage.removeItem('cws_v17_derivatives_all_at');
     localStorage.removeItem('cws_v17_klines_cache');
-    localStorage.removeItem('cws_v17_measured_betas');
     const fresh = {};
     for (const c of COINS_CONFIG) {
       fresh[c.symbol] = {
@@ -759,16 +766,6 @@ export default function App() {
               privacyMode={privacyMode}
               currencyPrefs={currencyPrefs}
               onJumpToOverview={() => setActiveTab('overview')}
-            />
-          )}
-          {activeTab === 'macro' && (
-            <MacroEtfTab prices={prices} privacyMode={privacyMode} />
-          )}
-          {activeTab === 'agents' && (
-            <MultiAgentTab
-              prices={prices}
-              privacyMode={privacyMode}
-              currencyPrefs={currencyPrefs}
             />
           )}
           {activeTab === 'alpha' && (

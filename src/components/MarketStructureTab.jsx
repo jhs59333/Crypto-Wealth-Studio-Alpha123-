@@ -2,52 +2,80 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity,
   AlertTriangle,
-  CheckCircle2,
+  Check,
+  Copy,
   Flame,
+  Globe,
   Layers,
   LineChart,
-  Plus,
   RefreshCw,
   SlidersHorizontal,
-  TrendingUp,
-  Zap,
 } from 'lucide-react';
-import {
-  analyzeCoinStructure,
-  buildOfflinePreviewCandles,
-  calcNormalizedRatioSeries,
-  calcSMA,
-} from '../utils/taMetrics';
-import {
-  PORTFOLIO_UPDATED_EVENT,
-  getDefaultExchangeForSymbol,
-  readPortfolioState,
-  savePortfolioState,
-} from '../utils/portfolioStore';
-import { formatMoney } from '../utils/currencyStore';
-import { CLOUD_APPLIED_EVENT, notifyLocalDataChanged } from '../utils/gistSync';
-import { COINS_CONFIG } from '../data/marketSnapshot';
+import { analyzeCoinStructure, calcSMA } from '../utils/taMetrics';
+import { PORTFOLIO_UPDATED_EVENT, readPortfolioState } from '../utils/portfolioStore';
+import { CLOUD_APPLIED_EVENT } from '../utils/gistSync';
+import { COINS_CONFIG, ETF_AND_ONCHAIN, MACRO_ANCHORS } from '../data/marketSnapshot';
 
 const KLINES_CACHE_KEY = 'cws_v17_klines_cache';
 const KLINES_TTL_MS = 5 * 60 * 1000;
 const DERIV_ALL_CACHE_KEY = 'cws_v17_derivatives_all_cache';
 const DERIV_ALL_AT_KEY = 'cws_v17_derivatives_all_at';
 const DERIV_TTL_MS = 5 * 60 * 1000;
-const MEASURED_BETAS_KEY = 'cws_v17_measured_betas';
+const MACRO_CACHE_TIME_KEY = 'cws_v17_macro_live_at';
+const MACRO_CACHE_DATA_KEY = 'cws_v17_macro_live_cache';
+const MACRO_TTL_MS = 60 * 60 * 1000;
 
-const ALT_COINS = ['ETH', 'ONDO', 'HBAR', 'LINK', 'ADA'];
-const ALT_LINE_COLORS = {
-  ETH: '#38bdf8',
-  ONDO: '#a855f7',
-  HBAR: '#34d399',
-  LINK: '#f59e0b',
-  ADA: '#fb7185',
+const FNG_ZH_MAP = {
+  'Extreme Fear': '極度恐慌',
+  Fear: '恐慌',
+  Neutral: '中性',
+  Greed: '貪婪',
+  'Extreme Greed': '極度貪婪',
 };
 
 const COIN_MAP = Object.fromEntries(COINS_CONFIG.map((c) => [c.symbol, c]));
 
-function maskValue(privacyMode, text) {
-  return privacyMode ? '•••••' : text;
+function getFearGreedTone(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return { color: 'var(--warning)', label: '極度恐慌' };
+  if (n <= 24) return { color: 'var(--negative)', label: '極度恐慌' };
+  if (n <= 44) return { color: 'var(--warning)', label: '恐慌' };
+  if (n <= 55) return { color: 'var(--info)', label: '中性' };
+  if (n <= 74) return { color: 'var(--positive)', label: '貪婪' };
+  return { color: 'var(--positive)', label: '極度貪婪' };
+}
+
+function FearGreedSparkline({ history }) {
+  if (!Array.isArray(history) || history.length < 2) return null;
+  const w = 220;
+  const h = 36;
+  const coords = history.map((pt, idx) => ({
+    ...pt,
+    x: 4 + (idx / (history.length - 1)) * (w - 8),
+    y: h - 4 - (Math.max(0, Math.min(100, Number(pt.value))) / 100) * (h - 8),
+  }));
+  const pathD = coords
+    .map((c, idx) => `${idx === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`)
+    .join(' ');
+  const vals = history.map((x) => Number(x.value));
+  return (
+    <div className="pt-1 space-y-0.5">
+      <div className="flex justify-between font-num text-[10px]" style={{ color: 'var(--text-muted)' }}>
+        <span>30D 區間：{Math.min(...vals)}～{Math.max(...vals)}</span>
+        <span>{history[0].date} → {history[history.length - 1].date}</span>
+      </div>
+      <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-8 overflow-visible">
+        <path
+          d={pathD}
+          fill="none"
+          stroke="var(--accent)"
+          strokeWidth="1.6"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+    </div>
+  );
 }
 
 function normalizeCandleList(raw) {
@@ -179,8 +207,6 @@ function writeKlinesCacheEntry(bar, entry) {
 
 export default function MarketStructureTab({
   prices,
-  privacyMode,
-  currencyPrefs,
   onJumpToOverview,
 }) {
   const [portfolio, setPortfolio] = useState(readPortfolioState);
@@ -192,52 +218,22 @@ export default function MarketStructureTab({
 
   const [klinesByBar, setKlinesByBar] = useState({ '1D': null, '4H': null });
   const [klinesLoading, setKlinesLoading] = useState(false);
+  const [klinesError, setKlinesError] = useState('');
 
   const [derivatives, setDerivatives] = useState(null);
   const [derivMeta, setDerivMeta] = useState({ status: 'idle', timeLabel: '', sources: [] });
 
-  const [betasMeta, setBetasMeta] = useState(() => {
-    try {
-      const raw = localStorage.getItem(MEASURED_BETAS_KEY);
-      return raw ? JSON.parse(raw) : null;
-    } catch {
-      return null;
-    }
-  });
+  const [liveMacro, setLiveMacro] = useState(null);
+  const [macroSyncMeta, setMacroSyncMeta] = useState({ status: 'fallback', timeLabel: '' });
 
-  // Hover states for Section 1 and Section 4A SVGs
+  // Hover & support copy state
   const [hoverIdx, setHoverIdx] = useState(null);
-  const [ratioHoverIdx, setRatioHoverIdx] = useState(null);
-  const [enabledAlts, setEnabledAlts] = useState({
-    ETH: true,
-    ONDO: true,
-    HBAR: true,
-    LINK: true,
-    ADA: true,
-  });
-
-  // Section 2 inline order form state
-  const [orderDraft, setOrderDraft] = useState({
-    symbol: 'BTC',
-    exchange: getDefaultExchangeForSymbol('BTC'),
-    limitPrice: '',
-    inputMode: 'usd', // 'usd' | 'qty'
-    amountValue: '250',
-    label: '',
-    note: '',
-  });
-  const [orderToast, setOrderToast] = useState('');
+  const [copiedSupportId, setCopiedSupportId] = useState('');
 
   const pricesRef = useRef(prices);
   pricesRef.current = prices;
   const klinesByBarRef = useRef(klinesByBar);
   klinesByBarRef.current = klinesByBar;
-
-  const getLivePrice = useCallback((sym) => {
-    const p = Number(pricesRef.current?.[sym]?.price);
-    if (Number.isFinite(p) && p > 0) return p;
-    return COIN_MAP[sym]?.fallbackPrice || 0;
-  }, []);
 
   // Sync portfolio & cloud events
   useEffect(() => {
@@ -250,125 +246,169 @@ export default function MarketStructureTab({
     };
   }, []);
 
-  const buildFallbackCoinsMap = useCallback(
-    (count = 90) => {
-      const coins = {};
+  const fetchKlines = useCallback(async (targetBar, force = false) => {
+    if (!force) {
+      const cached = readKlinesCacheEntry(targetBar);
+      if (cached) {
+        setKlinesError('');
+        setKlinesByBar((prev) => ({ ...prev, [targetBar]: cached }));
+        return cached;
+      }
+    }
+
+    setKlinesLoading(true);
+    setKlinesError('');
+    try {
+      const url = `/api/klines-live?bar=${encodeURIComponent(targetBar)}&limit=90${force ? '&force=1' : ''}`;
+      const res = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(7000) });
+      const ct = res.headers.get('content-type') || '';
+      if (!res.ok || !ct.includes('application/json')) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const json = await res.json();
+      const btcCandles = normalizeCandleList(json?.coins?.BTC?.candles);
+      if (!json || json.ok === false || btcCandles.length < 5) {
+        throw new Error('暫無法取得完整即時 K 線資料');
+      }
+
+      const mergedCoins = {};
       for (const c of COINS_CONFIG) {
-        const refPrice = getLivePrice(c.symbol);
-        const generated = normalizeCandleList(buildOfflinePreviewCandles(c.symbol, refPrice, count));
-        coins[c.symbol] = {
+        const item = json.coins?.[c.symbol];
+        const candles = normalizeCandleList(item?.candles);
+        mergedCoins[c.symbol] = {
           symbol: c.symbol,
-          provider: 'Offline Preview',
-          isFallback: true,
-          candles: generated,
+          provider: item?.provider || 'OKX/Binance',
+          candles,
         };
       }
-      return coins;
-    },
-    [getLivePrice]
-  );
 
-  const persistMeasuredBetas = useCallback(
-    (dailyCoins) => {
-      const btcCandles = normalizeCandleList(dailyCoins?.BTC?.candles);
-      if (btcCandles.length < 10) return;
-      const betas = { BTC: 1.0 };
-      for (const c of COINS_CONFIG) {
-        if (c.symbol === 'BTC') continue;
-        const candles = normalizeCandleList(dailyCoins?.[c.symbol]?.candles);
-        const curP = getLivePrice(c.symbol);
-        const struct = analyzeCoinStructure(candles, btcCandles, curP);
-        if (Number.isFinite(struct?.beta30d)) {
-          betas[c.symbol] = Number(struct.beta30d.toFixed(3));
-        }
-      }
-      const payload = { updatedAt: new Date().toISOString(), betas };
+      const entry = {
+        fetchedAtMs: Date.now(),
+        fetchedAt: json.fetchedAt || new Date().toISOString(),
+        coins: mergedCoins,
+      };
+      writeKlinesCacheEntry(targetBar, entry);
+      setKlinesByBar((prev) => ({ ...prev, [targetBar]: entry }));
+      return entry;
+    } catch {
+      setKlinesError('暫無即時 K 線數據（請確認網路連線或稍後重試）');
+      return null;
+    } finally {
+      setKlinesLoading(false);
+    }
+  }, []);
+
+  const fetchLiveMacro = useCallback(async (force = false) => {
+    const nowMs = Date.now();
+    const cachedAtRaw = Number(localStorage.getItem(MACRO_CACHE_TIME_KEY) || '0');
+    const cachedRaw = localStorage.getItem(MACRO_CACHE_DATA_KEY);
+    if (!force && cachedAtRaw > 0 && nowMs - cachedAtRaw < MACRO_TTL_MS && cachedRaw) {
       try {
-        localStorage.setItem(MEASURED_BETAS_KEY, JSON.stringify(payload));
-        window.dispatchEvent(new CustomEvent('cws-betas-updated', { detail: payload }));
+        const parsed = JSON.parse(cachedRaw);
+        if (parsed && (parsed.fearGreed || parsed.stablecoins || parsed.anchors)) {
+          setLiveMacro(parsed);
+          setMacroSyncMeta({ status: 'cached-hourly', timeLabel: fmtTimeClock(cachedAtRaw) });
+          return;
+        }
       } catch {
-        // ignore storage quota errors
+        // ignore parse failure
       }
-      setBetasMeta(payload);
-    },
-    [getLivePrice]
-  );
+    }
 
-  const fetchKlines = useCallback(
-    async (targetBar, force = false) => {
-      if (!force) {
-        const cached = readKlinesCacheEntry(targetBar);
-        if (cached) {
-          setKlinesByBar((prev) => ({ ...prev, [targetBar]: cached }));
-          if (targetBar === '1D' && !cached.isFallback) {
-            persistMeasuredBetas(cached.coins);
-          }
-          return cached;
-        }
-      }
+    setMacroSyncMeta((prev) => ({ ...prev, status: 'loading' }));
+    let payload = null;
 
-      setKlinesLoading(true);
-      try {
-        const url = `/api/klines-live?bar=${encodeURIComponent(targetBar)}&limit=90${force ? '&force=1' : ''}`;
-        const res = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(7000) });
-        const ct = res.headers.get('content-type') || '';
-        if (!res.ok || !ct.includes('application/json')) {
-          throw new Error(`HTTP ${res.status}`);
-        }
+    try {
+      const endpoint = force ? '/api/macro-live?force=1' : '/api/macro-live';
+      const res = await fetch(endpoint, { cache: 'no-store', signal: AbortSignal.timeout(6500) });
+      const ct = res.headers.get('content-type') || '';
+      if (res.ok && ct.includes('application/json')) {
         const json = await res.json();
-        const btcCandles = normalizeCandleList(json?.coins?.BTC?.candles);
-        if (!json || json.ok === false || btcCandles.length < 5) {
-          throw new Error('Incomplete klines payload');
+        if (json?.fearGreed || json?.stablecoins || json?.anchors) {
+          payload = json;
         }
+      }
+    } catch {
+      // fallback directly in browser when running local Vite dev
+    }
 
-        const mergedCoins = {};
-        for (const c of COINS_CONFIG) {
-          const item = json.coins?.[c.symbol];
-          const candles = normalizeCandleList(item?.candles);
-          if (candles.length >= 5) {
-            mergedCoins[c.symbol] = {
-              symbol: c.symbol,
-              provider: item.provider || 'OKX/Binance',
-              isFallback: false,
-              candles,
-            };
-          } else {
-            mergedCoins[c.symbol] = {
-              symbol: c.symbol,
-              provider: 'Offline Preview',
-              isFallback: true,
-              candles: normalizeCandleList(buildOfflinePreviewCandles(c.symbol, getLivePrice(c.symbol), 90)),
+    if (!payload) {
+      try {
+        const [fngRes, llamaRes] = await Promise.allSettled([
+          fetch('https://api.alternative.me/fng/?limit=30', { signal: AbortSignal.timeout(5500) }),
+          fetch('https://stablecoins.llama.fi/stablecoins?includePrices=false', { signal: AbortSignal.timeout(5500) }),
+        ]);
+
+        let fearGreed = null;
+        if (fngRes.status === 'fulfilled' && fngRes.value.ok) {
+          const fj = await fngRes.value.json();
+          const rows = Array.isArray(fj?.data) ? fj.data : [];
+          if (rows.length > 0) {
+            const val = Number(rows[0].value);
+            const prev = rows[1] ? Number(rows[1].value) : null;
+            const cls = String(rows[0].value_classification || '');
+            const history30 = rows
+              .slice(0, 30)
+              .reverse()
+              .map((r) => ({
+                date: r?.timestamp ? new Date(Number(r.timestamp) * 1000).toISOString().slice(5, 10) : '',
+                value: Number(r?.value),
+                classification: String(r?.value_classification || ''),
+              }))
+              .filter((x) => Number.isFinite(x.value));
+            fearGreed = {
+              value: Number.isFinite(val) ? val : null,
+              prevValue: Number.isFinite(prev) ? prev : null,
+              delta: Number.isFinite(val) && Number.isFinite(prev) ? val - prev : null,
+              classification: cls,
+              zhLabel: FNG_ZH_MAP[cls] || cls,
+              history30,
             };
           }
         }
 
-        const entry = {
-          fetchedAtMs: Date.now(),
-          fetchedAt: json.fetchedAt || new Date().toISOString(),
-          isFallback: false,
-          coins: mergedCoins,
-        };
-        writeKlinesCacheEntry(targetBar, entry);
-        setKlinesByBar((prev) => ({ ...prev, [targetBar]: entry }));
-        if (targetBar === '1D') {
-          persistMeasuredBetas(mergedCoins);
+        let stablecoins = null;
+        if (llamaRes.status === 'fulfilled' && llamaRes.value.ok) {
+          const lj = await llamaRes.value.json();
+          const assets = Array.isArray(lj?.peggedAssets) ? lj.peggedAssets : [];
+          const usdt = assets.find((a) => a.symbol === 'USDT');
+          const usdc = assets.find((a) => a.symbol === 'USDC');
+          if (usdt?.circulating?.peggedUSD) {
+            const usdtB = Number(usdt.circulating.peggedUSD) / 1e9;
+            const prevW = Number(usdt.circulatingPrevWeek?.peggedUSD || 0) / 1e9;
+            const prevM = Number(usdt.circulatingPrevMonth?.peggedUSD || 0) / 1e9;
+            const d7 = prevW > 0 ? usdtB - prevW : null;
+            const d30 = prevM > 0 ? usdtB - prevM : null;
+            const parts = [
+              d7 !== null ? `7D ${d7 >= 0 ? '+' : ''}${d7.toFixed(2)}B` : '',
+              d30 !== null ? `30D ${d30 >= 0 ? '+' : ''}${d30.toFixed(2)}B` : '',
+            ].filter(Boolean);
+            stablecoins = {
+              usdtB,
+              usdcB: usdc?.circulating?.peggedUSD ? Number(usdc.circulating.peggedUSD) / 1e9 : null,
+              usdtFormatted: `$${usdtB.toFixed(2)}B${parts.length > 0 ? ` (${parts.join(' / ')})` : ''}`,
+            };
+          }
         }
-        return entry;
+
+        if (fearGreed || stablecoins) {
+          payload = { fetchedAt: new Date(nowMs).toISOString(), fearGreed, stablecoins, anchors: null };
+        }
       } catch {
-        const fallbackEntry = {
-          fetchedAtMs: Date.now(),
-          fetchedAt: new Date().toISOString(),
-          isFallback: true,
-          coins: buildFallbackCoinsMap(90),
-        };
-        setKlinesByBar((prev) => ({ ...prev, [targetBar]: fallbackEntry }));
-        return fallbackEntry;
-      } finally {
-        setKlinesLoading(false);
+        // ignore fallback errors
       }
-    },
-    [buildFallbackCoinsMap, getLivePrice, persistMeasuredBetas]
-  );
+    }
+
+    if (payload && (payload.fearGreed || payload.stablecoins || payload.anchors)) {
+      setLiveMacro(payload);
+      localStorage.setItem(MACRO_CACHE_TIME_KEY, String(nowMs));
+      localStorage.setItem(MACRO_CACHE_DATA_KEY, JSON.stringify(payload));
+      setMacroSyncMeta({ status: 'live-synced', timeLabel: fmtTimeClock(nowMs) });
+    } else {
+      setLiveMacro(null);
+      setMacroSyncMeta({ status: 'fallback', timeLabel: '' });
+    }
+  }, []);
 
   const fetchDerivativesAll = useCallback(async (force = false) => {
     const nowMs = Date.now();
@@ -418,7 +458,7 @@ export default function MarketStructureTab({
     }
   }, []);
 
-  // Load klines for active bar (and always ensure 1D is loaded for 30D Betas & matrix)
+  // Load klines for active bar
   useEffect(() => {
     fetchKlines(bar, false);
     if (bar !== '1D' && !klinesByBarRef.current['1D']) {
@@ -426,38 +466,29 @@ export default function MarketStructureTab({
     }
   }, [bar, fetchKlines]);
 
-  // Load 6-coin derivatives on mount and refresh every 5 min
+  // Load live macro & 6-coin derivatives on mount and refresh periodically
   useEffect(() => {
+    fetchLiveMacro(false);
     fetchDerivativesAll(false);
     const timer = setInterval(() => {
+      fetchLiveMacro(false);
       fetchDerivativesAll(false);
     }, DERIV_TTL_MS);
     return () => clearInterval(timer);
-  }, [fetchDerivativesAll]);
+  }, [fetchLiveMacro, fetchDerivativesAll]);
 
   // Reset hover index when symbol or timeframe changes
   useEffect(() => {
     setHoverIdx(null);
-    setRatioHoverIdx(null);
   }, [selectedSymbol, bar]);
 
   const activeDataset = klinesByBar[bar];
   const dailyDataset = klinesByBar['1D'] || activeDataset;
-  const isOfflinePreview = Boolean(activeDataset?.isFallback);
 
   const activeCandles = useMemo(() => {
     const raw = activeDataset?.coins?.[selectedSymbol]?.candles;
-    const list = normalizeCandleList(raw);
-    if (list.length > 0) return list;
-    return normalizeCandleList(buildOfflinePreviewCandles(selectedSymbol, getLivePrice(selectedSymbol), 90));
-  }, [activeDataset, selectedSymbol, getLivePrice]);
-
-  const activeBtcCandles = useMemo(() => {
-    const raw = activeDataset?.coins?.BTC?.candles;
-    const list = normalizeCandleList(raw);
-    if (list.length > 0) return list;
-    return normalizeCandleList(buildOfflinePreviewCandles('BTC', getLivePrice('BTC'), 90));
-  }, [activeDataset, getLivePrice]);
+    return normalizeCandleList(raw);
+  }, [activeDataset, selectedSymbol]);
 
   const selectedLivePrice = useMemo(() => {
     const p = Number(prices?.[selectedSymbol]?.price);
@@ -469,8 +500,8 @@ export default function MarketStructureTab({
   }, [prices, selectedSymbol, activeCandles]);
 
   const selectedStructure = useMemo(
-    () => analyzeCoinStructure(activeCandles, activeBtcCandles, selectedLivePrice),
-    [activeCandles, activeBtcCandles, selectedLivePrice]
+    () => analyzeCoinStructure(activeCandles, selectedLivePrice),
+    [activeCandles, selectedLivePrice]
   );
 
   // MA series for chart
@@ -676,73 +707,21 @@ export default function MarketStructureTab({
       ? ((activeHoverCandle.candle.close - selectedAvgPrice) / selectedAvgPrice) * 100
       : null;
 
-  // Section 2 handlers: prefill & submit order
+  // Section 2 handlers: copy support price
   const handleSelectCoin = (sym) => {
     setSelectedSymbol(sym);
-    setOrderDraft((prev) => ({
-      ...prev,
-      symbol: sym,
-      exchange: getDefaultExchangeForSymbol(sym),
-      limitPrice: '',
-      label: '',
-    }));
   };
 
-  const handleApplySupportPill = (sup) => {
+  const handleCopySupport = (sup) => {
     const decimals = COIN_MAP[selectedSymbol]?.decimals ?? 2;
     const rounded = Number(sup.price).toFixed(selectedSymbol === 'BTC' ? 0 : decimals);
-    setOrderDraft((prev) => ({
-      ...prev,
-      symbol: selectedSymbol,
-      exchange: getDefaultExchangeForSymbol(selectedSymbol),
-      limitPrice: rounded,
-      label: `${selectedSymbol} ${sup.label}接針`,
-      note: `技術結構自動帶入 (${sup.label})`,
-    }));
-  };
-
-  const orderPreview = useMemo(() => {
-    const price = Number(orderDraft.limitPrice);
-    const amt = Number(orderDraft.amountValue);
-    if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(amt) || amt <= 0) {
-      return { valid: false, qty: 0, usdCost: 0 };
-    }
-    if (orderDraft.inputMode === 'usd') {
-      const qty = Number((amt / price).toFixed(6));
-      return { valid: qty > 0, qty, usdCost: amt };
-    }
-    const usdCost = amt * price;
-    return { valid: usdCost > 0, qty: amt, usdCost };
-  }, [orderDraft]);
-
-  const handleCreateDeepOrder = (e) => {
-    e.preventDefault();
-    const limitPrice = Number(orderDraft.limitPrice);
-    if (!Number.isFinite(limitPrice) || limitPrice <= 0 || !orderPreview.valid) return;
-    const sym = orderDraft.symbol;
-    const latest = readPortfolioState();
-    const newOrder = {
-      id: `custom-${sym.toLowerCase()}-${Date.now()}`,
-      symbol: sym,
-      exchange: orderDraft.exchange === 'okx' ? 'okx' : 'binance',
-      label: orderDraft.label.trim() || `${sym} 支撐位限價單`,
-      limitPrice,
-      qty: orderPreview.qty,
-      note: orderDraft.note.trim() || '技術圖譜快速下單',
-    };
-    const next = savePortfolioState({
-      ...latest,
-      deepWaterOrders: [...(Array.isArray(latest.deepWaterOrders) ? latest.deepWaterOrders : []), newOrder],
-    });
-    setPortfolio(next);
-    notifyLocalDataChanged();
-    setOrderToast(`已新增「${newOrder.label}」至深水限價單（${sym} @ ${fmtPrice(limitPrice, COIN_MAP[sym]?.decimals || 2)}）`);
-    setOrderDraft((prev) => ({ ...prev, label: '', note: '' }));
+    navigator.clipboard?.writeText(rounded)?.catch(() => {});
+    setCopiedSupportId(`${selectedSymbol}-${sup.id || sup.label}`);
+    setTimeout(() => setCopiedSupportId(''), 1800);
   };
 
   // Section 3: 6-Coin Matrix (always computed from 1D daily structure when available)
   const matrixRows = useMemo(() => {
-    const btcDaily = normalizeCandleList(dailyDataset?.coins?.BTC?.candles);
     const orders = Array.isArray(portfolio?.deepWaterOrders) ? portfolio.deepWaterOrders : [];
     const filledMap = portfolio?.realFilledOrderIds || {};
 
@@ -752,12 +731,8 @@ export default function MarketStructureTab({
       const change24h = Number.isFinite(Number(prices?.[sym]?.change24h))
         ? Number(prices[sym].change24h)
         : cfg.fallbackChange24h;
-      const rawCandles = normalizeCandleList(dailyDataset?.coins?.[sym]?.candles);
-      const candles =
-        rawCandles.length > 0
-          ? rawCandles
-          : normalizeCandleList(buildOfflinePreviewCandles(sym, liveP, 90));
-      const struct = analyzeCoinStructure(candles, btcDaily.length ? btcDaily : candles, liveP);
+      const candles = normalizeCandleList(dailyDataset?.coins?.[sym]?.candles);
+      const struct = analyzeCoinStructure(candles, liveP);
 
       const unfilled = orders
         .filter((o) => o.symbol === sym && !filledMap[o.id] && Number(o.limitPrice) > 0)
@@ -777,95 +752,36 @@ export default function MarketStructureTab({
     });
   }, [dailyDataset, prices, portfolio]);
 
-  // Section 4A: Alt/BTC Normalized Ratio Series
-  const ratioChartData = useMemo(() => {
-    const seriesByAlt = {};
-    let minPct = 0;
-    let maxPct = 0;
-    let maxLen = 0;
+  const selectedMatrixRow = useMemo(
+    () => matrixRows.find((r) => r.cfg.symbol === selectedSymbol) || null,
+    [matrixRows, selectedSymbol]
+  );
 
-    for (const sym of ALT_COINS) {
-      if (!enabledAlts[sym]) continue;
-      const altCandles = normalizeCandleList(activeDataset?.coins?.[sym]?.candles);
-      const safeAlt =
-        altCandles.length > 0
-          ? altCandles
-          : normalizeCandleList(buildOfflinePreviewCandles(sym, getLivePrice(sym), 90));
-      const pts = calcNormalizedRatioSeries(safeAlt, activeBtcCandles);
-      if (pts.length > 0) {
-        seriesByAlt[sym] = pts;
-        maxLen = Math.max(maxLen, pts.length);
-        for (const p of pts) {
-          if (Number.isFinite(p.changePct)) {
-            minPct = Math.min(minPct, p.changePct);
-            maxPct = Math.max(maxPct, p.changePct);
-          }
-        }
-      }
-    }
-
-    const span = Math.max(maxPct - minPct, 2);
-    const padMin = minPct - span * 0.1;
-    const padMax = maxPct + span * 0.1;
-    const W = 920;
-    const H = 250;
-    const PAD = { top: 18, right: 64, bottom: 28, left: 16 };
-    const plotW = W - PAD.left - PAD.right;
-    const plotH = H - PAD.top - PAD.bottom;
-
-    const xForIdx = (idx, len) => {
-      if (len <= 1) return PAD.left + plotW / 2;
-      return PAD.left + (idx / (len - 1)) * plotW;
-    };
-    const yForPct = (pct) => PAD.top + ((padMax - pct) / Math.max(1e-6, padMax - padMin)) * plotH;
-
-    const paths = {};
-    for (const sym of Object.keys(seriesByAlt)) {
-      const pts = seriesByAlt[sym];
-      paths[sym] = pts
-        .map((p, i) => `${i === 0 ? 'M' : 'L'} ${xForIdx(i, pts.length).toFixed(1)} ${yForPct(p.changePct).toFixed(1)}`)
-        .join(' ');
-    }
-
-    const yTicks = Array.from({ length: 5 }, (_, i) => {
-      const pct = padMax - (i / 4) * (padMax - padMin);
-      return { pct, y: yForPct(pct) };
+  // Macro Pulse merged values
+  const fearGreedValue = liveMacro?.fearGreed?.value ?? ETF_AND_ONCHAIN.fearGreedIndex;
+  const fngTone = getFearGreedTone(fearGreedValue);
+  const fearGreedText = liveMacro?.fearGreed
+    ? `${liveMacro.fearGreed.zhLabel} (${liveMacro.fearGreed.classification}${
+        Number.isFinite(liveMacro.fearGreed.delta)
+          ? `，較昨日 ${liveMacro.fearGreed.delta >= 0 ? '+' : ''}${liveMacro.fearGreed.delta}`
+          : ''
+      })`
+    : ETF_AND_ONCHAIN.fearGreedLabel;
+  const usdtSupplyText = liveMacro?.stablecoins?.usdtFormatted ?? ETF_AND_ONCHAIN.usdtSupply;
+  const mergedAnchors = useMemo(() => {
+    const liveMap = liveMacro?.anchors || {};
+    return MACRO_ANCHORS.map((a) => {
+      const live = liveMap[a.id];
+      if (!live) return { ...a, isLive: false };
+      return {
+        ...a,
+        value: live.value || a.value,
+        change: live.change || a.change,
+        positive: typeof live.positive === 'boolean' ? live.positive : a.positive,
+        isLive: true,
+      };
     });
-
-    const refPts = Object.values(seriesByAlt)[0] || [];
-    const xTickIndices = [];
-    if (refPts.length > 0) {
-      const step = Math.max(1, Math.floor((refPts.length - 1) / 5));
-      for (let i = 0; i < refPts.length; i += step) xTickIndices.push(i);
-      if (xTickIndices[xTickIndices.length - 1] !== refPts.length - 1) {
-        xTickIndices.push(refPts.length - 1);
-      }
-    }
-
-    return {
-      W,
-      H,
-      PAD,
-      plotW,
-      plotH,
-      seriesByAlt,
-      paths,
-      yTicks,
-      xTickIndices,
-      refPts,
-      maxLen,
-      zeroY: yForPct(0),
-      xForIdx,
-      yForPct,
-    };
-  }, [activeDataset, activeBtcCandles, enabledAlts, getLivePrice]);
-
-  const activeHoverRatioIdx =
-    ratioHoverIdx !== null && ratioHoverIdx < ratioChartData.maxLen
-      ? ratioHoverIdx
-      : ratioChartData.maxLen > 0
-      ? ratioChartData.maxLen - 1
-      : null;
+  }, [liveMacro]);
 
   const coinDecimals = COIN_MAP[selectedSymbol]?.decimals ?? 2;
   const rsiBadge = getRsiBadge(selectedStructure?.rsi14);
@@ -879,9 +795,9 @@ export default function MarketStructureTab({
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-base sm:text-lg font-bold flex items-center gap-2">
                 <LineChart className="w-5 h-5" style={{ color: 'var(--accent)' }} />
-                技術結構 × 支撐伏擊 × 永續合約風控雷達
+                技術結構 × 即時總經 × 永續風控雷達
               </h2>
-              {isOfflinePreview ? (
+              {klinesError ? (
                 <span
                   className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold border"
                   style={{
@@ -890,9 +806,9 @@ export default function MarketStructureTab({
                     borderColor: 'rgba(245, 158, 11, 0.35)',
                   }}
                 >
-                  <AlertTriangle className="w-3 h-3" /> 離線預覽模式
+                  <AlertTriangle className="w-3 h-3" /> K 線暫無連線
                 </span>
-              ) : (
+              ) : activeCandles.length > 0 ? (
                 <span
                   className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border"
                   style={{
@@ -903,22 +819,10 @@ export default function MarketStructureTab({
                 >
                   <Activity className="w-3 h-3" /> K線即時同步 ({bar} · {fmtTimeClock(activeDataset?.fetchedAtMs) || 'LIVE'})
                 </span>
-              )}
-              {betasMeta?.updatedAt && (
-                <span
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold border"
-                  style={{
-                    color: 'var(--info)',
-                    backgroundColor: 'var(--accent-soft)',
-                    borderColor: 'var(--border-subtle)',
-                  }}
-                >
-                  <Zap className="w-3 h-3" /> 30D Beta 已同步至 4-Agent
-                </span>
-              )}
+              ) : null}
             </div>
             <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>
-              整合 6 幣 K 線均線、持有均價與深水掛單戰術疊圖、支撐位一鍵掛單、30D 實測 Beta 矩陣與永續資金費率雷達。
+              整合 6 幣 K 線均線與掛單疊圖、支撐價一鍵複製、零人工維護即時美股／F&G／穩定幣脈動與 6 幣合約費率雷達。
             </p>
           </div>
 
@@ -930,7 +834,16 @@ export default function MarketStructureTab({
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold cws-elevated hover:opacity-90 disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${klinesLoading ? 'animate-spin' : ''}`} />
-              {isOfflinePreview ? '重試 K 線連線' : '刷新 K 線'}
+              刷新 K 線
+            </button>
+            <button
+              type="button"
+              onClick={() => fetchLiveMacro(true)}
+              disabled={macroSyncMeta.status === 'loading'}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold cws-elevated hover:opacity-90 disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${macroSyncMeta.status === 'loading' ? 'animate-spin' : ''}`} />
+              刷新總經
             </button>
             <button
               type="button"
@@ -939,7 +852,7 @@ export default function MarketStructureTab({
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold cws-elevated hover:opacity-90 disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${derivMeta.status === 'loading' ? 'animate-spin' : ''}`} />
-              刷新永續數據
+              刷新合約
             </button>
           </div>
         </div>
@@ -955,7 +868,7 @@ export default function MarketStructureTab({
               {fmtPrice(selectedLivePrice, coinDecimals)}
             </div>
             <div className="text-[11px] font-num" style={{ color: 'var(--text-secondary)' }}>
-              90 區間：{fmtPrice(selectedStructure?.periodLow, coinDecimals)} ~ {fmtPrice(selectedStructure?.periodHigh, coinDecimals)}
+              區間：{fmtPrice(selectedStructure?.periodLow, coinDecimals)} ~ {fmtPrice(selectedStructure?.periodHigh, coinDecimals)}
             </div>
           </div>
 
@@ -988,21 +901,25 @@ export default function MarketStructureTab({
           </div>
 
           <div className="cws-card rounded-xl p-3 space-y-1">
-            <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>對 BTC 30 柱相關 / Beta</div>
-            <div className="font-num text-lg font-bold">
-              {selectedSymbol === 'BTC'
-                ? '1.00x'
-                : Number.isFinite(selectedStructure?.beta30d)
-                ? `${selectedStructure.beta30d.toFixed(2)}x`
-                : '—'}
+            <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>最近未成交深水單距離</div>
+            <div
+              className="font-num text-lg font-bold"
+              style={{
+                color: selectedMatrixRow?.nearestOrder
+                  ? selectedMatrixRow.nearestDistPct <= 0
+                    ? 'var(--positive)'
+                    : 'var(--warning)'
+                  : 'var(--text-muted)',
+              }}
+            >
+              {selectedMatrixRow?.nearestOrder
+                ? `${selectedMatrixRow.nearestDistPct >= 0 ? '+' : ''}${selectedMatrixRow.nearestDistPct.toFixed(1)}%`
+                : '無掛單'}
             </div>
-            <div className="text-[11px] font-num" style={{ color: 'var(--text-secondary)' }}>
-              相關係數 r ={' '}
-              {selectedSymbol === 'BTC'
-                ? '1.00'
-                : Number.isFinite(selectedStructure?.corr30d)
-                ? selectedStructure.corr30d.toFixed(2)
-                : '—'}
+            <div className="text-[11px] font-num truncate" style={{ color: 'var(--text-secondary)' }}>
+              {selectedMatrixRow?.nearestOrder
+                ? `${selectedMatrixRow.nearestOrder.label} (${fmtPrice(selectedMatrixRow.nearestOrder.limitPrice, coinDecimals)})`
+                : '可於總覽建立限價接針單'}
             </div>
           </div>
         </div>
@@ -1156,8 +1073,26 @@ export default function MarketStructureTab({
           )}
         </div>
 
-        {/* Pure SVG Tactical Chart */}
+        {/* Pure SVG Tactical Chart or Honest Empty State */}
         <div className="cws-card rounded-xl p-2 sm:p-3 overflow-hidden">
+          {activeCandles.length === 0 ? (
+            <div className="py-14 text-center space-y-2.5 text-xs">
+              <div style={{ color: 'var(--text-muted)' }}>
+                {klinesLoading ? '正在載入即時 K 線數據...' : klinesError || '暫無即時 K 線數據，請稍後重試'}
+              </div>
+              {!klinesLoading && (
+                <button
+                  type="button"
+                  onClick={() => fetchKlines(bar, true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold cws-elevated hover:opacity-85"
+                  style={{ color: 'var(--accent)' }}
+                >
+                  <RefreshCw className="w-3.5 h-3.5" /> 重新連線取得 K 線
+                </button>
+              )}
+            </div>
+          ) : (
+            <>
           <svg
             viewBox={`0 0 ${chartGeom.W} ${chartGeom.H}`}
             className="w-full h-auto select-none touch-none"
@@ -1393,19 +1328,21 @@ export default function MarketStructureTab({
               </button>
             )}
           </div>
+          </>
+          )}
         </div>
       </div>
 
-      {/* Section 2: 一鍵支撐位掛單面板 */}
-      <div className="cws-panel rounded-2xl p-4 sm:p-5 space-y-4">
+      {/* Section 2: 支撐價參考一鍵複製 */}
+      <div className="cws-panel rounded-2xl p-4 sm:p-5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-sm sm:text-base font-bold flex items-center gap-2">
               <Layers className="w-4 h-4" style={{ color: 'var(--accent)' }} />
-              一鍵支撐位掛單面板（{selectedSymbol}）
+              支撐位一鍵複製（{selectedSymbol}）
             </h3>
             <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-              點擊下方演算法支撐位膠囊即可自動帶入限價單表單，寫入後即時同步至總覽深水掛單與戰術圖表。
+              點擊下方技術支撐膠囊直接複製價位，快速前往總覽分頁或交易所調整深水限價單。
             </p>
           </div>
           {onJumpToOverview && (
@@ -1420,17 +1357,18 @@ export default function MarketStructureTab({
           )}
         </div>
 
-        {/* Clickable Support Pills */}
         <div className="flex flex-wrap items-center gap-2">
           {selectedStructure?.suggestedSupports?.length > 0 ? (
             selectedStructure.suggestedSupports.map((sup) => {
               const discPct =
                 selectedLivePrice > 0 ? ((sup.price - selectedLivePrice) / selectedLivePrice) * 100 : 0;
+              const pillKey = `${selectedSymbol}-${sup.id || sup.label}`;
+              const isCopied = copiedSupportId === pillKey;
               return (
                 <button
                   key={sup.id || sup.label}
                   type="button"
-                  onClick={() => handleApplySupportPill(sup)}
+                  onClick={() => handleCopySupport(sup)}
                   className="cws-card rounded-xl px-3 py-2 text-left transition hover:opacity-90 flex items-center gap-2.5"
                 >
                   <div>
@@ -1447,195 +1385,31 @@ export default function MarketStructureTab({
                   >
                     {discPct >= 0 ? '+' : ''}{discPct.toFixed(1)}%
                   </span>
+                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold" style={{ color: isCopied ? 'var(--positive)' : 'var(--accent)' }}>
+                    {isCopied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    {isCopied ? '已複製' : '複製'}
+                  </span>
                 </button>
               );
             })
           ) : (
             <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
-              目前尚無低於現價之有效支撐建議，可手動輸入限價單價格。
+              {activeCandles.length === 0 ? 'K 線載入後顯示技術支撐價位。' : '目前尚無有效技術支撐建議。'}
             </div>
           )}
         </div>
-
-        {orderToast && (
-          <div
-            className="rounded-xl px-3.5 py-2.5 text-xs font-semibold flex flex-wrap items-center justify-between gap-2 border"
-            style={{
-              backgroundColor: 'rgba(16, 185, 129, 0.14)',
-              borderColor: 'rgba(16, 185, 129, 0.35)',
-              color: 'var(--positive)',
-            }}
-          >
-            <span className="inline-flex items-center gap-1.5">
-              <CheckCircle2 className="w-4 h-4" /> {orderToast}
-            </span>
-            {onJumpToOverview && (
-              <button
-                type="button"
-                onClick={onJumpToOverview}
-                className="underline font-bold"
-              >
-                前往總覽確認 →
-              </button>
-            )}
-          </div>
-        )}
-
-        {/* Inline Quick Deep-Water Order Form */}
-        <form onSubmit={handleCreateDeepOrder} className="cws-elevated rounded-xl p-3.5 space-y-3">
-          <div className="text-xs font-bold flex items-center gap-1.5">
-            <Plus className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
-            快速新增深水限價單
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 text-xs">
-            <div>
-              <label className="block mb-1 font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                幣種
-              </label>
-              <select
-                value={orderDraft.symbol}
-                onChange={(e) => {
-                  const sym = e.target.value;
-                  setOrderDraft((prev) => ({
-                    ...prev,
-                    symbol: sym,
-                    exchange: getDefaultExchangeForSymbol(sym),
-                  }));
-                }}
-                className="cws-input rounded-xl px-3 py-2 w-full font-num font-bold"
-              >
-                {COINS_CONFIG.map((c) => (
-                  <option key={c.symbol} value={c.symbol}>
-                    {c.symbol}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="block mb-1 font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                交易所帳戶
-              </label>
-              <select
-                value={orderDraft.exchange}
-                onChange={(e) => setOrderDraft((prev) => ({ ...prev, exchange: e.target.value }))}
-                className="cws-input rounded-xl px-3 py-2 w-full font-semibold"
-              >
-                <option value="binance">Binance 幣安</option>
-                <option value="okx">OKX 帳戶</option>
-              </select>
-            </div>
-
-            <div>
-              <label className="block mb-1 font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                限價價格 (USD)
-              </label>
-              <input
-                type="number"
-                step="any"
-                min="0"
-                required
-                placeholder="點擊上方支撐自動帶入"
-                value={orderDraft.limitPrice}
-                onChange={(e) => setOrderDraft((prev) => ({ ...prev, limitPrice: e.target.value }))}
-                className="cws-input rounded-xl px-3 py-2 w-full font-num"
-              />
-            </div>
-
-            <div>
-              <div className="flex items-center justify-between mb-1">
-                <label className="font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                  {orderDraft.inputMode === 'usd' ? '預算金額 (USDT)' : `買入顆數 (${orderDraft.symbol})`}
-                </label>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setOrderDraft((prev) => ({
-                      ...prev,
-                      inputMode: prev.inputMode === 'usd' ? 'qty' : 'usd',
-                    }))
-                  }
-                  className="text-[10px] underline font-semibold"
-                  style={{ color: 'var(--accent)' }}
-                >
-                  切換{orderDraft.inputMode === 'usd' ? '顆數' : 'USDT'}
-                </button>
-              </div>
-              <input
-                type="number"
-                step="any"
-                min="0"
-                required
-                value={orderDraft.amountValue}
-                onChange={(e) => setOrderDraft((prev) => ({ ...prev, amountValue: e.target.value }))}
-                className="cws-input rounded-xl px-3 py-2 w-full font-num"
-              />
-            </div>
-
-            <div>
-              <label className="block mb-1 font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                掛單標籤
-              </label>
-              <input
-                type="text"
-                placeholder={`${orderDraft.symbol} 深水限價單`}
-                value={orderDraft.label}
-                onChange={(e) => setOrderDraft((prev) => ({ ...prev, label: e.target.value }))}
-                className="cws-input rounded-xl px-3 py-2 w-full"
-              />
-            </div>
-
-            <div>
-              <label className="block mb-1 font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                戰術備註
-              </label>
-              <input
-                type="text"
-                placeholder="例如：ATR 支撐接針"
-                value={orderDraft.note}
-                onChange={(e) => setOrderDraft((prev) => ({ ...prev, note: e.target.value }))}
-                className="cws-input rounded-xl px-3 py-2 w-full"
-              />
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
-            <div className="font-num" style={{ color: 'var(--text-secondary)' }}>
-              {orderPreview.valid ? (
-                <span>
-                  預估委託：<strong style={{ color: 'var(--accent)' }}>{maskValue(privacyMode, `${orderPreview.qty} ${orderDraft.symbol}`)}</strong>
-                  {' · '}成本{' '}
-                  <strong style={{ color: 'var(--accent)' }}>
-                    {maskValue(privacyMode, formatMoney(orderPreview.usdCost, currencyPrefs))}
-                  </strong>
-                </span>
-              ) : (
-                <span style={{ color: 'var(--text-muted)' }}>請填入有效限價與金額以計算委託顆數</span>
-              )}
-            </div>
-            <button
-              type="submit"
-              disabled={!orderPreview.valid}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold transition hover:opacity-90 disabled:opacity-40"
-              style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
-            >
-              <Plus className="w-3.5 h-3.5" /> 寫入深水限價單
-            </button>
-          </div>
-        </form>
       </div>
 
-      {/* Section 3: 6 幣技術面 × 實測 Beta 矩陣 */}
+      {/* Section 3: 6 幣技術面矩陣 */}
       <div className="cws-panel rounded-2xl p-4 sm:p-5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-sm sm:text-base font-bold flex items-center gap-2">
               <SlidersHorizontal className="w-4 h-4" style={{ color: 'var(--accent)' }} />
-              6 幣技術面 × 實測 Beta 矩陣
+              6 幣技術面矩陣（90D 日線）
             </h3>
             <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-              基準：90D 日線 (1D)。非離線日線載入時自動計算 30D 對 BTC 實測 Beta 並同步至「4-Agent 總經智庫」壓力測試模擬器。
+              點擊任一幣種即可切換上方技術結構圖表與支撐複製列，檢視與最近深水掛單的折扣距離。
             </p>
           </div>
         </div>
@@ -1650,8 +1424,6 @@ export default function MarketStructureTab({
                 <th className="py-2 text-center">RSI(14)</th>
                 <th className="py-2 text-right">MA200 偏離率</th>
                 <th className="py-2 text-right">ATR(14) 波動</th>
-                <th className="py-2 text-right">30D 相關係數</th>
-                <th className="py-2 text-right">實測 Beta</th>
                 <th className="py-2 text-right">距最近未成交深水單</th>
               </tr>
             </thead>
@@ -1707,20 +1479,6 @@ export default function MarketStructureTab({
                       {Number.isFinite(struct?.atrPct) ? `${struct.atrPct.toFixed(2)}%` : '—'}
                     </td>
                     <td className="py-2.5 text-right font-num">
-                      {cfg.symbol === 'BTC'
-                        ? '1.00'
-                        : Number.isFinite(struct?.corr30d)
-                        ? struct.corr30d.toFixed(2)
-                        : '—'}
-                    </td>
-                    <td className="py-2.5 text-right font-num font-bold" style={{ color: 'var(--accent)' }}>
-                      {cfg.symbol === 'BTC'
-                        ? '1.00x'
-                        : Number.isFinite(struct?.beta30d)
-                        ? `${struct.beta30d.toFixed(2)}x`
-                        : '—'}
-                    </td>
-                    <td className="py-2.5 text-right font-num">
                       {nearestOrder ? (
                         <div>
                           <span style={{ color: nearestDistPct <= 0 ? 'var(--positive)' : 'var(--warning)' }}>
@@ -1771,10 +1529,14 @@ export default function MarketStructureTab({
                 </div>
                 <div className="grid grid-cols-2 gap-1.5 font-num text-[11px]" style={{ color: 'var(--text-secondary)' }}>
                   <div>ATR：{Number.isFinite(struct?.atrPct) ? `${struct.atrPct.toFixed(2)}%` : '—'}</div>
-                  <div>Beta：{cfg.symbol === 'BTC' ? '1.00x' : Number.isFinite(struct?.beta30d) ? `${struct.beta30d.toFixed(2)}x` : '—'}</div>
-                  <div>相關：{cfg.symbol === 'BTC' ? '1.00' : Number.isFinite(struct?.corr30d) ? struct.corr30d.toFixed(2) : '—'}</div>
                   <div>
-                    深水單：{nearestOrder ? `${nearestDistPct >= 0 ? '+' : ''}${nearestDistPct.toFixed(1)}%` : '無'}
+                    MA200：
+                    {Number.isFinite(struct?.ma200DevPct)
+                      ? `${struct.ma200DevPct >= 0 ? '+' : ''}${struct.ma200DevPct.toFixed(1)}%`
+                      : '—'}
+                  </div>
+                  <div className="col-span-2">
+                    最近深水單：{nearestOrder ? `${nearestDistPct >= 0 ? '+' : ''}${nearestDistPct.toFixed(1)}% (${fmtPrice(nearestOrder.limitPrice, cfg.decimals)})` : '無掛單'}
                   </div>
                 </div>
               </div>
@@ -1783,191 +1545,105 @@ export default function MarketStructureTab({
         </div>
       </div>
 
-      {/* Section 4A: Alt / BTC 相對強弱輪動曲線（純 SVG） */}
-      <div className="cws-panel rounded-2xl p-4 sm:p-5 space-y-3.5">
+      {/* Section 4A: 零人工維護 · 即時總經與市場情緒脈動 */}
+      <div className="cws-panel rounded-2xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-sm sm:text-base font-bold flex items-center gap-2">
-              <TrendingUp className="w-4 h-4" style={{ color: 'var(--accent)' }} />
-              Alt / BTC 相對強弱輪動曲線（{bar === '4H' ? '4H 波段' : '90D 日線'}）
+              <Globe className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+              即時總經定價錨 × 恐慌貪婪 × 穩定幣供給（免維護自動同步）
             </h3>
             <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-              以區間起點歸零為基準比較山寨相對 BTC 匯率漲跌幅，快速辨識領漲與抗跌板塊。
+              全自動對接 Yahoo Finance 美股債匯、Alternative.me 恐慌貪婪指數與 DefiLlama 穩定幣市值，無須手動更新表格。
             </p>
           </div>
-
-          <div className="flex flex-wrap items-center gap-1.5">
-            {ALT_COINS.map((sym) => {
-              const on = enabledAlts[sym];
-              const color = ALT_LINE_COLORS[sym];
-              const pts = ratioChartData.seriesByAlt[sym];
-              const latestPct = pts?.length ? pts[pts.length - 1].changePct : null;
-              return (
-                <button
-                  key={sym}
-                  type="button"
-                  onClick={() => setEnabledAlts((prev) => ({ ...prev, [sym]: !prev[sym] }))}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-num font-bold border transition"
-                  style={{
-                    backgroundColor: on ? 'var(--bg-elevated)' : 'transparent',
-                    borderColor: on ? color : 'var(--border-subtle)',
-                    color: on ? 'var(--text-primary)' : 'var(--text-muted)',
-                  }}
-                >
-                  <span className="w-2 h-2 rounded-full" style={{ backgroundColor: color, opacity: on ? 1 : 0.35 }} />
-                  <span>{sym}/BTC</span>
-                  {on && Number.isFinite(latestPct) && (
-                    <span style={{ color: latestPct >= 0 ? 'var(--positive)' : 'var(--negative)' }}>
-                      {latestPct >= 0 ? '+' : ''}{latestPct.toFixed(1)}%
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
+          <span
+            className="text-[11px] px-2.5 py-1 rounded-full cws-elevated font-num"
+            style={{
+              color:
+                macroSyncMeta.status === 'live-synced' || macroSyncMeta.status === 'cached-hourly'
+                  ? 'var(--positive)'
+                  : 'var(--text-muted)',
+            }}
+          >
+            {macroSyncMeta.status === 'live-synced' || macroSyncMeta.status === 'cached-hourly'
+              ? `即時同步 ${macroSyncMeta.timeLabel} UTC+8`
+              : '快照備援'}
+          </span>
         </div>
 
-        {/* Hover readout */}
-        {activeHoverRatioIdx !== null && (
-          <div className="cws-elevated rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] font-num">
-            <span className="font-bold" style={{ color: 'var(--accent)' }}>
-              {fmtCandleTime(ratioChartData.refPts[activeHoverRatioIdx]?.ts, bar)}
-            </span>
-            <div className="flex flex-wrap items-center gap-3">
-              {ALT_COINS.filter((s) => enabledAlts[s] && ratioChartData.seriesByAlt[s]?.[activeHoverRatioIdx]).map((sym) => {
-                const pt = ratioChartData.seriesByAlt[sym][activeHoverRatioIdx];
-                return (
-                  <span key={sym} style={{ color: ALT_LINE_COLORS[sym] }}>
-                    {sym}/BTC {pt.changePct >= 0 ? '+' : ''}{pt.changePct.toFixed(2)}%
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5">
+          {/* Left 7 cols: 6 Macro Anchors */}
+          <div className="lg:col-span-7 grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+            {mergedAnchors.map((a) => (
+              <div key={a.id} className="cws-card rounded-xl p-3 space-y-1 text-xs">
+                <div className="flex items-center justify-between gap-1">
+                  <span className="font-semibold truncate">{a.name}</span>
+                  <span
+                    className="font-num text-[10px] px-1.5 py-0.2 rounded"
+                    style={{ backgroundColor: 'var(--bg-elevated)', color: a.isLive ? 'var(--positive)' : 'var(--text-muted)' }}
+                  >
+                    {a.isLive ? 'LIVE' : a.symbol}
                   </span>
-                );
-              })}
+                </div>
+                <div className="font-num text-base font-bold">{a.value}</div>
+                <div
+                  className="font-num text-[11px]"
+                  style={{ color: a.positive ? 'var(--positive)' : 'var(--negative)' }}
+                >
+                  {a.change}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Right 5 cols: Fear & Greed + Stablecoin Supply */}
+          <div className="lg:col-span-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2.5">
+            <div className="cws-card rounded-xl p-3.5 space-y-1.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold" style={{ color: 'var(--text-secondary)' }}>恐懼與貪婪指數 (30D)</span>
+                <Flame className="w-4 h-4" style={{ color: fngTone.color }} />
+              </div>
+              <div className="flex items-baseline gap-2">
+                <span className="font-num text-2xl font-bold" style={{ color: fngTone.color }}>
+                  {fearGreedValue}
+                </span>
+                <span className="text-xs font-semibold" style={{ color: fngTone.color }}>
+                  {fearGreedText}
+                </span>
+              </div>
+              <div className="h-2 rounded-full overflow-hidden" style={{ backgroundColor: 'var(--bg-input)' }}>
+                <div
+                  className="h-full rounded-full"
+                  style={{ width: `${Math.max(0, Math.min(100, Number(fearGreedValue) || 0))}%`, backgroundColor: fngTone.color }}
+                />
+              </div>
+              <FearGreedSparkline history={liveMacro?.fearGreed?.history30} />
+            </div>
+
+            <div className="cws-card rounded-xl p-3.5 space-y-1.5 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold" style={{ color: 'var(--text-secondary)' }}>穩定幣流通市值</span>
+                <span className="font-num text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  熊市第 {ETF_AND_ONCHAIN.bearMarketDay} 天
+                </span>
+              </div>
+              <div className="flex justify-between gap-2 pt-0.5">
+                <span style={{ color: 'var(--text-muted)' }}>USDT 總供給</span>
+                <span className="font-num font-bold text-right" style={{ color: 'var(--positive)' }}>
+                  {usdtSupplyText}
+                </span>
+              </div>
+              {liveMacro?.stablecoins?.usdcB !== null && liveMacro?.stablecoins?.usdcB !== undefined && (
+                <div className="flex justify-between gap-2">
+                  <span style={{ color: 'var(--text-muted)' }}>USDC 流通市值</span>
+                  <span className="font-num font-bold" style={{ color: 'var(--info)' }}>
+                    ${liveMacro.stablecoins.usdcB.toFixed(2)}B
+                  </span>
+                </div>
+              )}
             </div>
           </div>
-        )}
-
-        <div className="cws-card rounded-xl p-2 sm:p-3 overflow-hidden">
-          {ratioChartData.maxLen > 1 ? (
-            <svg
-              viewBox={`0 0 ${ratioChartData.W} ${ratioChartData.H}`}
-              className="w-full h-auto select-none touch-none"
-              onMouseLeave={() => setRatioHoverIdx(null)}
-              onMouseMove={(e) => {
-                if (!ratioChartData.maxLen) return;
-                const rect = e.currentTarget.getBoundingClientRect();
-                const relX = ((e.clientX - rect.left) / Math.max(1, rect.width)) * ratioChartData.W;
-                const clamped = Math.max(
-                  ratioChartData.PAD.left,
-                  Math.min(ratioChartData.PAD.left + ratioChartData.plotW, relX)
-                );
-                const ratio = (clamped - ratioChartData.PAD.left) / Math.max(1, ratioChartData.plotW);
-                const idx = Math.round(ratio * (ratioChartData.maxLen - 1));
-                setRatioHoverIdx(Math.min(ratioChartData.maxLen - 1, Math.max(0, idx)));
-              }}
-            >
-              {/* Y Grid */}
-              {ratioChartData.yTicks.map((t, i) => (
-                <g key={i}>
-                  <line
-                    x1={ratioChartData.PAD.left}
-                    x2={ratioChartData.PAD.left + ratioChartData.plotW}
-                    y1={t.y}
-                    y2={t.y}
-                    stroke="var(--border-subtle)"
-                    strokeWidth="0.7"
-                    strokeDasharray="2 4"
-                  />
-                  <text
-                    x={ratioChartData.PAD.left + ratioChartData.plotW + 6}
-                    y={t.y + 3.5}
-                    fontSize="10"
-                    fill="var(--text-muted)"
-                    className="font-num"
-                  >
-                    {t.pct >= 0 ? '+' : ''}{t.pct.toFixed(1)}%
-                  </text>
-                </g>
-              ))}
-
-              {/* 0% Baseline */}
-              <line
-                x1={ratioChartData.PAD.left}
-                x2={ratioChartData.PAD.left + ratioChartData.plotW}
-                y1={ratioChartData.zeroY}
-                y2={ratioChartData.zeroY}
-                stroke="var(--text-muted)"
-                strokeWidth="1"
-                strokeDasharray="4 3"
-                opacity="0.75"
-              />
-
-              {/* X Ticks */}
-              {ratioChartData.xTickIndices.map((idx) => (
-                <text
-                  key={idx}
-                  x={ratioChartData.xForIdx(idx, ratioChartData.refPts.length)}
-                  y={ratioChartData.H - 8}
-                  textAnchor="middle"
-                  fontSize="10"
-                  fill="var(--text-muted)"
-                  className="font-num"
-                >
-                  {fmtCandleTime(ratioChartData.refPts[idx]?.ts, bar)}
-                </text>
-              ))}
-
-              {/* Alt Ratio Lines */}
-              {ALT_COINS.map((sym) => {
-                if (!enabledAlts[sym] || !ratioChartData.paths[sym]) return null;
-                return (
-                  <path
-                    key={sym}
-                    d={ratioChartData.paths[sym]}
-                    fill="none"
-                    stroke={ALT_LINE_COLORS[sym]}
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                );
-              })}
-
-              {/* Hover Vertical Line & Dots */}
-              {ratioHoverIdx !== null && ratioChartData.maxLen > 1 && (
-                <g>
-                  <line
-                    x1={ratioChartData.xForIdx(ratioHoverIdx, ratioChartData.maxLen)}
-                    x2={ratioChartData.xForIdx(ratioHoverIdx, ratioChartData.maxLen)}
-                    y1={ratioChartData.PAD.top}
-                    y2={ratioChartData.PAD.top + ratioChartData.plotH}
-                    stroke="var(--text-muted)"
-                    strokeWidth="1"
-                    strokeDasharray="3 3"
-                  />
-                  {ALT_COINS.map((sym) => {
-                    const pts = ratioChartData.seriesByAlt[sym];
-                    const pt = pts?.[ratioHoverIdx];
-                    if (!enabledAlts[sym] || !pt) return null;
-                    return (
-                      <circle
-                        key={sym}
-                        cx={ratioChartData.xForIdx(ratioHoverIdx, pts.length)}
-                        cy={ratioChartData.yForPct(pt.changePct)}
-                        r="3.5"
-                        fill={ALT_LINE_COLORS[sym]}
-                        stroke="var(--bg-card)"
-                        strokeWidth="1.2"
-                      />
-                    );
-                  })}
-                </g>
-              )}
-            </svg>
-          ) : (
-            <div className="py-8 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
-              請至少開啟一個山寨幣別以顯示相對強弱曲線。
-            </div>
-          )}
         </div>
       </div>
 

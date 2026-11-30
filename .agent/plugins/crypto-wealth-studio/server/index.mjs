@@ -90,7 +90,6 @@ const CHAIN_META = {
 };
 
 const snapshotModuleCache = { mtimeMs: -1, mod: null };
-const onchainModuleCache = { mtimeMs: -1, mod: null };
 const archivesCache = { signature: '', entries: {} };
 
 async function loadWorkspaceSnapshot({ includeArchives = true } = {}) {
@@ -104,22 +103,7 @@ async function loadWorkspaceSnapshot({ includeArchives = true } = {}) {
   }
   const mod = snapshotModuleCache.mod;
 
-  let defaultWatchlist = FALLBACK_WATCHLIST;
-  try {
-    const onchainPath = path.join(WORKSPACE_ROOT, 'src', 'utils', 'onchainAlpha.js');
-    const onchainStat = await fs.stat(onchainPath);
-    const onchainMtime = Math.trunc(onchainStat.mtimeMs);
-    if (!onchainModuleCache.mod || onchainModuleCache.mtimeMs !== onchainMtime) {
-      onchainModuleCache.mod = await import(`${pathToFileURL(onchainPath).href}?m=${onchainMtime}`);
-      onchainModuleCache.mtimeMs = onchainMtime;
-    }
-    const onchainMod = onchainModuleCache.mod;
-    if (Array.isArray(onchainMod.DEFAULT_ALPHA_WATCHLIST)) {
-      defaultWatchlist = onchainMod.DEFAULT_ALPHA_WATCHLIST;
-    }
-  } catch {
-    // fallback silently
-  }
+  const defaultWatchlist = FALLBACK_WATCHLIST;
 
   let archivedEntries = {};
   if (includeArchives) {

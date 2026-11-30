@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  Award,
   Calendar,
   Check,
   ChevronDown,
@@ -330,8 +329,7 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
     return localStorage.getItem(ALPHA_AUTO_BAL_KEY) === 'true';
   });
   const [matrixOpen, setMatrixOpen] = useState(() => accounts.length > 1);
-  const [sandboxOpen, setSandboxOpen] = useState(true);
-  const [rankOpen, setRankOpen] = useState(false);
+  const [sandboxOpen, setSandboxOpen] = useState(false);
   const [targetThreshold, setTargetThreshold] = useState(225);
   const [assumedDailyInput, setAssumedDailyInput] = useState('');
   const [simulateClaimToday, setSimulateClaimToday] = useState(false);
@@ -605,25 +603,6 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
       thresholdMarginalBreakeven,
     };
   }, [activeAccount, todayKey, assumedDailyInput, activeRecent7d, autoBalanceUnlogged, simulateClaimToday, targetThreshold]);
-
-  // All-time Airdrop Leaderboard across all accounts
-  const airdropLeaderboard = useMemo(() => {
-    const map = {};
-    for (const acc of accounts) {
-      for (const [dk, e] of Object.entries(acc.entries || {})) {
-        for (const drop of getEntryAirdrops(e)) {
-          const key = (drop.name || '未命名空投').toUpperCase();
-          if (!map[key]) {
-            map[key] = { name: key, count: 0, totalUsd: 0, lastDate: dk };
-          }
-          map[key].count += 1;
-          map[key].totalUsd += Number(drop.income || 0);
-          if (dk > map[key].lastDate) map[key].lastDate = dk;
-        }
-      }
-    }
-    return Object.values(map).sort((a, b) => b.totalUsd - a.totalUsd);
-  }, [accounts]);
 
   // All-account matrix + cumulative all-time ROI + 3-day reachable score
   const allAccountMatrix = useMemo(() => {
@@ -1507,18 +1486,26 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
         </div>
       </div>
 
-      {/* 15-Day Rolling Forecast Sandbox + Real Dual-Layer Airdrop Breakeven + Leaderboard */}
+      {/* 15-Day Rolling Forecast Sandbox + Real Dual-Layer Airdrop Breakeven */}
       <div className="cws-panel rounded-2xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <button
             type="button"
             onClick={() => setSandboxOpen((v) => !v)}
-            className="flex items-center gap-2 text-left"
+            className="flex flex-wrap items-center gap-2 text-left"
           >
             <Target className="w-4 h-4" style={{ color: 'var(--accent)' }} />
             <span className="text-sm sm:text-base font-bold">
-              {activeAccount.name} · 未來 15 日積分沙盤 × 真實空投保本線 × 空投排行
+              {activeAccount.name} · 未來 15 日積分沙盤 × 真實空投保本線
             </span>
+            {!sandboxOpen && (
+              <span className="font-num text-[11px] px-2 py-0.5 rounded-full cws-elevated" style={{ color: 'var(--text-secondary)' }}>
+                {sandboxForecast.firstReach
+                  ? `最快 ${sandboxForecast.firstReach.shortDate} 達 ${targetThreshold} 分`
+                  : `峰值 ${sandboxForecast.maxPts} 分`}
+                {' · '}保本線 {maskMoney(sandboxForecast.thresholdMarginalBreakeven)}
+              </span>
+            )}
             {sandboxOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
           </button>
 
@@ -1655,18 +1642,10 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
               </svg>
             </div>
 
-            {/* Right 5 cols: Dual-Layer Real Airdrop Breakeven + Leaderboard Toggle */}
+            {/* Right 5 cols: Dual-Layer Real Airdrop Breakeven */}
             <div className="lg:col-span-5 cws-card rounded-xl p-3.5 space-y-2.5 text-xs">
               <div className="font-bold flex items-center justify-between">
                 <span>真實空投保本線（雙層口徑）</span>
-                <button
-                  type="button"
-                  onClick={() => setRankOpen((v) => !v)}
-                  className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-lg cws-elevated"
-                  style={{ color: 'var(--accent)' }}
-                >
-                  <Award className="w-3 h-3" /> {rankOpen ? '隱藏排行' : `空投排行 (${airdropLeaderboard.length})`}
-                </button>
               </div>
 
               <div className="grid grid-cols-2 gap-2">
@@ -1696,28 +1675,6 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
                   </div>
                 </div>
               </div>
-
-              {rankOpen && (
-                <div className="max-h-28 overflow-y-auto space-y-1 pt-1 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
-                  {airdropLeaderboard.length === 0 ? (
-                    <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                      尚無空投收益紀錄。
-                    </div>
-                  ) : (
-                    airdropLeaderboard.map((row, i) => (
-                      <div key={row.name} className="cws-elevated rounded-lg px-2.5 py-1 flex items-center justify-between text-[11px]">
-                        <span>
-                          <strong className="font-num mr-1.5" style={{ color: 'var(--accent)' }}>#{i + 1}</strong>
-                          <strong>{row.name}</strong> ({row.count}次 · 最近 {row.lastDate.slice(5)})
-                        </span>
-                        <span className="font-num font-bold" style={{ color: 'var(--positive)' }}>
-                          {maskMoney(row.totalUsd, { signed: true })}
-                        </span>
-                      </div>
-                    ))
-                  )}
-                </div>
-              )}
             </div>
           </div>
         )}

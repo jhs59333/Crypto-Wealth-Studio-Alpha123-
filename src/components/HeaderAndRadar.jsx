@@ -4,7 +4,6 @@ import {
   AlertTriangle,
   Bell,
   BellRing,
-  CalendarPlus,
   ChevronDown,
   ChevronUp,
   Clock,
@@ -23,9 +22,7 @@ import {
   ShieldCheck,
   Sun,
   Trash2,
-  Trees,
   X,
-  Zap,
 } from 'lucide-react';
 import { COINS_CONFIG, RADAR_EVENTS, SNAPSHOT_META } from '../data/marketSnapshot';
 import { fetchLiveUsdTwdRate } from '../utils/currencyStore';
@@ -45,10 +42,8 @@ import {
 } from '../utils/priceAlerts';
 
 const THEME_OPTIONS = [
-  { id: 'cyber', label: '賽博', icon: Zap },
-  { id: 'forest', label: '森綠', icon: Trees },
-  { id: 'dark', label: '暖夜', icon: Moon },
-  { id: 'paper', label: '暖紙', icon: Sun },
+  { id: 'cyber', label: '深色', icon: Moon },
+  { id: 'paper', label: '淺色', icon: Sun },
 ];
 
 const CONDITION_LABELS = {
@@ -69,60 +64,6 @@ function formatCountdown(targetIso, nowMs) {
   const secs = totalSec % 60;
   const pad = (n) => String(n).padStart(2, '0');
   return `${days}d ${pad(hours)}:${pad(mins)}:${pad(secs)}`;
-}
-
-function toIcsUtcStamp(ms) {
-  return new Date(ms).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
-}
-
-function escapeIcsText(str) {
-  return String(str || '')
-    .replace(/\\/g, '\\\\')
-    .replace(/;/g, '\\;')
-    .replace(/,/g, '\\,')
-    .replace(/\r?\n/g, '\\n');
-}
-
-function downloadRadarIcs(events) {
-  const nowStamp = toIcsUtcStamp(Date.now());
-  const lines = [
-    'BEGIN:VCALENDAR',
-    'VERSION:2.0',
-    'PRODID:-//Crypto Wealth Studio//Tactical Radar//ZH-HANT',
-    'CALSCALE:GREGORIAN',
-  ];
-
-  for (const ev of events) {
-    const startMs = new Date(ev.targetIso).getTime();
-    if (!Number.isFinite(startMs)) continue;
-    const endMs = startMs + 60 * 60 * 1000;
-    lines.push(
-      'BEGIN:VEVENT',
-      `UID:${ev.id}@crypto-wealth-studio`,
-      `DTSTAMP:${nowStamp}`,
-      `DTSTART:${toIcsUtcStamp(startMs)}`,
-      `DTEND:${toIcsUtcStamp(endMs)}`,
-      `SUMMARY:${escapeIcsText(`[${ev.level}] ${ev.title}`)}`,
-      `DESCRIPTION:${escapeIcsText(ev.note || '')}`,
-      'BEGIN:VALARM',
-      'ACTION:DISPLAY',
-      'TRIGGER:-PT30M',
-      `DESCRIPTION:${escapeIcsText(`${ev.title} 將在 30 分鐘後開始`)}`,
-      'END:VALARM',
-      'END:VEVENT'
-    );
-  }
-  lines.push('END:VCALENDAR');
-
-  const blob = new Blob([`${lines.join('\r\n')}\r\n`], {
-    type: 'text/calendar;charset=utf-8',
-  });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = 'cws-macro-radar.ics';
-  a.click();
-  URL.revokeObjectURL(url);
 }
 
 function CorridorBar({ symbol, price, config }) {
@@ -210,7 +151,6 @@ export default function HeaderAndRadar({
 }) {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [mobileRadarOpen, setMobileRadarOpen] = useState(false);
-  const [showExpiredRadar, setShowExpiredRadar] = useState(false);
   const [isAlertModalOpen, setIsAlertModalOpen] = useState(false);
   const [isRatePopoverOpen, setIsRatePopoverOpen] = useState(false);
   const [manualRateDraft, setManualRateDraft] = useState('');
@@ -270,13 +210,13 @@ export default function HeaderAndRadar({
   const ethChg = prices.ETH?.change24h ?? COINS_CONFIG[1].fallbackChange24h;
   const ethBtcRatio = btcPrice > 0 ? ethPrice / btcPrice : 0;
 
-  const activeRadarEvents = RADAR_EVENTS.filter(
-    (ev) => new Date(ev.targetIso).getTime() > nowMs - 2 * 3600 * 1000
+  const sortedRadarEvents = [...RADAR_EVENTS].sort(
+    (a, b) => new Date(a.targetIso).getTime() - new Date(b.targetIso).getTime()
   );
-  const expiredRadarEvents = RADAR_EVENTS.filter(
-    (ev) => new Date(ev.targetIso).getTime() <= nowMs - 2 * 3600 * 1000
-  );
-  const visibleRadarEvents = showExpiredRadar ? RADAR_EVENTS : activeRadarEvents;
+  const nextRadarEvent =
+    sortedRadarEvents.find((ev) => new Date(ev.targetIso).getTime() > nowMs - 2 * 3600 * 1000) ||
+    sortedRadarEvents[sortedRadarEvents.length - 1] ||
+    null;
 
   const isTwd = currencyPrefs?.currency === 'TWD';
   const fxRate = Number(currencyPrefs?.usdTwdRate || 32.5);
@@ -703,61 +643,38 @@ export default function HeaderAndRadar({
             })}
           </div>
 
-          {/* Row 3: Tactical Radar Band */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5">
-            {/* Left: Countdown to Macro Catalysts (clean 2x2 grid + .ics export) */}
-            <div className="lg:col-span-5 cws-panel rounded-xl p-2.5 flex flex-col justify-between gap-2">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="inline-flex items-center gap-1.5 font-semibold" style={{ color: 'var(--accent)' }}>
-                  <Clock className="w-3.5 h-3.5" /> 戰術雷達 · 關鍵總經讀秒倒數
-                </span>
-                <div className="flex items-center gap-1.5">
-                  {expiredRadarEvents.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setShowExpiredRadar((v) => !v)}
-                      className="text-[10px] px-1.5 py-0.5 rounded cws-elevated hover:opacity-80"
-                      style={{ color: 'var(--text-muted)' }}
-                    >
-                      {showExpiredRadar ? '隱藏已結束' : `已結束 (${expiredRadarEvents.length})`}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => downloadRadarIcs(activeRadarEvents.length > 0 ? activeRadarEvents : RADAR_EVENTS)}
-                    title="匯出 .ics 行事曆（含前 30 分鐘通知鬧鐘）"
-                    className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded cws-elevated hover:opacity-85"
-                    style={{ color: 'var(--accent)' }}
+          {/* Row 3: Next Catalyst Strip + Bidirectional Alert Corridors */}
+          <div className="space-y-2.5">
+            {nextRadarEvent && (
+              <div
+                title={nextRadarEvent.note}
+                className="cws-panel rounded-xl px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <Clock className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--warning)' }} />
+                  <span
+                    className="text-[10px] font-semibold px-1.5 py-0.5 rounded shrink-0"
+                    style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--warning)' }}
                   >
-                    <CalendarPlus className="w-3 h-3" /> 匯出 .ics
-                  </button>
+                    {nextRadarEvent.level}
+                  </span>
+                  <span className="font-medium truncate">{nextRadarEvent.title}</span>
                 </div>
+                <span
+                  className="font-num font-bold shrink-0"
+                  style={{
+                    color:
+                      formatCountdown(nextRadarEvent.targetIso, nowMs) === '進行中'
+                        ? 'var(--positive)'
+                        : 'var(--accent)',
+                  }}
+                >
+                  {formatCountdown(nextRadarEvent.targetIso, nowMs)}
+                </span>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {(visibleRadarEvents.length > 0 ? visibleRadarEvents : RADAR_EVENTS).map((ev) => {
-                  const cd = formatCountdown(ev.targetIso, nowMs);
-                  const expired = cd === '已結束';
-                  return (
-                    <div
-                      key={ev.id}
-                      title={ev.note}
-                      className={`cws-elevated rounded-lg px-2.5 py-1.5 flex flex-col justify-between ${expired ? 'opacity-55' : ''}`}
-                    >
-                      <div className="text-[10px] font-semibold truncate" style={{ color: expired ? 'var(--text-muted)' : 'var(--warning)' }}>
-                        {ev.level}
-                      </div>
-                      <div className="text-xs font-medium truncate mt-0.5">{ev.title}</div>
-                      <div className="font-num text-xs font-bold mt-1" style={{ color: cd === '進行中' ? 'var(--positive)' : 'var(--text-primary)' }}>
-                        {cd}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
+            )}
 
-            {/* Right: Bidirectional Alert Corridors */}
-            <div className="lg:col-span-7 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
               <CorridorBar symbol="BTC" price={btcPrice} config={portfolioMeta.corridorThresholds.BTC} />
               <CorridorBar symbol="ETH" price={ethPrice} config={portfolioMeta.corridorThresholds.ETH} />
             </div>
@@ -786,7 +703,7 @@ export default function HeaderAndRadar({
               </button>
             );
           })}
-          <div className="ml-auto hidden 2xl:flex items-center gap-1.5 text-xs" style={{ color: 'var(--text-muted)' }}>
+          <div className="ml-auto hidden xl:flex items-center gap-1.5 text-xs" style={{ color: 'var(--text-muted)' }}>
             <Activity className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
             <span>
               雙線防禦：幣安主流組{' '}

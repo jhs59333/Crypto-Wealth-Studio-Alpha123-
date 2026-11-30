@@ -293,7 +293,7 @@ export default function CloudSyncModal({ isOpen, onClose, syncState, onSyncSucce
             <div>
               <h3 className="text-base font-bold">GitHub 私人 Gist 雲端同步 ＋ 全站單檔備份</h3>
               <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                跨裝置同步雙帳戶持倉、自訂掛單、Alpha 帳本、警報規則、紀律清單與幣別設定
+                跨裝置同步雙帳戶持倉、自訂掛單、Alpha 帳本、警報規則與幣別設定
               </p>
             </div>
           </div>

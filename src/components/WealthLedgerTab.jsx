@@ -3,7 +3,8 @@ import {
   Activity,
   ArrowDownRight,
   ArrowUpRight,
-  Calendar,
+  ChevronDown,
+  ChevronUp,
   Coins,
   Download,
   Filter,
@@ -14,7 +15,6 @@ import {
   Scale,
   ShieldCheck,
   Sparkles,
-  Target,
   Trash2,
   TrendingDown,
   TrendingUp,
@@ -78,11 +78,6 @@ const LEDGER_FILTERS = [
 
 function getTodayTaipei() {
   return new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Taipei' });
-}
-
-function addDaysTaipei(days) {
-  const dt = new Date(Date.now() + days * 86400 * 1000);
-  return dt.toLocaleDateString('sv-SE', { timeZone: 'Asia/Taipei' });
 }
 
 function maskText(privacyMode, text, placeholder = '•••••') {
@@ -696,7 +691,8 @@ export default function WealthLedgerTab({ prices, privacyMode, currencyPrefs }) 
   // Chart overlay toggle
   const [showAlphaOverlay, setShowAlphaOverlay] = useState(true);
 
-  // Take-Profit Ladder state
+  // Take-Profit Ladder state (collapsed by default)
+  const [tpOpen, setTpOpen] = useState(false);
   const [tpSymbol, setTpSymbol] = useState('BTC');
   const [tpDraft, setTpDraft] = useState(() => {
     const p = readPortfolioState();
@@ -1004,55 +1000,7 @@ export default function WealthLedgerTab({ prices, privacyMode, currencyPrefs }) 
     };
   }, [tpDraft, tpCoinInfo]);
 
-  // Section 4: DCA Timeline & Target Allocation Rebalance
-  const dcaTimelineRows = useMemo(() => {
-    const weights = portfolio.dcaWeights || {
-      binance: { BTC: 50, ETH: 35, ADA: 15 },
-      okx: { ONDO: 34, HBAR: 33, LINK: 33 },
-    };
-    const bTotalW = Object.values(weights.binance || {}).reduce((s, v) => s + Math.max(0, Number(v || 0)), 0);
-    const oTotalW = Object.values(weights.okx || {}).reduce((s, v) => s + Math.max(0, Number(v || 0)), 0);
-
-    const candidateSyms = COINS_CONFIG.map((c) => c.symbol).filter((sym) => {
-      if (sym === 'BTC' || sym === 'ETH') return true;
-      return Number(wealthMetrics.perCoin[sym]?.target || 0) > 0;
-    });
-
-    return candidateSyms.map((sym) => {
-      const info = wealthMetrics.perCoin[sym];
-      const ex = getDefaultExchangeForSymbol(sym);
-      const dailyPool =
-        ex === 'okx'
-          ? Math.max(0, Number(portfolio.okxDailyDca || 0))
-          : Math.max(0, Number(portfolio.binanceDailyDca || 0));
-      const totalW = ex === 'okx' ? oTotalW : bTotalW;
-      const coinW = Math.max(0, Number(weights?.[ex]?.[sym] || 0));
-      const dailyUsd = totalW > 0 ? dailyPool * (coinW / totalW) : 0;
-      const dailyQty = info.price > 0 ? dailyUsd / info.price : 0;
-      const targetQty = Number(info.target || 0);
-      const heldQty = Number(info.held || 0);
-      const gapQty = targetQty > 0 ? Math.max(0, targetQty - heldQty) : 0;
-      const progressPct = targetQty > 0 ? Math.min(100, (heldQty / targetQty) * 100) : 0;
-      const etaDays =
-        targetQty > 0 && gapQty > 0 && dailyQty > 0 ? Math.ceil(gapQty / dailyQty) : 0;
-      const etaDate = etaDays > 0 ? addDaysTaipei(etaDays) : '';
-
-      return {
-        symbol: sym,
-        exchange: ex,
-        heldQty,
-        targetQty,
-        gapQty,
-        progressPct,
-        dailyUsd,
-        dailyQty,
-        etaDays,
-        etaDate,
-        isReached: targetQty > 0 && gapQty <= 0,
-      };
-    });
-  }, [portfolio, wealthMetrics.perCoin]);
-
+  // Section 4: Target Allocation Rebalance
   const allocTotalDraftPct = useMemo(
     () =>
       COINS_CONFIG.reduce((sum, c) => sum + Math.max(0, Number(allocDraft[c.symbol] || 0)), 0),
@@ -1535,49 +1483,60 @@ export default function WealthLedgerTab({ prices, privacyMode, currencyPrefs }) 
         />
       </section>
 
-      {/* SECTION 3: 6 幣分批止盈階梯試算器 */}
+      {/* SECTION 3: 6 幣分批止盈階梯試算器（預設收合） */}
       <section className="cws-panel rounded-2xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setTpOpen((v) => !v)}
+            className="flex flex-wrap items-center gap-2 text-left"
+          >
             <Layers className="w-5 h-5" style={{ color: 'var(--accent)' }} />
             <div>
-              <h3 className="text-base font-bold" style={{ color: 'var(--text-primary)' }}>
-                6 幣分批止盈階梯試算器（Take-Profit Ladder）
+              <h3 className="text-base font-bold flex items-center gap-2" style={{ color: 'var(--text-primary)' }}>
+                <span>6 幣分批止盈階梯試算器（Take-Profit Ladder）</span>
+                {tpOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
               </h3>
               <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                設定分批目標價與賣出比例，即時計算零成本翻滾價 (Free Roll Price) 與保留 Moonbag 估值（自動寫入設定檔）
+                設定分批目標價與比例，計算零成本翻滾價 (Free Roll Price) 與保留 Moonbag（{tpSymbol} 已設 {tpSummary.rows.length} 階
+                {tpSummary.freeRollPrice !== null ? ` · Free Roll ${formatPrice(tpSummary.freeRollPrice, tpCoinInfo.decimals)}` : ''}）
               </p>
             </div>
-          </div>
+          </button>
 
-          <div className="flex flex-wrap items-center gap-1.5">
-            {COINS_CONFIG.map((c) => {
-              const active = tpSymbol === c.symbol;
-              const held = wealthMetrics.perCoin[c.symbol]?.held || 0;
-              return (
-                <button
-                  key={c.symbol}
-                  type="button"
-                  onClick={() => setTpSymbol(c.symbol)}
-                  className="px-2.5 py-1.5 rounded-xl text-xs font-semibold border transition flex items-center gap-1.5"
-                  style={{
-                    backgroundColor: active ? 'var(--accent)' : 'var(--bg-elevated)',
-                    borderColor: active ? 'var(--accent)' : 'var(--border-subtle)',
-                    color: active ? 'var(--accent-contrast)' : 'var(--text-primary)',
-                  }}
-                >
-                  <span>{c.symbol}</span>
-                  <span
-                    className="text-[10px] font-num opacity-80"
-                    style={{ color: active ? 'var(--accent-contrast)' : 'var(--text-muted)' }}
+          {tpOpen && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {COINS_CONFIG.map((c) => {
+                const active = tpSymbol === c.symbol;
+                const held = wealthMetrics.perCoin[c.symbol]?.held || 0;
+                return (
+                  <button
+                    key={c.symbol}
+                    type="button"
+                    onClick={() => setTpSymbol(c.symbol)}
+                    className="px-2.5 py-1.5 rounded-xl text-xs font-semibold border transition flex items-center gap-1.5"
+                    style={{
+                      backgroundColor: active ? 'var(--accent)' : 'var(--bg-elevated)',
+                      borderColor: active ? 'var(--accent)' : 'var(--border-subtle)',
+                      color: active ? 'var(--accent-contrast)' : 'var(--text-primary)',
+                    }}
                   >
-                    {held > 0 ? '●' : '○'}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
+                    <span>{c.symbol}</span>
+                    <span
+                      className="text-[10px] font-num opacity-80"
+                      style={{ color: active ? 'var(--accent-contrast)' : 'var(--text-muted)' }}
+                    >
+                      {held > 0 ? '●' : '○'}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
+
+        {tpOpen && (
+          <>
 
         {/* Selected coin status & preset buttons */}
         <div className="cws-card rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3">
@@ -1835,92 +1794,30 @@ export default function WealthLedgerTab({ prices, privacyMode, currencyPrefs }) 
             </div>
           </div>
         </div>
+          </>
+        )}
       </section>
 
-      {/* SECTION 4: 定投達標時間軸 × 目標配置再平衡 */}
-      <section className="cws-panel rounded-2xl p-4 sm:p-5 space-y-5">
+      {/* SECTION 4: 6 幣目標配置再平衡 */}
+      <section className="cws-panel rounded-2xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <Target className="w-5 h-5" style={{ color: 'var(--accent)' }} />
+            <PieChart className="w-5 h-5" style={{ color: 'var(--accent)' }} />
             <div>
               <h3 className="text-base font-bold" style={{ color: 'var(--text-primary)' }}>
-                定投達標時間軸 × 目標配置再平衡
+                6 幣目標配置再平衡
               </h3>
               <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                依目前雙線日定投額與權重估算 BTC / ETH 達標天數，並對比 6 幣實際佔比與可編輯目標配置
+                對比 6 幣實際市值佔比與可編輯目標配置比例，精算各幣種應補倉或減倉金額
               </p>
             </div>
           </div>
         </div>
 
-        {/* 4A: DCA Timeline */}
-        <div className="space-y-2.5">
-          <div className="flex items-center gap-2 text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
-            <Calendar className="w-4 h-4" style={{ color: 'var(--accent)' }} />
-            <span>定投達標時間軸（BTC / ETH 與已設目標幣種）</span>
-          </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {dcaTimelineRows.map((row) => (
-              <div key={row.symbol} className="cws-card rounded-xl p-3.5 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span
-                      className="w-2.5 h-2.5 rounded-full"
-                      style={{ backgroundColor: COIN_COLORS[row.symbol] || 'var(--accent)' }}
-                    />
-                    <span className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
-                      {row.symbol}
-                    </span>
-                    <span
-                      className="text-[10px] px-1.5 py-0.5 rounded border font-num"
-                      style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}
-                    >
-                      {row.exchange === 'okx' ? 'OKX' : 'Binance'} 日定投{' '}
-                      {maskText(privacyMode, formatMoney(row.dailyUsd, currencyPrefs))}
-                    </span>
-                  </div>
-                  <div className="text-xs font-num font-bold" style={{ color: row.isReached ? 'var(--positive)' : 'var(--accent)' }}>
-                    {row.targetQty <= 0
-                      ? '未設目標顆數'
-                      : row.isReached
-                      ? '已達標 ✓'
-                      : row.etaDays > 0
-                      ? `預估 ${row.etaDays} 天 (${row.etaDate})`
-                      : '定投權重為 0'}
-                  </div>
-                </div>
-
-                <div className="w-full h-2 rounded-full overflow-hidden" style={{ backgroundColor: 'var(--bg-elevated)' }}>
-                  <div
-                    className="h-full rounded-full transition-all"
-                    style={{
-                      width: `${Math.min(100, row.progressPct)}%`,
-                      backgroundColor: row.isReached ? 'var(--positive)' : COIN_COLORS[row.symbol] || 'var(--accent)',
-                    }}
-                  />
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-num" style={{ color: 'var(--text-secondary)' }}>
-                  <span>
-                    進度：{maskText(privacyMode, formatQty(row.heldQty, row.symbol))} /{' '}
-                    {row.targetQty > 0 ? maskText(privacyMode, formatQty(row.targetQty, row.symbol)) : '—'} ({row.progressPct.toFixed(1)}%)
-                  </span>
-                  <span>
-                    每日約 +{maskText(privacyMode, formatQty(row.dailyQty, row.symbol))} {row.symbol}
-                    {row.gapQty > 0 && ` ｜ 缺口 ${maskText(privacyMode, formatQty(row.gapQty, row.symbol))}`}
-                  </span>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        {/* 4B: 6-Coin Actual vs Target Allocation Rebalance */}
-        <div className="space-y-3 pt-2 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+        <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
-              <PieChart className="w-4 h-4" style={{ color: 'var(--accent)' }} />
-              <span>6 幣實際配置 vs 目標配置再平衡（現貨總市值：{maskText(privacyMode, formatMoney(wealthMetrics.totalSpot, currencyPrefs))}）</span>
+              <span>現貨總市值：{maskText(privacyMode, formatMoney(wealthMetrics.totalSpot, currencyPrefs))}</span>
             </div>
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <span

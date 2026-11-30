@@ -1,5 +1,3 @@
-import { DEFAULT_DISCIPLINE_TASKS } from '../data/marketSnapshot.js';
-
 export const GIST_CONFIG_KEY = 'cws_v17_gist_config';
 export const LOCAL_UPDATED_AT_KEY = 'cws_v17_local_updated_at';
 export const GIST_FILENAME = 'cws_v17_cloud_sync.json';
@@ -77,14 +75,10 @@ export function collectLocalSyncPayload() {
   const alphaAutoBalance = localStorage.getItem('cws_v17_alpha_auto_balance') === 'true';
   const utcCutoffRaw = localStorage.getItem('cws_v17_alpha_utc_cutoff');
   const alphaUtcCutoff = utcCutoffRaw === null ? true : utcCutoffRaw === 'true';
-  const simulatedFills = safeParseJson(localStorage.getItem('cws_v17_simulated_fills'), {});
   const portfolioState = safeParseJson(localStorage.getItem('cws_v17_portfolio_state'), null);
   const alertConfig = safeParseJson(localStorage.getItem('cws_v17_alert_config'), null);
-  const disciplineTasks = safeParseJson(
-    localStorage.getItem('cws_v17_discipline_tasks'),
-    DEFAULT_DISCIPLINE_TASKS
-  );
-  const theme = localStorage.getItem('cws_v17_theme') || 'cyber';
+  const rawTheme = localStorage.getItem('cws_v17_theme') || 'cyber';
+  const theme = rawTheme === 'paper' ? 'paper' : 'cyber';
   const privacyMode = localStorage.getItem('cws_v17_privacy_mode') === 'true';
   const currencyPrefs = safeParseJson(localStorage.getItem('cws_v17_currency_prefs'), null);
 
@@ -97,10 +91,8 @@ export function collectLocalSyncPayload() {
       cws_v17_alpha_active_account: activeAccount,
       cws_v17_alpha_auto_balance: alphaAutoBalance,
       cws_v17_alpha_utc_cutoff: alphaUtcCutoff,
-      cws_v17_simulated_fills: simulatedFills,
       cws_v17_portfolio_state: portfolioState,
       cws_v17_alert_config: alertConfig,
-      cws_v17_discipline_tasks: disciplineTasks,
       cws_v17_theme: theme,
       cws_v17_privacy_mode: privacyMode,
       cws_v17_currency_prefs: currencyPrefs,
@@ -134,24 +126,14 @@ export function applyCloudSyncData(cloudPayload) {
     } else if (d.cws_v17_alpha_utc_cutoff === 'true' || d.cws_v17_alpha_utc_cutoff === 'false') {
       localStorage.setItem('cws_v17_alpha_utc_cutoff', d.cws_v17_alpha_utc_cutoff);
     }
-    if (
-      d.cws_v17_simulated_fills &&
-      typeof d.cws_v17_simulated_fills === 'object' &&
-      !Array.isArray(d.cws_v17_simulated_fills)
-    ) {
-      localStorage.setItem('cws_v17_simulated_fills', JSON.stringify(d.cws_v17_simulated_fills));
-    }
     if (d.cws_v17_portfolio_state && typeof d.cws_v17_portfolio_state === 'object') {
       localStorage.setItem('cws_v17_portfolio_state', JSON.stringify(d.cws_v17_portfolio_state));
     }
     if (d.cws_v17_alert_config && typeof d.cws_v17_alert_config === 'object') {
       localStorage.setItem('cws_v17_alert_config', JSON.stringify(d.cws_v17_alert_config));
     }
-    if (Array.isArray(d.cws_v17_discipline_tasks)) {
-      localStorage.setItem('cws_v17_discipline_tasks', JSON.stringify(d.cws_v17_discipline_tasks));
-    }
     if (typeof d.cws_v17_theme === 'string' && d.cws_v17_theme) {
-      localStorage.setItem('cws_v17_theme', d.cws_v17_theme);
+      localStorage.setItem('cws_v17_theme', d.cws_v17_theme === 'paper' ? 'paper' : 'cyber');
     }
     if (typeof d.cws_v17_privacy_mode === 'boolean') {
       localStorage.setItem('cws_v17_privacy_mode', String(d.cws_v17_privacy_mode));
@@ -297,7 +279,6 @@ export function summarizeSyncPayload(payload) {
   const accounts = Array.isArray(d.cws_v17_alpha_accounts) ? d.cws_v17_alpha_accounts : [];
   const portfolio = d.cws_v17_portfolio_state && typeof d.cws_v17_portfolio_state === 'object' ? d.cws_v17_portfolio_state : null;
   const alerts = d.cws_v17_alert_config && typeof d.cws_v17_alert_config === 'object' ? d.cws_v17_alert_config : null;
-  const tasks = Array.isArray(d.cws_v17_discipline_tasks) ? d.cws_v17_discipline_tasks : [];
 
   return {
     updatedAt: typeof payload?.updatedAt === 'string' ? payload.updatedAt : '',
@@ -306,7 +287,6 @@ export function summarizeSyncPayload(payload) {
     customOrderCount: Array.isArray(portfolio?.deepWaterOrders) ? portfolio.deepWaterOrders.length : 0,
     tradeHistoryCount: Array.isArray(portfolio?.tradeHistory) ? portfolio.tradeHistory.length : 0,
     alertRuleCount: Array.isArray(alerts?.customRules) ? alerts.customRules.length : 0,
-    disciplineCount: tasks.length,
     hasPortfolio: Boolean(portfolio),
   };
 }
@@ -349,7 +329,7 @@ export async function smartSyncWithGist(token, gistId) {
     localMs > 0 &&
       (localPayload.data.cws_v17_portfolio_state ||
         localPayload.data.cws_v17_alert_config ||
-        Object.keys(localPayload.data.cws_v17_simulated_fills || {}).length > 0)
+        localPayload.data.cws_v17_currency_prefs)
   );
 
   // Preserve newer local portfolio/alert edits on a device whose Alpha tab was never initialized
