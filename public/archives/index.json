@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-01T01:00:00.000Z",
+  "updatedAt": "2026-12-02T01:00:00.000Z",
   "inlineDates": [
     "2026-11-29",
     "2026-11-28",
@@ -10,6 +10,11 @@
     "2026-11"
   ],
   "dates": [
+    {
+      "date": "2026-12-02",
+      "month": "2026-12",
+      "headline": "荷姆茲海峽水雷推升原油飆近 $95、US 10Y 衝破 5.05% 與 DXY 創高 104.71，BTC ETF 初現小額止血反彈測試 $60.6k"
+    },
     {
       "date": "2026-12-01",
       "month": "2026-12",
@@ -140,6 +145,17 @@
       "hawkDims": 3,
       "doveDims": 1,
       "neutralDims": 2
+    },
+    {
+      "date": "2026-12-02",
+      "month": "2026-12",
+      "headline": "荷姆茲海峽水雷推升原油飆近 $95、US 10Y 衝破 5.05% 與 DXY 創高 104.71，BTC ETF 初現小額止血反彈測試 $60.6k",
+      "doveConf": 55,
+      "hawkConf": 86,
+      "neutralConf": 87,
+      "hawkDims": 5,
+      "doveDims": 0,
+      "neutralDims": 1
     }
   ]
 }
