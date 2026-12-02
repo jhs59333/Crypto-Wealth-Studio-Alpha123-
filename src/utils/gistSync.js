@@ -81,6 +81,7 @@ export function collectLocalSyncPayload() {
   const theme = rawTheme === 'paper' ? 'paper' : 'cyber';
   const privacyMode = localStorage.getItem('cws_v17_privacy_mode') === 'true';
   const currencyPrefs = safeParseJson(localStorage.getItem('cws_v17_currency_prefs'), null);
+  const dualInvest = safeParseJson(localStorage.getItem('cws_v17_dual_invest'), null);
 
   const updatedAt = getLocalUpdatedAt() || new Date().toISOString();
   return {
@@ -96,6 +97,7 @@ export function collectLocalSyncPayload() {
       cws_v17_theme: theme,
       cws_v17_privacy_mode: privacyMode,
       cws_v17_currency_prefs: currencyPrefs,
+      cws_v17_dual_invest: dualInvest,
     },
   };
 }
@@ -140,6 +142,9 @@ export function applyCloudSyncData(cloudPayload) {
     }
     if (d.cws_v17_currency_prefs && typeof d.cws_v17_currency_prefs === 'object') {
       localStorage.setItem('cws_v17_currency_prefs', JSON.stringify(d.cws_v17_currency_prefs));
+    }
+    if (d.cws_v17_dual_invest && typeof d.cws_v17_dual_invest === 'object' && !Array.isArray(d.cws_v17_dual_invest)) {
+      localStorage.setItem('cws_v17_dual_invest', JSON.stringify(d.cws_v17_dual_invest));
     }
     if (parseTimestampMs(cloudPayload.updatedAt) > 0) {
       localStorage.setItem(LOCAL_UPDATED_AT_KEY, cloudPayload.updatedAt);
@@ -329,7 +334,8 @@ export async function smartSyncWithGist(token, gistId) {
     localMs > 0 &&
       (localPayload.data.cws_v17_portfolio_state ||
         localPayload.data.cws_v17_alert_config ||
-        localPayload.data.cws_v17_currency_prefs)
+        localPayload.data.cws_v17_currency_prefs ||
+        (localPayload.data.cws_v17_dual_invest?.records || []).length > 0)
   );
 
   // Preserve newer local portfolio/alert edits on a device whose Alpha tab was never initialized

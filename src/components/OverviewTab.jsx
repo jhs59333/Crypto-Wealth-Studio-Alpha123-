@@ -42,6 +42,7 @@ import {
   resetPortfolioState,
 } from '../utils/portfolioStore';
 import { savePortfolioState } from '../utils/portfolioStore';
+import DualInvestmentPanel, { DualInvestCountdownBadge } from './DualInvestmentPanel';
 
 const NEWS_FILTERS = [
   { id: 'all', label: '全部快訊' },
@@ -122,6 +123,7 @@ export default function OverviewTab({ prices, privacyMode, currencyPrefs }) {
     entryPrice: '',
   });
   const [dcaToast, setDcaToast] = useState('');
+  const [section2Mode, setSection2Mode] = useState('orders');
 
   const portfolioMountedRef = useRef(false);
 
@@ -329,6 +331,32 @@ export default function OverviewTab({ prices, privacyMode, currencyPrefs }) {
       runwayDaysFullLoad,
     };
   }, [prices, fallbackPrices, portfolio]);
+
+  const pendingOrdersSummary = useMemo(() => {
+    const out = {};
+    for (const sym of ['BTC', 'ETH']) {
+      const pending = orderCalculations.orders.filter((o) => !o.isRealFilled && o.symbol === sym);
+      const pendingTotalUsd = pending.reduce((sum, o) => sum + Number(o.limitCost || 0), 0);
+      const pricesList = pending.map((o) => Number(o.limitPrice)).filter((p) => Number.isFinite(p) && p > 0);
+      const fallbackLow = Number(portfolio.corridorThresholds?.[sym]?.low ?? fallbackPrices[sym] ?? 0);
+      const lowestLimitPrice = pricesList.length > 0 ? Math.min(...pricesList) : fallbackLow;
+      const primaryLimitPrice = pricesList.length > 0 ? pricesList[0] : lowestLimitPrice;
+      out[sym] = {
+        pendingTotalUsd,
+        lowestLimitPrice,
+        primaryLimitPrice,
+        count: pending.length,
+        orders: pending.map((o) => ({
+          id: o.id,
+          label: o.label,
+          limitPrice: o.limitPrice,
+          qty: o.qty,
+          limitCost: o.limitCost,
+        })),
+      };
+    }
+    return out;
+  }, [orderCalculations.orders, portfolio.corridorThresholds, fallbackPrices]);
 
   const handleRealFill = (order) => {
     if (order.isRealFilled) return;
@@ -1211,57 +1239,104 @@ export default function OverviewTab({ prices, privacyMode, currencyPrefs }) {
         )}
       </div>
 
-      {/* Section 2: Customizable 6-Coin Deep-Water Limit Orders Interactive Table */}
+      {/* Section 2: Customizable 6-Coin Deep-Water Limit Orders & 8H Dual Investment Panel */}
       <div className="cws-panel rounded-2xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-base font-bold flex items-center gap-2">
-              <Layers className="w-4 h-4" style={{ color: 'var(--accent)' }} />
-              {orderCalculations.orders.length} 筆雙帳戶深水限價單互動戰術表（支援 6 幣自訂 ＋ 實盤撤銷）
-            </h2>
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h2 className="text-base font-bold flex items-center gap-2">
+                <Layers className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+                {section2Mode === 'orders'
+                  ? `${orderCalculations.orders.length} 筆雙帳戶深水限價單互動戰術表（支援 6 幣自訂 ＋ 實盤撤銷）`
+                  : '8H 雙幣低買滾動引擎（BTC & ETH 專用）'}
+              </h2>
+              <div className="inline-flex rounded-xl p-0.5 cws-elevated text-xs">
+                <button
+                  type="button"
+                  onClick={() => setSection2Mode('orders')}
+                  className="px-2.5 py-1 rounded-lg font-semibold transition"
+                  style={
+                    section2Mode === 'orders'
+                      ? { backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }
+                      : { color: 'var(--text-secondary)' }
+                  }
+                >
+                  深水限價單 ({orderCalculations.orders.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSection2Mode('dual')}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-semibold transition"
+                  style={
+                    section2Mode === 'dual'
+                      ? { backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }
+                      : { color: 'var(--text-secondary)' }
+                  }
+                >
+                  <span>8H 雙幣低買 (BTC/ETH)</span>
+                  <DualInvestCountdownBadge />
+                </button>
+              </div>
+            </div>
             <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-              支援幣安主帳戶與 OKX RWA 全自訂掛單；點擊「實盤成交」自動扣對應交易所現金，誤按可一鍵「撤銷」無損還原；複製限價維持 USDT 方便貼上交易所。
+              {section2Mode === 'orders'
+                ? '支援幣安主帳戶與 OKX RWA 全自訂掛單；點擊「實盤成交」自動扣對應交易所現金，誤按可一鍵「撤銷」無損還原；複製限價維持 USDT 方便貼上交易所。'
+                : '僅限 BTC & ETH 幣安雙幣低買試算與 00:00 / 08:00 / 16:00 CST 滾動追蹤；動態連動幣安可用 USDT 與未成交深水預備金。'}
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <div className="rounded-xl px-3 py-1.5 bg-amber-500/15 border border-amber-500/30 text-amber-300 font-semibold">
-              <span>即時購買缺口總價：</span>
-              <span className="font-num font-bold">{fmtUsdOrTwd(totalGapMarketCost)}</span>
-              <span className="ml-1.5 text-[11px] opacity-85">
-                ({maskValue(
-                  privacyMode,
-                  cashAfterGapBuy >= 0
-                    ? `買齊後剩 ${formatMoney(cashAfterGapBuy, currencyPrefs, { decimals: 0 })}`
-                    : `現金尚缺 ${formatMoney(Math.abs(cashAfterGapBuy), currencyPrefs, { decimals: 0 })}`
-                )})
-              </span>
+          {section2Mode === 'orders' && (
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <div className="rounded-xl px-3 py-1.5 bg-amber-500/15 border border-amber-500/30 text-amber-300 font-semibold">
+                <span>即時購買缺口總價：</span>
+                <span className="font-num font-bold">{fmtUsdOrTwd(totalGapMarketCost)}</span>
+                <span className="ml-1.5 text-[11px] opacity-85">
+                  ({maskValue(
+                    privacyMode,
+                    cashAfterGapBuy >= 0
+                      ? `買齊後剩 ${formatMoney(cashAfterGapBuy, currencyPrefs, { decimals: 0 })}`
+                      : `現金尚缺 ${formatMoney(Math.abs(cashAfterGapBuy), currencyPrefs, { decimals: 0 })}`
+                  )})
+                </span>
+              </div>
+              <div className="cws-elevated rounded-xl px-3 py-1.5">
+                <span style={{ color: 'var(--text-muted)' }}>深水掛單總需：</span>
+                <span className="font-num font-bold" style={{ color: 'var(--accent)' }}>
+                  {fmtUsdOrTwd(orderCalculations.totalLimitCost)}
+                </span>
+              </div>
+              <div className="rounded-xl px-3 py-1.5 bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 font-semibold">
+                <span>價差省下：</span>
+                <span className="font-num">
+                  {maskValue(
+                    privacyMode,
+                    `${formatMoney(orderCalculations.totalSavings, currencyPrefs, { signed: true })} (${orderCalculations.totalMarketCost > 0 ? ((orderCalculations.totalSavings / orderCalculations.totalMarketCost) * 100).toFixed(1) : '0.0'}%)`
+                  )}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAddOrder((v) => !v)}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl font-semibold"
+                style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
+              >
+                <Plus className="w-3.5 h-3.5" /> 新增掛單
+              </button>
             </div>
-            <div className="cws-elevated rounded-xl px-3 py-1.5">
-              <span style={{ color: 'var(--text-muted)' }}>深水掛單總需：</span>
-              <span className="font-num font-bold" style={{ color: 'var(--accent)' }}>
-                {fmtUsdOrTwd(orderCalculations.totalLimitCost)}
-              </span>
-            </div>
-            <div className="rounded-xl px-3 py-1.5 bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 font-semibold">
-              <span>價差省下：</span>
-              <span className="font-num">
-                {maskValue(
-                  privacyMode,
-                  `${formatMoney(orderCalculations.totalSavings, currencyPrefs, { signed: true })} (${orderCalculations.totalMarketCost > 0 ? ((orderCalculations.totalSavings / orderCalculations.totalMarketCost) * 100).toFixed(1) : '0.0'}%)`
-                )}
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setShowAddOrder((v) => !v)}
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl font-semibold"
-              style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
-            >
-              <Plus className="w-3.5 h-3.5" /> 新增掛單
-            </button>
-          </div>
+          )}
         </div>
 
+        {section2Mode === 'dual' ? (
+          <DualInvestmentPanel
+            prices={prices}
+            portfolio={portfolio}
+            onApplyPortfolioUpdate={setPortfolio}
+            pendingOrdersSummary={pendingOrdersSummary}
+            excessAfterBinanceOrders={orderCalculations.excessAfterAllOrders}
+            privacyMode={privacyMode}
+            currencyPrefs={currencyPrefs}
+          />
+        ) : (
+          <>
         {/* Inline Add Custom Order Form */}
         {showAddOrder && (
           <form onSubmit={handleAddOrder} className="cws-card rounded-xl p-3.5 grid grid-cols-2 sm:grid-cols-6 gap-2 text-xs">
@@ -1486,6 +1561,8 @@ export default function OverviewTab({ prices, privacyMode, currencyPrefs }) {
             </button>
           </div>
         </div>
+          </>
+        )}
       </div>
 
       {/* Section 3: Cross-Market Live News */}
