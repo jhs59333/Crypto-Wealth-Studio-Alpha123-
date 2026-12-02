@@ -25,6 +25,7 @@ import {
 import {
   COINS_CONFIG,
   FALLBACK_CROSS_MARKET_NEWS,
+  RADAR_EVENTS,
 } from '../data/marketSnapshot';
 import { formatMoney } from '../utils/currencyStore';
 import {
@@ -89,7 +90,16 @@ function formatBreakevenPct(held, avgPrice, currentPrice) {
   return Number.isFinite(pct) && pct > 0 ? `+${pct.toFixed(1)}%` : null;
 }
 
-export default function OverviewTab({ prices, privacyMode, currencyPrefs }) {
+export default function OverviewTab({
+  prices,
+  privacyMode,
+  currencyPrefs,
+  radarEvents = RADAR_EVENTS,
+  dualInvestBanner = null,
+  onDismissDualBanner,
+  onShowDualBanner,
+  dualJumpTick = 0,
+}) {
   const [copiedId, setCopiedId] = useState(null);
   const [newsFilter, setNewsFilter] = useState('all');
   const [newsQuery, setNewsQuery] = useState('');
@@ -126,6 +136,14 @@ export default function OverviewTab({ prices, privacyMode, currencyPrefs }) {
   const [section2Mode, setSection2Mode] = useState('orders');
 
   const portfolioMountedRef = useRef(false);
+  const dualSectionRef = useRef(null);
+
+  useEffect(() => {
+    if (dualJumpTick > 0) {
+      setSection2Mode('dual');
+      dualSectionRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+    }
+  }, [dualJumpTick]);
 
   const fmtUsdOrTwd = (usd, opts) => maskValue(privacyMode, formatMoney(usd, currencyPrefs, opts));
 
@@ -1240,7 +1258,7 @@ export default function OverviewTab({ prices, privacyMode, currencyPrefs }) {
       </div>
 
       {/* Section 2: Customizable 6-Coin Deep-Water Limit Orders & 8H Dual Investment Panel */}
-      <div className="cws-panel rounded-2xl p-4 sm:p-5 space-y-4">
+      <div ref={dualSectionRef} className="cws-panel rounded-2xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2.5">
@@ -1334,6 +1352,10 @@ export default function OverviewTab({ prices, privacyMode, currencyPrefs }) {
             excessAfterBinanceOrders={orderCalculations.excessAfterAllOrders}
             privacyMode={privacyMode}
             currencyPrefs={currencyPrefs}
+            radarEvents={radarEvents}
+            dualInvestBanner={dualInvestBanner}
+            onDismissDualBanner={onDismissDualBanner}
+            onShowDualBanner={onShowDualBanner}
           />
         ) : (
           <>

@@ -1,17 +1,27 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Coins, LayoutDashboard, LineChart, Wallet } from 'lucide-react';
+import { BellRing, Coins, LayoutDashboard, LineChart, Wallet, X } from 'lucide-react';
 import HeaderAndRadar from './components/HeaderAndRadar';
 import OverviewTab from './components/OverviewTab';
 import WealthLedgerTab from './components/WealthLedgerTab';
 import MarketStructureTab from './components/MarketStructureTab';
 import AlphaLedgerTab from './components/AlphaLedgerTab';
 import CloudSyncModal from './components/CloudSyncModal';
-import { COINS_CONFIG } from './data/marketSnapshot';
+import { COINS_CONFIG, RADAR_EVENTS } from './data/marketSnapshot';
 import {
   readPortfolioState,
   savePortfolioState,
   upsertNetWorthSnapshot,
 } from './utils/portfolioStore';
+import {
+  PRE_ROLLOVER_NOTIFY_MS,
+  claimNotificationSlot,
+  compute8hAutoDecision,
+  getNext8hSettlementSlot,
+  isLivePriceSource,
+  readDualInvestState,
+  saveDualInvestState,
+  trigger8hRolloverNotification,
+} from './utils/dualInvestEngine';
 import {
   CLOUD_APPLIED_EVENT,
   LOCAL_CHANGED_EVENT,
@@ -180,6 +190,8 @@ export default function App() {
   const [isSyncModalOpen, setIsSyncModalOpen] = useState(false);
   const [alertConfig, setAlertConfig] = useState(readAlertConfig);
   const [currencyPrefs, setCurrencyPrefs] = useState(readCurrencyPrefs);
+  const [dualInvestBanner, setDualInvestBanner] = useState(null);
+  const [dualJumpTick, setDualJumpTick] = useState(0);
   const [syncState, setSyncState] = useState(() => {
     const cfg = readGistConfig();
     if (!cfg.token || !cfg.gistId) {
@@ -719,6 +731,139 @@ export default function App() {
     }
   }, [prices]);
 
+  const dualWatchRef = useRef({ lastSlotId: '', lastPreSlotId: '' });
+
+  const runDualInvestWindowCheck = useCallback(() => {
+    if (isApplyingRemote()) return;
+    const nowMs = Date.now();
+    const slot = getNext8hSettlementSlot(nowMs);
+    const dualState = readDualInvestState();
+    const auto = dualState.autoDecision || {};
+    const portfolio = readPortfolioState();
+    const livePrices = latestPricesRef.current;
+
+    dualWatchRef.current.lastSlotId = slot.slotId;
+
+    const needsRolloverEval = auto.lastEvaluatedWindow !== slot.slotId || !auto.recommendation;
+    const hasLiveBtcEth =
+      isLivePriceSource(livePrices?.BTC?.source) && isLivePriceSource(livePrices?.ETH?.source);
+    const needsLiveUpgrade =
+      !needsRolloverEval &&
+      !isLivePriceSource(auto.recommendation?.priceSource) &&
+      hasLiveBtcEth;
+
+    if (needsRolloverEval || needsLiveUpgrade) {
+      const prevWindow = auto.lastEvaluatedWindow;
+      const recommendation = compute8hAutoDecision({
+        prices: livePrices,
+        portfolio,
+        radarEvents: RADAR_EVENTS,
+        nowMs,
+        ethUseDeepWater: Boolean(auto.ethUseDeepWater),
+      });
+
+      const shouldNotifyRollover =
+        needsRolloverEval &&
+        auto.notifyEnabled !== false &&
+        auto.lastNotifiedRolloverWindow !== slot.slotId &&
+        (Boolean(prevWindow) || slot.elapsedMs <= PRE_ROLLOVER_NOTIFY_MS) &&
+        claimNotificationSlot(`rollover:${slot.slotId}`);
+
+      const nextState = {
+        ...dualState,
+        autoDecision: {
+          ...auto,
+          lastEvaluatedWindow: slot.slotId,
+          lastEvaluatedAt: recommendation.evaluatedAt,
+          lastNotifiedRolloverWindow: shouldNotifyRollover
+            ? slot.slotId
+            : auto.lastNotifiedRolloverWindow,
+          recommendation,
+        },
+      };
+      saveDualInvestState(nextState, { origin: 'app-engine' });
+
+      if (shouldNotifyRollover) {
+        const title = `🤖 8H 雙幣自動判定完成（${slot.roundLabel}）`;
+        const body = `${recommendation.regimeLabel}｜BTC 目標 $${recommendation.coins.BTC.strikePrice.toLocaleString('en-US')} / ETH 目標 $${recommendation.coins.ETH.strikePrice.toLocaleString('en-US')}`;
+        const res = trigger8hRolloverNotification({ title, body });
+        if (!res.delivered) {
+          setDualInvestBanner({
+            id: `rollover-${slot.slotId}`,
+            type: 'rollover',
+            title,
+            body,
+            slotId: slot.slotId,
+          });
+        }
+      }
+      return;
+    }
+
+    if (
+      auto.notifyEnabled !== false &&
+      slot.remainingMs > 0 &&
+      slot.remainingMs <= PRE_ROLLOVER_NOTIFY_MS &&
+      auto.lastNotifiedPreWindow !== slot.slotId &&
+      claimNotificationSlot(`pre:${slot.slotId}`)
+    ) {
+      dualWatchRef.current.lastPreSlotId = slot.slotId;
+      const nextState = {
+        ...dualState,
+        autoDecision: {
+          ...auto,
+          lastNotifiedPreWindow: slot.slotId,
+        },
+      };
+      saveDualInvestState(nextState, { origin: 'app-engine' });
+
+      const minsLeft = Math.max(1, Math.ceil(slot.remainingMs / 60000));
+      const title = `⏰ 距離 8H 雙幣換倉節點（${slot.nextNodeLabel}）剩餘約 ${minsLeft} 分鐘`;
+      const body = `請準備結算本輪 8H 雙幣並查看下一輪自動點位建議`;
+      const res = trigger8hRolloverNotification({ title, body });
+      if (!res.delivered) {
+        setDualInvestBanner({
+          id: `pre-${slot.slotId}`,
+          type: 'pre-rollover',
+          title,
+          body,
+          slotId: slot.slotId,
+        });
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    runDualInvestWindowCheck();
+    const timer = setInterval(() => {
+      const slot = getNext8hSettlementSlot(Date.now());
+      const crossedWindow = dualWatchRef.current.lastSlotId !== slot.slotId;
+      const enteredPreWindow =
+        slot.remainingMs > 0 &&
+        slot.remainingMs <= PRE_ROLLOVER_NOTIFY_MS &&
+        dualWatchRef.current.lastPreSlotId !== slot.slotId;
+      if (crossedWindow || enteredPreWindow) {
+        runDualInvestWindowCheck();
+      }
+    }, 1000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        runDualInvestWindowCheck();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [runDualInvestWindowCheck]);
+
+  useEffect(() => {
+    if (isLivePriceSource(prices?.BTC?.source) && isLivePriceSource(prices?.ETH?.source)) {
+      runDualInvestWindowCheck();
+    }
+  }, [prices?.BTC?.source, prices?.ETH?.source, runDualInvestWindowCheck]);
+
   return (
     <div className="min-h-screen flex flex-col">
       <HeaderAndRadar
@@ -745,12 +890,72 @@ export default function App() {
       />
 
       <main className="flex-1 max-w-[1440px] w-full mx-auto px-3 sm:px-5 py-5">
+        {dualInvestBanner && (
+          <div
+            className="mb-4 rounded-2xl px-4 py-3 border flex flex-wrap items-center justify-between gap-3 text-xs shadow-sm"
+            style={{
+              backgroundColor:
+                dualInvestBanner.type === 'pre-rollover'
+                  ? 'rgba(245, 158, 11, 0.14)'
+                  : 'var(--accent-soft)',
+              borderColor:
+                dualInvestBanner.type === 'pre-rollover'
+                  ? 'rgba(245, 158, 11, 0.45)'
+                  : 'var(--border-strong)',
+            }}
+          >
+            <div className="flex items-start gap-2.5 min-w-0">
+              <BellRing
+                className="w-4 h-4 shrink-0 mt-0.5"
+                style={{
+                  color:
+                    dualInvestBanner.type === 'pre-rollover'
+                      ? 'var(--warning)'
+                      : 'var(--accent)',
+                }}
+              />
+              <div className="space-y-0.5">
+                <div className="font-bold text-sm">{dualInvestBanner.title}</div>
+                <div style={{ color: 'var(--text-secondary)' }}>{dualInvestBanner.body}</div>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('overview');
+                  setDualJumpTick((t) => t + 1);
+                  setDualInvestBanner(null);
+                }}
+                className="px-3 py-1.5 rounded-xl font-bold transition hover:opacity-90"
+                style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
+              >
+                前往 8H 雙幣看板
+              </button>
+              <button
+                type="button"
+                onClick={() => setDualInvestBanner(null)}
+                title="關閉提醒"
+                className="p-1.5 rounded-lg hover:opacity-75"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
         <TabErrorBoundary tabKey={activeTab} onResetCache={handleResetCache}>
           {activeTab === 'overview' && (
             <OverviewTab
               prices={prices}
               privacyMode={privacyMode}
               currencyPrefs={currencyPrefs}
+              radarEvents={RADAR_EVENTS}
+              dualInvestBanner={dualInvestBanner}
+              onDismissDualBanner={() => setDualInvestBanner(null)}
+              onShowDualBanner={setDualInvestBanner}
+              dualJumpTick={dualJumpTick}
             />
           )}
           {activeTab === 'wealth' && (
