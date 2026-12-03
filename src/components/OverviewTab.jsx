@@ -1257,7 +1257,7 @@ export default function OverviewTab({
         )}
       </div>
 
-      {/* Section 2: Customizable 6-Coin Deep-Water Limit Orders & 8H Dual Investment Panel */}
+      {/* Section 2: Customizable 6-Coin Deep-Water Limit Orders & Daily 16:00 Dual Investment Panel */}
       <div ref={dualSectionRef} className="cws-panel rounded-2xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="space-y-1">
@@ -1266,7 +1266,7 @@ export default function OverviewTab({
                 <Layers className="w-4 h-4" style={{ color: 'var(--accent)' }} />
                 {section2Mode === 'orders'
                   ? `${orderCalculations.orders.length} 筆雙帳戶深水限價單互動戰術表（支援 6 幣自訂 ＋ 實盤撤銷）`
-                  : '8H 雙幣低買滾動引擎（BTC & ETH 專用）'}
+                  : '每日 16:00 雙幣低買引擎（BTC & ETH 專用）'}
               </h2>
               <div className="inline-flex rounded-xl p-0.5 cws-elevated text-xs">
                 <button
@@ -1291,7 +1291,7 @@ export default function OverviewTab({
                       : { color: 'var(--text-secondary)' }
                   }
                 >
-                  <span>8H 雙幣低買 (BTC/ETH)</span>
+                  <span>16:00 雙幣低買 (BTC/ETH)</span>
                   <DualInvestCountdownBadge />
                 </button>
               </div>
@@ -1299,7 +1299,7 @@ export default function OverviewTab({
             <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
               {section2Mode === 'orders'
                 ? '支援幣安主帳戶與 OKX RWA 全自訂掛單；點擊「實盤成交」自動扣對應交易所現金，誤按可一鍵「撤銷」無損還原；複製限價維持 USDT 方便貼上交易所。'
-                : '僅限 BTC & ETH 幣安雙幣低買試算與 00:00 / 08:00 / 16:00 CST 滾動追蹤；動態連動幣安可用 USDT 與未成交深水預備金。'}
+                : '僅限 BTC & ETH 幣安 1 天期雙幣低買試算與每日 16:00 CST 結算追蹤；對齊 $250 / $5 盤口刻度並動態連動幣安可用 USDT 與定投保留金。'}
             </p>
           </div>
           {section2Mode === 'orders' && (

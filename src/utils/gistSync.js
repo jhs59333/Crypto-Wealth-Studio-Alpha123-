@@ -1,3 +1,5 @@
+import { normalizeDualInvestState } from './dualInvestEngine.js';
+
 export const GIST_CONFIG_KEY = 'cws_v17_gist_config';
 export const LOCAL_UPDATED_AT_KEY = 'cws_v17_local_updated_at';
 export const GIST_FILENAME = 'cws_v17_cloud_sync.json';
@@ -81,7 +83,11 @@ export function collectLocalSyncPayload() {
   const theme = rawTheme === 'paper' ? 'paper' : 'cyber';
   const privacyMode = localStorage.getItem('cws_v17_privacy_mode') === 'true';
   const currencyPrefs = safeParseJson(localStorage.getItem('cws_v17_currency_prefs'), null);
-  const dualInvest = safeParseJson(localStorage.getItem('cws_v17_dual_invest'), null);
+  const rawDualInvest = safeParseJson(localStorage.getItem('cws_v17_dual_invest'), null);
+  const dualInvest =
+    rawDualInvest && typeof rawDualInvest === 'object' && !Array.isArray(rawDualInvest)
+      ? normalizeDualInvestState(rawDualInvest)
+      : null;
 
   const updatedAt = getLocalUpdatedAt() || new Date().toISOString();
   return {
@@ -112,6 +118,7 @@ export function applyCloudSyncData(cloudPayload) {
     throw new Error('雲端資料格式無效');
   }
   const d = cloudPayload.data;
+  let emittedDetail = d;
   applyingRemoteCount += 1;
   try {
     if (Array.isArray(d.cws_v17_alpha_accounts) && d.cws_v17_alpha_accounts.length > 0) {
@@ -144,12 +151,14 @@ export function applyCloudSyncData(cloudPayload) {
       localStorage.setItem('cws_v17_currency_prefs', JSON.stringify(d.cws_v17_currency_prefs));
     }
     if (d.cws_v17_dual_invest && typeof d.cws_v17_dual_invest === 'object' && !Array.isArray(d.cws_v17_dual_invest)) {
-      localStorage.setItem('cws_v17_dual_invest', JSON.stringify(d.cws_v17_dual_invest));
+      const migratedDual = normalizeDualInvestState(d.cws_v17_dual_invest);
+      localStorage.setItem('cws_v17_dual_invest', JSON.stringify(migratedDual));
+      emittedDetail = { ...d, cws_v17_dual_invest: migratedDual };
     }
     if (parseTimestampMs(cloudPayload.updatedAt) > 0) {
       localStorage.setItem(LOCAL_UPDATED_AT_KEY, cloudPayload.updatedAt);
     }
-    window.dispatchEvent(new CustomEvent(CLOUD_APPLIED_EVENT, { detail: d }));
+    window.dispatchEvent(new CustomEvent(CLOUD_APPLIED_EVENT, { detail: emittedDetail }));
   } finally {
     // Allow slow mobile re-renders/effects to complete before re-enabling local change events
     setTimeout(() => {

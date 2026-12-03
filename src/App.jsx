@@ -13,14 +13,15 @@ import {
   upsertNetWorthSnapshot,
 } from './utils/portfolioStore';
 import {
+  DEFAULT_REFERENCE_APR,
   PRE_ROLLOVER_NOTIFY_MS,
   claimNotificationSlot,
-  compute8hAutoDecision,
-  getNext8hSettlementSlot,
+  computeDailyDualDecision,
+  getDailySettlementSlot,
   isLivePriceSource,
   readDualInvestState,
   saveDualInvestState,
-  trigger8hRolloverNotification,
+  triggerDailyRolloverNotification,
 } from './utils/dualInvestEngine';
 import {
   CLOUD_APPLIED_EVENT,
@@ -731,103 +732,123 @@ export default function App() {
     }
   }, [prices]);
 
-  const dualWatchRef = useRef({ lastSlotId: '', lastPreSlotId: '' });
+  const dualWatchRef = useRef({ lastCycleDate: '', lastTargetDate: '', lastPreDate: '' });
 
   const runDualInvestWindowCheck = useCallback(() => {
     if (isApplyingRemote()) return;
     const nowMs = Date.now();
-    const slot = getNext8hSettlementSlot(nowMs);
+    const slot = getDailySettlementSlot(nowMs);
     const dualState = readDualInvestState();
     const auto = dualState.autoDecision || {};
     const portfolio = readPortfolioState();
     const livePrices = latestPricesRef.current;
 
-    dualWatchRef.current.lastSlotId = slot.slotId;
+    dualWatchRef.current.lastCycleDate = slot.cycleDateKey;
+    dualWatchRef.current.lastTargetDate = slot.targetSettlementDateKey;
 
-    const needsRolloverEval = auto.lastEvaluatedWindow !== slot.slotId || !auto.recommendation;
+    const needsRolloverEval =
+      auto.lastEvaluatedSettlementDate !== slot.cycleDateKey || !auto.recommendation;
+    const needsTargetDateSync =
+      !needsRolloverEval &&
+      auto.recommendation?.settlementDateKey !== slot.targetSettlementDateKey;
     const hasLiveBtcEth =
       isLivePriceSource(livePrices?.BTC?.source) && isLivePriceSource(livePrices?.ETH?.source);
     const needsLiveUpgrade =
       !needsRolloverEval &&
+      !needsTargetDateSync &&
       !isLivePriceSource(auto.recommendation?.priceSource) &&
       hasLiveBtcEth;
 
-    if (needsRolloverEval || needsLiveUpgrade) {
-      const prevWindow = auto.lastEvaluatedWindow;
-      const recommendation = compute8hAutoDecision({
+    let currentDualState = dualState;
+    let currentAuto = auto;
+
+    if (needsRolloverEval || needsTargetDateSync || needsLiveUpgrade) {
+      const prevCycleDate = auto.lastEvaluatedSettlementDate;
+      const recommendation = computeDailyDualDecision({
         prices: livePrices,
         portfolio,
         radarEvents: RADAR_EVENTS,
         nowMs,
         ethUseDeepWater: Boolean(auto.ethUseDeepWater),
+        customAprs: {
+          BTC: Number.isFinite(Number(dualState.btc?.aprPct))
+            ? Number(dualState.btc.aprPct)
+            : DEFAULT_REFERENCE_APR,
+          ETH: Number.isFinite(Number(dualState.eth?.aprPct))
+            ? Number(dualState.eth.aprPct)
+            : DEFAULT_REFERENCE_APR,
+        },
       });
 
       const shouldNotifyRollover =
         needsRolloverEval &&
         auto.notifyEnabled !== false &&
-        auto.lastNotifiedRolloverWindow !== slot.slotId &&
-        (Boolean(prevWindow) || slot.elapsedMs <= PRE_ROLLOVER_NOTIFY_MS) &&
-        claimNotificationSlot(`rollover:${slot.slotId}`);
+        auto.lastNotifiedRolloverDate !== slot.cycleDateKey &&
+        (Boolean(prevCycleDate) || slot.activeElapsedMs <= PRE_ROLLOVER_NOTIFY_MS) &&
+        claimNotificationSlot(`rollover:${slot.cycleDateKey}`);
 
-      const nextState = {
-        ...dualState,
-        autoDecision: {
-          ...auto,
-          lastEvaluatedWindow: slot.slotId,
-          lastEvaluatedAt: recommendation.evaluatedAt,
-          lastNotifiedRolloverWindow: shouldNotifyRollover
-            ? slot.slotId
-            : auto.lastNotifiedRolloverWindow,
-          recommendation,
-        },
+      currentAuto = {
+        ...auto,
+        lastEvaluatedSettlementDate: slot.cycleDateKey,
+        lastEvaluatedAt: recommendation.evaluatedAt,
+        lastNotifiedRolloverDate: shouldNotifyRollover
+          ? slot.cycleDateKey
+          : auto.lastNotifiedRolloverDate,
+        recommendation,
       };
-      saveDualInvestState(nextState, { origin: 'app-engine' });
+      currentDualState = saveDualInvestState(
+        {
+          ...dualState,
+          autoDecision: currentAuto,
+        },
+        { origin: 'app-engine' }
+      );
+      currentAuto = currentDualState.autoDecision || currentAuto;
 
       if (shouldNotifyRollover) {
-        const title = `🤖 8H 雙幣自動判定完成（${slot.roundLabel}）`;
+        const title = `🤖 每日 16:00 雙幣自動判定完成（${slot.targetSettlementLabel} 結算）`;
         const body = `${recommendation.regimeLabel}｜BTC 目標 $${recommendation.coins.BTC.strikePrice.toLocaleString('en-US')} / ETH 目標 $${recommendation.coins.ETH.strikePrice.toLocaleString('en-US')}`;
-        const res = trigger8hRolloverNotification({ title, body });
+        const res = triggerDailyRolloverNotification({ title, body });
         if (!res.delivered) {
           setDualInvestBanner({
-            id: `rollover-${slot.slotId}`,
+            id: `rollover-${slot.cycleDateKey}`,
             type: 'rollover',
             title,
             body,
-            slotId: slot.slotId,
+            settlementDate: slot.cycleDateKey,
           });
         }
       }
-      return;
     }
 
     if (
-      auto.notifyEnabled !== false &&
-      slot.remainingMs > 0 &&
-      slot.remainingMs <= PRE_ROLLOVER_NOTIFY_MS &&
-      auto.lastNotifiedPreWindow !== slot.slotId &&
-      claimNotificationSlot(`pre:${slot.slotId}`)
+      currentAuto.notifyEnabled !== false &&
+      slot.activeRemainingMs > 0 &&
+      slot.activeRemainingMs <= PRE_ROLLOVER_NOTIFY_MS &&
+      currentAuto.lastNotifiedPreDate !== slot.cycleDateKey &&
+      claimNotificationSlot(`pre:${slot.cycleDateKey}`)
     ) {
-      dualWatchRef.current.lastPreSlotId = slot.slotId;
+      dualWatchRef.current.lastPreDate = slot.cycleDateKey;
       const nextState = {
-        ...dualState,
+        ...currentDualState,
         autoDecision: {
-          ...auto,
-          lastNotifiedPreWindow: slot.slotId,
+          ...currentAuto,
+          lastNotifiedPreDate: slot.cycleDateKey,
         },
       };
       saveDualInvestState(nextState, { origin: 'app-engine' });
 
-      const minsLeft = Math.max(1, Math.ceil(slot.remainingMs / 60000));
-      const title = `⏰ 距離 8H 雙幣換倉節點（${slot.nextNodeLabel}）剩餘約 ${minsLeft} 分鐘`;
-      const body = `請準備結算本輪 8H 雙幣並查看下一輪自動點位建議`;
-      const res = trigger8hRolloverNotification({ title, body });
+      const minsLeft = Math.max(1, Math.ceil(slot.activeRemainingMs / 60000));
+      const title = `⏰ 15:50 CST 換倉提醒：距離 16:00 結算剩餘約 ${minsLeft} 分鐘`;
+      const body = `請準備結算今日 16:00 雙幣並查看下一輪（${slot.targetSettlementDisplay}）自動點位建議`;
+      const res = triggerDailyRolloverNotification({ title, body });
       if (!res.delivered) {
         setDualInvestBanner({
-          id: `pre-${slot.slotId}`,
+          id: `pre-${slot.cycleDateKey}`,
           type: 'pre-rollover',
           title,
           body,
-          slotId: slot.slotId,
+          settlementDate: slot.cycleDateKey,
         });
       }
     }
@@ -836,13 +857,15 @@ export default function App() {
   useEffect(() => {
     runDualInvestWindowCheck();
     const timer = setInterval(() => {
-      const slot = getNext8hSettlementSlot(Date.now());
-      const crossedWindow = dualWatchRef.current.lastSlotId !== slot.slotId;
+      const slot = getDailySettlementSlot(Date.now());
+      const crossedCycle =
+        dualWatchRef.current.lastCycleDate !== slot.cycleDateKey ||
+        dualWatchRef.current.lastTargetDate !== slot.targetSettlementDateKey;
       const enteredPreWindow =
-        slot.remainingMs > 0 &&
-        slot.remainingMs <= PRE_ROLLOVER_NOTIFY_MS &&
-        dualWatchRef.current.lastPreSlotId !== slot.slotId;
-      if (crossedWindow || enteredPreWindow) {
+        slot.activeRemainingMs > 0 &&
+        slot.activeRemainingMs <= PRE_ROLLOVER_NOTIFY_MS &&
+        dualWatchRef.current.lastPreDate !== slot.cycleDateKey;
+      if (crossedCycle || enteredPreWindow) {
         runDualInvestWindowCheck();
       }
     }, 1000);
@@ -930,7 +953,7 @@ export default function App() {
                 className="px-3 py-1.5 rounded-xl font-bold transition hover:opacity-90"
                 style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
               >
-                前往 8H 雙幣看板
+                前往 16:00 雙幣看板
               </button>
               <button
                 type="button"
