@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-02T01:00:00.000Z",
+  "updatedAt": "2026-12-03T01:00:00.000Z",
   "inlineDates": [
     "2026-11-29",
     "2026-11-28",
@@ -10,6 +10,11 @@
     "2026-11"
   ],
   "dates": [
+    {
+      "date": "2026-12-03",
+      "month": "2026-12",
+      "headline": "CRM 盤後重挫逾 10% 拖累納指期指、US 10Y 續守 5.07% 與原油站上 $95，12/1 BTC ETF 終值轉流出 -$314.4M 壓低 BTC 跌破 $60k"
+    },
     {
       "date": "2026-12-02",
       "month": "2026-12",
@@ -156,6 +161,17 @@
       "hawkDims": 5,
       "doveDims": 0,
       "neutralDims": 1
+    },
+    {
+      "date": "2026-12-03",
+      "month": "2026-12",
+      "headline": "CRM 盤後重挫逾 10% 拖累納指期指、US 10Y 續守 5.07% 與原油站上 $95，12/1 BTC ETF 終值轉流出 -$314.4M 壓低 BTC 跌破 $60k",
+      "doveConf": 52,
+      "hawkConf": 87,
+      "neutralConf": 88,
+      "hawkDims": 3,
+      "doveDims": 1,
+      "neutralDims": 2
     }
   ]
 }
