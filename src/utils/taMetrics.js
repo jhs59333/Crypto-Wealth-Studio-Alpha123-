@@ -330,3 +330,144 @@ export function analyzeCoinStructure(candles, currentPrice) {
     suggestedSupports,
   };
 }
+
+function extractValidCandles(raw) {
+  const list = Array.isArray(raw) ? raw : Array.isArray(raw?.candles) ? raw.candles : [];
+  return list
+    .filter(
+      (c) =>
+        toFiniteNumber(c?.high) !== null &&
+        toFiniteNumber(c?.low) !== null &&
+        toFiniteNumber(c?.close) !== null &&
+        Number(c.close) > 0 &&
+        Number(c.high) >= Number(c.low)
+    )
+    .map((c) => ({
+      ts: toFiniteNumber(c.ts) || 0,
+      open: toFiniteNumber(c.open) || Number(c.close),
+      high: Number(c.high),
+      low: Number(c.low),
+      close: Number(c.close),
+      volume: toFiniteNumber(c.volume) || 0,
+    }));
+}
+
+/**
+ * Computes real-time volatility, crash-velocity, and range-position signals
+ * for BTC/ETH Dual Investment without external third-party dependencies.
+ * Gracefully degrades from 1H/4H/1D Klines -> 24H high/low ticker -> safe defaults.
+ */
+export function computeDualMarketSignals(klinesByBar = {}, liveTicker = {}, symbol = 'BTC') {
+  const sym = String(symbol || 'BTC').toUpperCase();
+  const c1h = extractValidCandles(klinesByBar['1H'] || klinesByBar['1h']);
+  const c4h = extractValidCandles(klinesByBar['4H'] || klinesByBar['4h']);
+  const c1d = extractValidCandles(klinesByBar['1D'] || klinesByBar['1d']);
+
+  const latestCandleClose =
+    (c1h.length > 0 && c1h[c1h.length - 1].close) ||
+    (c4h.length > 0 && c4h[c4h.length - 1].close) ||
+    (c1d.length > 0 && c1d[c1d.length - 1].close) ||
+    null;
+
+  const tickerSpot = toFiniteNumber(liveTicker?.price);
+  const spot = tickerSpot !== null && tickerSpot > 0 ? tickerSpot : latestCandleClose;
+
+  const atr1dRes = calcATR(c1d, 14);
+  const atr4hRes = calcATR(c4h, 14);
+  const atr1dAbs = atr1dRes.latest;
+  const atr4hAbs = atr4hRes.latest;
+
+  const atr1dPct =
+    atr1dAbs !== null && spot !== null && spot > 0
+      ? (atr1dAbs / spot) * 100
+      : atr1dRes.latestPct;
+  const atr4hPct =
+    atr4hAbs !== null && spot !== null && spot > 0
+      ? (atr4hAbs / spot) * 100
+      : atr4hRes.latestPct;
+
+  let change1hPct = null;
+  if (c1h.length >= 2 && spot !== null && spot > 0) {
+    const prevClose = c1h[c1h.length - 2].close;
+    if (prevClose > 0) {
+      change1hPct = ((spot - prevClose) / prevClose) * 100;
+    }
+  } else if (c1h.length === 1 && spot !== null && spot > 0) {
+    const open1h = c1h[0].open;
+    if (open1h > 0) {
+      change1hPct = ((spot - open1h) / open1h) * 100;
+    }
+  }
+
+  let drawdown4hAtr = null;
+  if (c4h.length > 0 && atr4hAbs !== null && atr4hAbs > 0 && spot !== null && spot > 0) {
+    const recentWindow = c4h.slice(-3);
+    let recentHigh4h = -Infinity;
+    for (const bar of recentWindow) {
+      if (bar.high > recentHigh4h) recentHigh4h = bar.high;
+    }
+    if (Number.isFinite(recentHigh4h)) {
+      drawdown4hAtr = Math.max(0, (recentHigh4h - spot) / atr4hAbs);
+    }
+  }
+
+  let low7d = null;
+  const lowSource = c1d.length >= 7 ? c1d.slice(-7) : c4h.slice(-42);
+  if (lowSource.length > 0) {
+    let minL = Infinity;
+    for (const bar of lowSource) {
+      if (bar.low < minL) minL = bar.low;
+    }
+    if (Number.isFinite(minL) && minL > 0) low7d = minL;
+  }
+
+  const rsiSource = c1d.length > 14 ? c1d : c4h;
+  const { latest: rsi14 } = calcRSI(
+    rsiSource.map((b) => b.close),
+    14
+  );
+
+  const high24h = toFiniteNumber(liveTicker?.high24h);
+  const low24h = toFiniteNumber(liveTicker?.low24h);
+  const range24hPct =
+    high24h !== null && low24h !== null && low24h > 0 && high24h >= low24h
+      ? ((high24h - low24h) / low24h) * 100
+      : null;
+  const position24h =
+    high24h !== null && low24h !== null && high24h > low24h && spot !== null && spot > 0
+      ? Math.max(0, Math.min(1, (spot - low24h) / (high24h - low24h)))
+      : null;
+
+  const sigmaCandidates = [
+    atr1dPct !== null && atr1dPct > 0 ? atr1dPct : null,
+    atr4hPct !== null && atr4hPct > 0 ? Math.sqrt(6) * atr4hPct : null,
+    range24hPct !== null && range24hPct > 0 ? 0.65 * range24hPct : null,
+  ].filter((v) => v !== null && Number.isFinite(v));
+
+  const fallbackSigmaPct = sym === 'ETH' ? 4.2 : 3.0;
+  const sigmaEffPct =
+    sigmaCandidates.length > 0 ? Math.max(...sigmaCandidates) : fallbackSigmaPct;
+
+  const signalQuality =
+    atr1dPct !== null || atr4hPct !== null || change1hPct !== null
+      ? 'full_klines'
+      : range24hPct !== null
+        ? 'ticker_only'
+        : 'fallback';
+
+  return {
+    symbol: sym,
+    spot,
+    sigmaEffPct: Number(sigmaEffPct.toFixed(3)),
+    atr1dPct: atr1dPct !== null ? Number(atr1dPct.toFixed(3)) : null,
+    atr4hPct: atr4hPct !== null ? Number(atr4hPct.toFixed(3)) : null,
+    atr4hAbs: atr4hAbs !== null ? Number(atr4hAbs.toFixed(4)) : null,
+    change1hPct: change1hPct !== null ? Number(change1hPct.toFixed(3)) : null,
+    drawdown4hAtr: drawdown4hAtr !== null ? Number(drawdown4hAtr.toFixed(3)) : null,
+    range24hPct: range24hPct !== null ? Number(range24hPct.toFixed(3)) : null,
+    position24h: position24h !== null ? Number(position24h.toFixed(4)) : null,
+    low7d: low7d !== null ? roundPrice(low7d) : null,
+    rsi14: rsi14 !== null ? Number(rsi14.toFixed(2)) : null,
+    signalQuality,
+  };
+}

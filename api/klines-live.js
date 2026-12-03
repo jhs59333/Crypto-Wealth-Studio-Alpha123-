@@ -1,6 +1,8 @@
 const SUPPORTED_COINS = ['BTC', 'ETH', 'ADA', 'ONDO', 'HBAR', 'LINK'];
+const DUAL_COINS = ['BTC', 'ETH'];
 const BATCH_SIZE = 3;
 const BATCH_DELAY_MS = 120;
+const CST_OFFSET_MS = 8 * 3600 * 1000;
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -8,13 +10,23 @@ function sleep(ms) {
 
 function normalizeBar(rawBar) {
   const s = String(rawBar || '1D').trim().toUpperCase();
-  return s === '4H' ? '4H' : '1D';
+  if (s === '4H') return '4H';
+  if (s === '1H') return '1H';
+  if (s === '1M') return '1m';
+  return '1D';
+}
+
+function toBinanceInterval(bar) {
+  if (bar === '4H') return '4h';
+  if (bar === '1H') return '1h';
+  if (bar === '1m' || bar === '1M') return '1m';
+  return '1d';
 }
 
 function normalizeLimit(rawLimit) {
   const n = Number(rawLimit);
   if (!Number.isFinite(n)) return 90;
-  return Math.max(30, Math.min(200, Math.trunc(n)));
+  return Math.max(20, Math.min(200, Math.trunc(n)));
 }
 
 function parseCandleTuple(row) {
@@ -59,8 +71,9 @@ function sortAndDedupeCandles(candles) {
   return [...byTs.values()].sort((a, b) => a.ts - b.ts);
 }
 
-async function fetchOkxCandles(symbol, bar, limit) {
-  const url = `https://www.okx.com/api/v5/market/candles?instId=${symbol}-USDT&bar=${bar}&limit=${limit}`;
+async function fetchOkxCandles(symbol, bar, limit, queryExtra = '') {
+  const okxBar = bar === '1M' ? '1m' : bar;
+  const url = `https://www.okx.com/api/v5/market/candles?instId=${symbol}-USDT&bar=${okxBar}&limit=${limit}${queryExtra}`;
   const res = await fetch(url, {
     headers: { Accept: 'application/json' },
     signal: AbortSignal.timeout(5000),
@@ -81,9 +94,30 @@ async function fetchOkxCandles(symbol, bar, limit) {
   };
 }
 
-async function fetchBinanceCandles(symbol, bar, limit) {
-  const interval = bar === '4H' ? '4h' : '1d';
-  const url = `https://api.binance.com/api/v3/klines?symbol=${symbol}USDT&interval=${interval}&limit=${limit}`;
+async function fetchOkxHistoryCandles(symbol, bar, limit, queryExtra = '') {
+  const okxBar = bar === '1M' ? '1m' : bar;
+  const url = `https://www.okx.com/api/v5/market/history-candles?instId=${symbol}-USDT&bar=${okxBar}&limit=${limit}${queryExtra}`;
+  const res = await fetch(url, {
+    headers: { Accept: 'application/json' },
+    signal: AbortSignal.timeout(5000),
+  });
+  if (!res.ok) throw new Error(`OKX history HTTP ${res.status}`);
+  const json = await res.json();
+  if (json?.code !== '0' || !Array.isArray(json?.data) || json.data.length === 0) {
+    throw new Error(`OKX history empty for ${symbol}`);
+  }
+  const parsed = sortAndDedupeCandles(json.data.map(parseCandleTuple));
+  if (parsed.length === 0) throw new Error(`OKX history no valid candles for ${symbol}`);
+  return {
+    symbol,
+    provider: 'OKX',
+    candles: parsed.slice(-limit),
+  };
+}
+
+async function fetchBinanceCandles(symbol, bar, limit, queryExtra = '') {
+  const interval = toBinanceInterval(bar);
+  const url = `https://api.binance.com/api/v3/klines?symbol=${symbol}USDT&interval=${interval}&limit=${limit}${queryExtra}`;
   const res = await fetch(url, {
     headers: { Accept: 'application/json' },
     signal: AbortSignal.timeout(5000),
@@ -117,11 +151,195 @@ async function fetchCoinCandles(symbol, bar, limit) {
   }
 }
 
+function parseSettlementWindow(settlementDate) {
+  const raw = String(settlementDate || '').trim();
+  const match = /^(\d{4})[-/](\d{2})[-/](\d{2})$/.exec(raw);
+  if (!match) return null;
+  const y = Number(match[1]);
+  const m = Number(match[2]);
+  const d = Number(match[3]);
+  if (!Number.isFinite(y) || !Number.isFinite(m) || !Number.isFinite(d)) return null;
+  const startMs = Date.UTC(y, m - 1, d, 15, 30, 0, 0) - CST_OFFSET_MS;
+  const endMs = Date.UTC(y, m - 1, d, 16, 0, 0, 0) - CST_OFFSET_MS;
+  return {
+    settlementDate: `${match[1]}-${match[2]}-${match[3]}`,
+    startMs,
+    endMs,
+  };
+}
+
+async function handleDualMode(req, res, isForce) {
+  const specs = [
+    { symbol: 'BTC', bar: '1H', limit: 48 },
+    { symbol: 'BTC', bar: '4H', limit: 42 },
+    { symbol: 'BTC', bar: '1D', limit: 30 },
+    { symbol: 'ETH', bar: '1H', limit: 48 },
+    { symbol: 'ETH', bar: '4H', limit: 42 },
+    { symbol: 'ETH', bar: '1D', limit: 30 },
+  ];
+
+  const coins = { BTC: {}, ETH: {} };
+  for (let i = 0; i < specs.length; i += BATCH_SIZE) {
+    if (i > 0) await sleep(BATCH_DELAY_MS);
+    const batch = specs.slice(i, i + BATCH_SIZE);
+    const results = await Promise.all(
+      batch.map(async (item) => {
+        const data = await fetchCoinCandles(item.symbol, item.bar, item.limit);
+        return { ...item, data };
+      })
+    );
+    for (const r of results) {
+      if (r.data && r.data.candles.length > 0) {
+        coins[r.symbol][r.bar] = r.data;
+      }
+    }
+  }
+
+  const ok =
+    Object.keys(coins.BTC).length > 0 || Object.keys(coins.ETH).length > 0;
+  res.setHeader(
+    'Cache-Control',
+    !ok || isForce ? 'no-store' : 'public, s-maxage=180, stale-while-revalidate=300'
+  );
+  return res.status(200).json({
+    ok,
+    mode: 'dual',
+    fetchedAt: new Date().toISOString(),
+    coins,
+  });
+}
+
+async function handleTwapMode(req, res, isForce) {
+  const sym = String(req?.query?.symbol || '').trim().toUpperCase();
+  const win = parseSettlementWindow(req?.query?.settlementDate);
+
+  if (!DUAL_COINS.includes(sym) || !win) {
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(400).json({
+      ok: false,
+      mode: 'twap',
+      error: 'Invalid symbol (BTC/ETH) or settlementDate (YYYY-MM-DD)',
+    });
+  }
+
+  if (Date.now() < win.endMs) {
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(200).json({
+      ok: false,
+      mode: 'twap',
+      symbol: sym,
+      settlementDate: win.settlementDate,
+      pending: true,
+      windowLabel: '15:30–16:00 CST',
+      fetchedAt: new Date().toISOString(),
+    });
+  }
+
+  const extraOkx = `&after=${win.endMs + 60000}`;
+  let source = null;
+  let windowCandles = [];
+
+  const filterWindow = (list) =>
+    (Array.isArray(list) ? list : []).filter((c) => c.ts >= win.startMs && c.ts < win.endMs);
+
+  try {
+    const res1 = await fetchOkxCandles(sym, '1m', 60, extraOkx);
+    const filtered = filterWindow(res1.candles);
+    if (filtered.length >= 10) {
+      source = res1.provider;
+      windowCandles = filtered;
+    }
+  } catch {
+    // try OKX history-candles
+  }
+
+  if (windowCandles.length < 10) {
+    try {
+      const resHist = await fetchOkxHistoryCandles(sym, '1m', 60, extraOkx);
+      const filtered = filterWindow(resHist.candles);
+      if (filtered.length >= 10) {
+        source = `${resHist.provider} History`;
+        windowCandles = filtered;
+      }
+    } catch {
+      // try Binance spot 1m klines
+    }
+  }
+
+  if (windowCandles.length < 10) {
+    try {
+      const resBin = await fetchBinanceCandles(
+        sym,
+        '1m',
+        35,
+        `&startTime=${win.startMs}&endTime=${win.endMs - 1}`
+      );
+      const filtered = filterWindow(resBin.candles);
+      if (filtered.length > 0) {
+        source = resBin.provider;
+        windowCandles = filtered;
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  if (windowCandles.length === 0) {
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(200).json({
+      ok: false,
+      mode: 'twap',
+      symbol: sym,
+      settlementDate: win.settlementDate,
+      windowLabel: '15:30–16:00 CST',
+      candleCount: 0,
+      fetchedAt: new Date().toISOString(),
+    });
+  }
+
+  let sumClose = 0;
+  let minPrice = Infinity;
+  let maxPrice = -Infinity;
+  for (const c of windowCandles) {
+    sumClose += c.close;
+    if (c.low < minPrice) minPrice = c.low;
+    if (c.high > maxPrice) maxPrice = c.high;
+  }
+  const twapPrice = sumClose / windowCandles.length;
+
+  res.setHeader(
+    'Cache-Control',
+    isForce ? 'no-store' : 'public, s-maxage=3600, stale-while-revalidate=7200'
+  );
+  return res.status(200).json({
+    ok: true,
+    mode: 'twap',
+    symbol: sym,
+    settlementDate: win.settlementDate,
+    windowLabel: '15:30–16:00 CST',
+    twapPrice,
+    minPrice,
+    maxPrice,
+    candleCount: windowCandles.length,
+    provider: source || 'Unknown',
+    fetchedAt: new Date().toISOString(),
+  });
+}
+
 export default async function handler(req, res) {
+  const mode = String(req?.query?.mode || '').trim().toLowerCase();
+  const isForce = String(req?.query?.force || '') === '1';
+
+  if (mode === 'dual') {
+    return handleDualMode(req, res, isForce);
+  }
+  if (mode === 'twap') {
+    return handleTwapMode(req, res, isForce);
+  }
+
   const bar = normalizeBar(req?.query?.bar);
   const limit = normalizeLimit(req?.query?.limit);
   const rawSymbol = String(req?.query?.symbol || 'ALL').trim().toUpperCase();
-  const isForce = String(req?.query?.force || '') === '1';
 
   const targetSymbols =
     !rawSymbol || rawSymbol === 'ALL'

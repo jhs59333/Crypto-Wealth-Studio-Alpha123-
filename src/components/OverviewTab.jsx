@@ -43,6 +43,11 @@ import {
   resetPortfolioState,
 } from '../utils/portfolioStore';
 import { savePortfolioState } from '../utils/portfolioStore';
+import {
+  DUAL_INVEST_UPDATED_EVENT,
+  getOpenDualInvestSummary,
+  readDualInvestState,
+} from '../utils/dualInvestEngine';
 import DualInvestmentPanel, { DualInvestCountdownBadge } from './DualInvestmentPanel';
 
 const NEWS_FILTERS = [
@@ -134,6 +139,9 @@ export default function OverviewTab({
   });
   const [dcaToast, setDcaToast] = useState('');
   const [section2Mode, setSection2Mode] = useState('orders');
+  const [dualOpenSummary, setDualOpenSummary] = useState(() =>
+    getOpenDualInvestSummary(readDualInvestState().records)
+  );
 
   const portfolioMountedRef = useRef(false);
   const dualSectionRef = useRef(null);
@@ -170,9 +178,18 @@ export default function OverviewTab({
       if (d.cws_v17_portfolio_state && typeof d.cws_v17_portfolio_state === 'object') {
         setPortfolio(normalizePortfolioState(d.cws_v17_portfolio_state));
       }
+      setDualOpenSummary(getOpenDualInvestSummary(readDualInvestState().records));
+    };
+    const onDualUpdated = (evt) => {
+      const recs = evt?.detail?.state?.records || readDualInvestState().records;
+      setDualOpenSummary(getOpenDualInvestSummary(recs));
     };
     window.addEventListener(CLOUD_APPLIED_EVENT, onCloudApplied);
-    return () => window.removeEventListener(CLOUD_APPLIED_EVENT, onCloudApplied);
+    window.addEventListener(DUAL_INVEST_UPDATED_EVENT, onDualUpdated);
+    return () => {
+      window.removeEventListener(CLOUD_APPLIED_EVENT, onCloudApplied);
+      window.removeEventListener(DUAL_INVEST_UPDATED_EVENT, onDualUpdated);
+    };
   }, []);
 
   // Hourly auto-refresh (60m TTL) + Chinese-first keyless live news fetch
@@ -883,6 +900,24 @@ export default function OverviewTab({
             </div>
           </div>
           <div className="cws-elevated rounded-xl px-3 py-2 text-xs space-y-1">
+            {dualOpenSummary.openLockedUsd > 0 && (
+              <>
+                <div className="flex items-center justify-between">
+                  <span style={{ color: 'var(--text-muted)' }}>
+                    雙幣進行中鎖倉 ({maskValue(privacyMode, `${dualOpenSummary.openCount} 筆`)})
+                  </span>
+                  <span className="font-num font-bold text-amber-300">
+                    {fmtUsdOrTwd(dualOpenSummary.openLockedUsd)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span style={{ color: 'var(--text-muted)' }}>扣除鎖倉自由可用</span>
+                  <span className="font-num font-bold" style={{ color: 'var(--positive)' }}>
+                    {fmtUsdOrTwd(Math.max(0, Number(portfolio.binanceAvailableUsdt || 0) - dualOpenSummary.openLockedUsd))}
+                  </span>
+                </div>
+              </>
+            )}
             <div className="flex items-center justify-between">
               <span style={{ color: 'var(--text-muted)' }}>即時市價買齊缺口總需</span>
               <span className="font-num font-bold" style={{ color: 'var(--warning)' }}>

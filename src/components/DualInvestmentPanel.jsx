@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   AlertTriangle,
   ArrowRight,
   Bell,
@@ -7,12 +8,17 @@ import {
   BellRing,
   Bot,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Coins,
   Download,
+  Lock,
   PlusCircle,
   RefreshCw,
   ShieldAlert,
+  ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   TrendingUp,
@@ -22,8 +28,10 @@ import {
 import { COINS_CONFIG, CORRIDOR_THRESHOLDS, RADAR_EVENTS } from '../data/marketSnapshot';
 import { formatMoney } from '../utils/currencyStore';
 import { CLOUD_APPLIED_EVENT, isApplyingRemote, notifyLocalDataChanged } from '../utils/gistSync';
+import { computeDualMarketSignals } from '../utils/taMetrics';
 import {
   BINANCE_FLEX_APR,
+  CST_OFFSET_MS,
   DAYS_PER_YEAR,
   DCA_RESERVE_USD,
   DEFAULT_REFERENCE_APR,
@@ -39,9 +47,12 @@ import {
   applyDualSettlementToPortfolio,
   claimNotificationSlot,
   computeDailyDualDecision,
+  computeMinFairApr,
   createDefaultCoinConfig,
   createDefaultDualInvestState,
   ensureBuyLowStrike,
+  evaluateAprEdge,
+  evaluateTwapSettlement,
   floor2,
   floorToTick,
   getDailySettlementSlot,
@@ -62,6 +73,11 @@ export {
   normalizeDualInvestState,
 };
 
+const DUAL_KLINES_CACHE_KEY = 'cws_v17_dual_klines_cache';
+const DUAL_TWAP_CACHE_KEY = 'cws_v17_dual_twap_cache';
+const DERIVATIVES_CACHE_KEY = 'cws_v17_derivatives_cache';
+const DUAL_KLINES_TTL_MS = 3 * 60 * 1000;
+
 export function DualInvestCountdownBadge() {
   const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => {
@@ -77,7 +93,7 @@ export function DualInvestCountdownBadge() {
         backgroundColor: 'var(--bg-elevated)',
         color: 'var(--accent)',
       }}
-      title={`${slot.activeCountdownLabel} (${slot.activeNodeLabel})｜可申購：${slot.targetSettlementDisplay}`}
+      title={`${slot.activeCountdownLabel} (${slot.activeNodeLabel})｜${slot.entryWindow.label}`}
     >
       {slot.countdownText}
     </span>
@@ -99,22 +115,208 @@ function formatPriceUsd(sym, price) {
   if (!Number.isFinite(num) || num <= 0) return '$0';
   return `$${num.toLocaleString('en-US', {
     minimumFractionDigits: sym === 'BTC' ? 0 : 2,
-    maximumFractionDigits: 2,
+    maximumFractionDigits: sym === 'BTC' ? 0 : 2,
   })}`;
 }
 
 const REGIME_BADGE_STYLE = {
-  event_alert: 'bg-rose-500/20 text-rose-300 border-rose-500/40',
-  oversold_dip: 'bg-amber-500/20 text-amber-300 border-amber-500/40',
-  range_yield: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40',
+  tier1_macro_lock: 'bg-rose-500/20 text-rose-300 border-rose-500/45',
+  knife_circuit_breaker: 'bg-rose-500/20 text-rose-300 border-rose-500/45',
+  macro_caution: 'bg-amber-500/20 text-amber-300 border-amber-500/45',
+  normal_precision: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40',
 };
+
+function readDualKlinesCache() {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(DUAL_KLINES_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || !parsed.coins) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writeDualKlinesCache(payload) {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(DUAL_KLINES_CACHE_KEY, JSON.stringify(payload));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+function readDerivativesFundingHint() {
+  try {
+    if (typeof localStorage === 'undefined') return {};
+    const raw = localStorage.getItem(DERIVATIVES_CACHE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    const coins = parsed?.data?.coins || parsed?.coins || {};
+    const out = {};
+    for (const sym of DUAL_SYMBOLS) {
+      const fr = Number(coins?.[sym]?.fundingRatePct);
+      if (Number.isFinite(fr)) out[sym] = fr;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function readTwapCacheMap() {
+  try {
+    if (typeof localStorage === 'undefined') return {};
+    const raw = localStorage.getItem(DUAL_TWAP_CACHE_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeTwapCacheMap(map) {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(DUAL_TWAP_CACHE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore
+  }
+}
+
+async function fetchBinanceDirectKlines(symbol, interval, limit) {
+  const url = `https://api.binance.com/api/v3/klines?symbol=${symbol}USDT&interval=${interval}&limit=${limit}`;
+  const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
+  if (!res.ok) throw new Error(`Binance ${res.status}`);
+  const rows = await res.json();
+  if (!Array.isArray(rows) || rows.length === 0) throw new Error('Empty');
+  return {
+    symbol,
+    provider: 'Binance Direct',
+    candles: rows
+      .map((r) => ({
+        ts: Number(r[0]),
+        open: Number(r[1]),
+        high: Number(r[2]),
+        low: Number(r[3]),
+        close: Number(r[4]),
+        volume: Number(r[5]) || 0,
+      }))
+      .filter((c) => Number.isFinite(c.ts) && c.close > 0),
+  };
+}
+
+async function fetchDualKlinesBundle() {
+  try {
+    const res = await fetch('/api/klines-live?mode=dual', { signal: AbortSignal.timeout(6500) });
+    if (res.ok) {
+      const json = await res.json();
+      if (json?.ok && json?.coins) {
+        return {
+          fetchedAt: json.fetchedAt || new Date().toISOString(),
+          fetchedMs: Date.now(),
+          coins: json.coins,
+        };
+      }
+    }
+  } catch {
+    // fallback to browser-direct Binance spot klines (helpful in local vite dev)
+  }
+
+  const coins = { BTC: {}, ETH: {} };
+  await Promise.all(
+    [
+      { sym: 'BTC', bar: '1H', bin: '1h', limit: 48 },
+      { sym: 'BTC', bar: '4H', bin: '4h', limit: 42 },
+      { sym: 'BTC', bar: '1D', bin: '1d', limit: 30 },
+      { sym: 'ETH', bar: '1H', bin: '1h', limit: 48 },
+      { sym: 'ETH', bar: '4H', bin: '4h', limit: 42 },
+      { sym: 'ETH', bar: '1D', bin: '1d', limit: 30 },
+    ].map(async (item) => {
+      try {
+        coins[item.sym][item.bar] = await fetchBinanceDirectKlines(item.sym, item.bin, item.limit);
+      } catch {
+        // ignore partial fetch failure
+      }
+    })
+  );
+
+  return {
+    fetchedAt: new Date().toISOString(),
+    fetchedMs: Date.now(),
+    coins,
+  };
+}
+
+async function fetchSettlementTwapPrice(symbol, settlementDate) {
+  try {
+    const res = await fetch(
+      `/api/klines-live?mode=twap&symbol=${encodeURIComponent(symbol)}&settlementDate=${encodeURIComponent(settlementDate)}`,
+      { signal: AbortSignal.timeout(6000) }
+    );
+    if (res.ok) {
+      const json = await res.json();
+      if (json?.ok && Number.isFinite(Number(json.twapPrice))) {
+        return json;
+      }
+    }
+  } catch {
+    // fallback to direct Binance 1m klines
+  }
+
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(settlementDate || ''));
+  if (!m) return null;
+  const startMs = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 15, 30, 0, 0) - CST_OFFSET_MS;
+  const endMs = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 16, 0, 0, 0) - CST_OFFSET_MS;
+  if (Date.now() < endMs) return null;
+
+  try {
+    const url = `https://api.binance.com/api/v3/klines?symbol=${symbol}USDT&interval=1m&startTime=${startMs}&endTime=${endMs - 1}&limit=35`;
+    const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
+    if (!res.ok) return null;
+    const rows = await res.json();
+    if (!Array.isArray(rows) || rows.length === 0) return null;
+    let sumClose = 0;
+    let minPrice = Infinity;
+    let maxPrice = -Infinity;
+    let count = 0;
+    for (const r of rows) {
+      const ts = Number(r[0]);
+      const h = Number(r[2]);
+      const l = Number(r[3]);
+      const c = Number(r[4]);
+      if (ts >= startMs && ts < endMs && Number.isFinite(c) && c > 0) {
+        sumClose += c;
+        if (l < minPrice) minPrice = l;
+        if (h > maxPrice) maxPrice = h;
+        count += 1;
+      }
+    }
+    if (count === 0) return null;
+    return {
+      ok: true,
+      mode: 'twap',
+      symbol,
+      settlementDate,
+      windowLabel: '15:30–16:00 CST',
+      twapPrice: sumClose / count,
+      minPrice,
+      maxPrice,
+      candleCount: count,
+      provider: 'Binance Direct',
+    };
+  } catch {
+    return null;
+  }
+}
 
 export default function DualInvestmentPanel({
   prices,
   portfolio,
   onApplyPortfolioUpdate,
   pendingOrdersSummary,
-  excessAfterBinanceOrders,
   privacyMode,
   currencyPrefs,
   radarEvents = RADAR_EVENTS,
@@ -128,14 +330,22 @@ export default function DualInvestmentPanel({
     Number.isFinite(Number(nowMsOverride)) ? Number(nowMsOverride) : Date.now()
   );
   const [feedbackToast, setFeedbackToast] = useState('');
-  const [ledgerFilter, setLedgerFilter] = useState('all'); // 'all' | 'open' | 'settled'
+  const [ledgerFilter, setLedgerFilter] = useState('all');
   const [localBanner, setLocalBanner] = useState(null);
   const [notifyPerm, setNotifyPerm] = useState(() =>
     isBrowserNotificationSupported() ? Notification.permission : 'unsupported'
   );
+  const [klinesBundle, setKlinesBundle] = useState(() => readDualKlinesCache());
+  const [klinesLoading, setKlinesLoading] = useState(false);
+  const [fundingHint, setFundingHint] = useState(() => readDerivativesFundingHint());
+  const [twapMap, setTwapMap] = useState(() => readTwapCacheMap());
+  const [manualOpenMap, setManualOpenMap] = useState({ BTC: false, ETH: false });
+  const [sellHighOpenMap, setSellHighOpenMap] = useState({ BTC: false, ETH: false });
+
   const mountedRef = useRef(false);
   const skipNextLocalPersistRef = useRef(false);
   const skipNextCloudNotifyRef = useRef(false);
+  const twapInflightRef = useRef(new Set());
 
   const hasNowOverride = Number.isFinite(Number(nowMsOverride));
   const effectiveNowMs = hasNowOverride ? Number(nowMsOverride) : nowMs;
@@ -145,6 +355,31 @@ export default function DualInvestmentPanel({
     if (hasNowOverride) return undefined;
     const id = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(id);
+  }, [hasNowOverride]);
+
+  useEffect(() => {
+    if (hasNowOverride) return undefined;
+    let active = true;
+    const refreshKlines = async (force = false) => {
+      const cached = readDualKlinesCache();
+      if (!force && cached?.fetchedMs && Date.now() - cached.fetchedMs < DUAL_KLINES_TTL_MS) {
+        return;
+      }
+      setKlinesLoading(true);
+      const next = await fetchDualKlinesBundle();
+      if (active && (next.coins?.BTC?.['1H'] || next.coins?.ETH?.['1H'] || next.coins?.BTC?.['1D'])) {
+        writeDualKlinesCache(next);
+        setKlinesBundle(next);
+      }
+      setFundingHint(readDerivativesFundingHint());
+      if (active) setKlinesLoading(false);
+    };
+    refreshKlines(false);
+    const id = setInterval(() => refreshKlines(false), DUAL_KLINES_TTL_MS);
+    return () => {
+      active = false;
+      clearInterval(id);
+    };
   }, [hasNowOverride]);
 
   useEffect(() => {
@@ -164,7 +399,7 @@ export default function DualInvestmentPanel({
         })
       );
     } catch {
-      // ignore storage quota errors
+      // ignore
     }
     if (mountedRef.current && !isApplyingRemote() && !suppressCloudNotify) {
       notifyLocalDataChanged();
@@ -200,7 +435,7 @@ export default function DualInvestmentPanel({
 
   const showToast = (msg) => {
     setFeedbackToast(msg);
-    setTimeout(() => setFeedbackToast(''), 3600);
+    setTimeout(() => setFeedbackToast(''), 3800);
   };
 
   const slotInfo = useMemo(() => getDailySettlementSlot(effectiveNowMs), [effectiveNowMs]);
@@ -208,11 +443,16 @@ export default function DualInvestmentPanel({
 
   const fallbackPriceMap = useMemo(() => {
     const out = {};
-    for (const c of COINS_CONFIG) {
-      out[c.symbol] = Number(c.fallbackPrice || 0);
-    }
+    for (const c of COINS_CONFIG) out[c.symbol] = Number(c.fallbackPrice || 0);
     return out;
   }, []);
+
+  const marketSignals = useMemo(() => {
+    return {
+      BTC: computeDualMarketSignals(klinesBundle?.coins?.BTC || {}, prices?.BTC || {}, 'BTC'),
+      ETH: computeDualMarketSignals(klinesBundle?.coins?.ETH || {}, prices?.ETH || {}, 'ETH'),
+    };
+  }, [klinesBundle, prices]);
 
   const liveAvailableCash = Math.max(0, Number(portfolio?.binanceAvailableUsdt) || 0);
   const customAprs = useMemo(
@@ -227,6 +467,9 @@ export default function DualInvestmentPanel({
     [dualState.btc?.aprPct, dualState.eth?.aprPct]
   );
 
+  const allRecords = useMemo(() => dualState.records || [], [dualState.records]);
+  const openRecords = useMemo(() => allRecords.filter((r) => r.outcome === 'open'), [allRecords]);
+
   const liveAutoDecision = useMemo(
     () =>
       computeDailyDualDecision({
@@ -235,7 +478,11 @@ export default function DualInvestmentPanel({
         radarEvents,
         nowMs: hasNowOverride ? effectiveNowMs : minuteBucket * 60000,
         ethUseDeepWater: Boolean(dualState.autoDecision?.ethUseDeepWater),
+        allowTier1DeepOverride: Boolean(dualState.autoDecision?.allowTier1DeepOverride),
         customAprs,
+        marketSignals,
+        openRecords,
+        allRecords,
       }),
     [
       prices,
@@ -245,11 +492,60 @@ export default function DualInvestmentPanel({
       effectiveNowMs,
       minuteBucket,
       dualState.autoDecision?.ethUseDeepWater,
+      dualState.autoDecision?.allowTier1DeepOverride,
       customAprs,
+      marketSignals,
+      openRecords,
+      allRecords,
     ]
   );
 
-  // Auto-evaluate when crossing 16:00 CST settlement cycle, midnight target date, or live state shift
+  // Lazily fetch 15:30–16:00 CST 30m TWAP for overdue open records
+  useEffect(() => {
+    if (hasNowOverride) return undefined;
+    let active = true;
+    const overdue = openRecords
+      .map((rec) => {
+        const m = /^(\d{4}-\d{2}-\d{2})\s+16:00\s+CST/.exec(String(rec.settlementTime || ''));
+        if (!m) return null;
+        const [y, mo, d] = m[1].split('-').map(Number);
+        const endMs = Date.UTC(y, mo - 1, d, 16, 0, 0, 0) - CST_OFFSET_MS;
+        if (Date.now() < endMs) return null;
+        const key = `${rec.symbol}:${m[1]}`;
+        return { key, symbol: rec.symbol, date: m[1] };
+      })
+      .filter(Boolean);
+
+    const uniqueMissing = [];
+    const seen = new Set();
+    for (const item of overdue) {
+      if (seen.has(item.key) || twapMap[item.key] || twapInflightRef.current.has(item.key)) continue;
+      seen.add(item.key);
+      uniqueMissing.push(item);
+    }
+    if (uniqueMissing.length === 0) return undefined;
+
+    (async () => {
+      for (const item of uniqueMissing.slice(0, 4)) {
+        twapInflightRef.current.add(item.key);
+        const res = await fetchSettlementTwapPrice(item.symbol, item.date);
+        twapInflightRef.current.delete(item.key);
+        if (active && res?.ok) {
+          setTwapMap((prev) => {
+            const next = { ...prev, [item.key]: res };
+            writeTwapCacheMap(next);
+            return next;
+          });
+        }
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [hasNowOverride, openRecords, twapMap]);
+
+  // Background auto-eval sync on 16:00 CST rollover or significant live state drift
   useEffect(() => {
     if (hasNowOverride) return;
     const auto = dualState.autoDecision || {};
@@ -259,10 +555,11 @@ export default function DualInvestmentPanel({
       stored && stored.settlementDateKey !== slotInfo.targetSettlementDateKey;
     const hasLiveBtcEth =
       isLivePriceSource(prices?.BTC?.source) && isLivePriceSource(prices?.ETH?.source);
-    const liveUpgraded =
-      stored && !isLivePriceSource(stored.priceSource) && hasLiveBtcEth;
+    const liveUpgraded = stored && !isLivePriceSource(stored.priceSource) && hasLiveBtcEth;
     const cashDrifted =
-      stored && Math.abs(Number(stored.liveAvailableCash ?? -1) - round2(liveAvailableCash)) > 0.01;
+      stored &&
+      (Math.abs(Number(stored.liveAvailableCash ?? -1) - round2(liveAvailableCash)) > 0.01 ||
+        Math.abs(Number(stored.openLockedUsd ?? -1) - liveAutoDecision.openLockedUsd) > 0.01);
     const gapDrifted =
       stored &&
       (Math.abs(Number(stored?.coins?.BTC?.gapQty ?? -1) - liveAutoDecision.coins.BTC.gapQty) > 1e-7 ||
@@ -320,7 +617,11 @@ export default function DualInvestmentPanel({
       radarEvents,
       nowMs: evalMs,
       ethUseDeepWater: Boolean(auto.ethUseDeepWater),
+      allowTier1DeepOverride: Boolean(auto.allowTier1DeepOverride),
       customAprs,
+      marketSignals,
+      openRecords,
+      allRecords,
     });
 
     const persistedAuto = readDualInvestState().autoDecision || {};
@@ -348,7 +649,13 @@ export default function DualInvestmentPanel({
 
     if (shouldNotifyRollover) {
       const title = `🤖 每日 16:00 雙幣自動判定完成（${slotInfo.targetSettlementLabel} 結算）`;
-      const body = `${freshDecision.regimeLabel}｜BTC 目標 ${formatPriceUsd('BTC', freshDecision.coins.BTC.strikePrice)} / ETH 目標 ${formatPriceUsd('ETH', freshDecision.coins.ETH.strikePrice)}`;
+      const btcPart = freshDecision.coins.BTC.isSkipped
+        ? 'BTC 觀望'
+        : `BTC ${formatPriceUsd('BTC', freshDecision.coins.BTC.strikePrice)}`;
+      const ethPart = freshDecision.coins.ETH.isSkipped
+        ? 'ETH 觀望'
+        : `ETH ${formatPriceUsd('ETH', freshDecision.coins.ETH.strikePrice)}`;
+      const body = `${freshDecision.regimeLabel}｜${btcPart} / ${ethPart}`;
       const res = triggerDailyRolloverNotification({ title, body });
       if (!res.delivered) {
         const bannerPayload = {
@@ -376,6 +683,7 @@ export default function DualInvestmentPanel({
     portfolio,
     radarEvents,
     liveAvailableCash,
+    liveAutoDecision.openLockedUsd,
     liveAutoDecision.regimeId,
     liveAutoDecision.coins.BTC.gapQty,
     liveAutoDecision.coins.ETH.gapQty,
@@ -387,10 +695,13 @@ export default function DualInvestmentPanel({
     liveAutoDecision.coins.ETH.spot,
     liveAutoDecision?.nextRoundMacroWarning?.id,
     customAprs,
+    marketSignals,
+    openRecords,
+    allRecords,
     onShowDualBanner,
   ]);
 
-  // 15:50 CST pre-rollover reminder (standalone fallback when not hosted inside App.jsx)
+  // 15:50 CST pre-rollover reminder (standalone fallback when not inside App.jsx)
   useEffect(() => {
     if (hasNowOverride || typeof onShowDualBanner === 'function') return;
     const auto = dualState.autoDecision || {};
@@ -415,7 +726,7 @@ export default function DualInvestmentPanel({
 
     const minsLeft = Math.max(1, Math.ceil(slotInfo.activeRemainingMs / 60000));
     const title = `⏰ 15:50 CST 換倉提醒：距離 16:00 結算剩餘約 ${minsLeft} 分鐘`;
-    const body = `請準備結算今日 16:00 雙幣，並檢視下一輪（${slotInfo.targetSettlementDisplay}）點位建議`;
+    const body = `請準備結算今日 16:00 雙幣，並檢視下一輪（${slotInfo.targetSettlementDisplay}）動態建議`;
     const res = triggerDailyRolloverNotification({ title, body });
     if (!res.delivered) {
       setLocalBanner({
@@ -428,29 +739,76 @@ export default function DualInvestmentPanel({
     }
   }, [
     hasNowOverride,
+    onShowDualBanner,
+    dualState.autoDecision,
+    slotInfo.activeRemainingMs,
     slotInfo.cycleDateKey,
     slotInfo.targetSettlementDisplay,
-    slotInfo.activeRemainingMs,
-    dualState.autoDecision,
-    onShowDualBanner,
   ]);
 
   const activeDecision = liveAutoDecision;
+  const currentMacroAlert = activeDecision.currentRoundMacroEvent;
+  const currentTier2Warning = activeDecision.currentRoundTier2Warning;
+  const nextRoundMacroWarning = activeDecision.nextRoundMacroWarning;
   const notifyEnabled = dualState.autoDecision?.notifyEnabled !== false;
-  const currentMacroAlert = activeDecision.currentRoundMacroEvent || null;
-  const nextRoundMacroWarning = activeDecision.nextRoundMacroWarning || null;
-  const nextMacroEvent = activeDecision.nextMacro || null;
 
-  const handleManualReevaluate = () => {
-    const evalNowMs = hasNowOverride ? effectiveNowMs : Date.now();
-    const curSlot = getDailySettlementSlot(evalNowMs);
+  const handleToggleNotify = async () => {
+    const nextEnabled = !notifyEnabled;
+    let nextPerm = isBrowserNotificationSupported() ? Notification.permission : 'unsupported';
+    if (nextEnabled && isBrowserNotificationSupported() && Notification.permission === 'default') {
+      try {
+        nextPerm = await Notification.requestPermission();
+      } catch {
+        nextPerm = Notification.permission;
+      }
+    }
+    setNotifyPerm(nextPerm);
+    setDualState((prev) => ({
+      ...prev,
+      autoDecision: {
+        ...(prev.autoDecision || {}),
+        notifyEnabled: nextEnabled,
+      },
+    }));
+    showToast(
+      nextEnabled
+        ? nextPerm === 'granted'
+          ? '已開啟每日 15:50 CST 換倉提醒（瀏覽器通知已授權）'
+          : '已開啟每日 15:50 CST 換倉提醒（將於頁面頂部顯示高亮提示條）'
+        : '已關閉每日 15:50 CST 自動提醒'
+    );
+  };
+
+  const handleManualReevaluate = async () => {
+    let latestSignals = marketSignals;
+    if (!hasNowOverride) {
+      setKlinesLoading(true);
+      const nextBundle = await fetchDualKlinesBundle();
+      if (nextBundle.coins?.BTC?.['1H'] || nextBundle.coins?.ETH?.['1H'] || nextBundle.coins?.BTC?.['1D']) {
+        writeDualKlinesCache(nextBundle);
+        setKlinesBundle(nextBundle);
+        latestSignals = {
+          BTC: computeDualMarketSignals(nextBundle.coins?.BTC || {}, prices?.BTC || {}, 'BTC'),
+          ETH: computeDualMarketSignals(nextBundle.coins?.ETH || {}, prices?.ETH || {}, 'ETH'),
+        };
+      }
+      setFundingHint(readDerivativesFundingHint());
+      setKlinesLoading(false);
+    }
+
+    const evalMs = hasNowOverride ? effectiveNowMs : Date.now();
+    const curSlot = getDailySettlementSlot(evalMs);
     const fresh = computeDailyDualDecision({
       prices,
       portfolio,
       radarEvents,
-      nowMs: evalNowMs,
+      nowMs: evalMs,
       ethUseDeepWater: Boolean(dualState.autoDecision?.ethUseDeepWater),
+      allowTier1DeepOverride: Boolean(dualState.autoDecision?.allowTier1DeepOverride),
       customAprs,
+      marketSignals: latestSignals,
+      openRecords,
+      allRecords,
     });
     setDualState((prev) => ({
       ...prev,
@@ -461,64 +819,24 @@ export default function DualInvestmentPanel({
         recommendation: fresh,
       },
     }));
-    showToast(`已完成本輪 1 天期點位重算（${fresh.regimeLabel}｜${curSlot.targetSettlementLabel}）`);
-  };
-
-  const handleToggleNotify = async () => {
-    const nextEnabled = !notifyEnabled;
-    if (nextEnabled && isBrowserNotificationSupported() && Notification.permission === 'default') {
-      try {
-        const perm = await Notification.requestPermission();
-        setNotifyPerm(perm);
-      } catch {
-        setNotifyPerm('denied');
-      }
-    } else if (isBrowserNotificationSupported()) {
-      setNotifyPerm(Notification.permission);
-    } else {
-      setNotifyPerm('unsupported');
-    }
-
-    setDualState((prev) => ({
-      ...prev,
-      autoDecision: {
-        ...(prev.autoDecision || {}),
-        notifyEnabled: nextEnabled,
-      },
-    }));
-
-    if (!nextEnabled) {
-      showToast('已關閉每日 15:50 CST 換倉提醒');
-    } else if (!isBrowserNotificationSupported() || Notification.permission !== 'granted') {
-      const bannerPayload = {
-        id: `info-${slotInfo.cycleDateKey}`,
-        type: 'rollover',
-        title: '🔔 每日 15:50 CST 換倉提醒已開啟（介面頂部提示條備援模式）',
-        body: '目前環境未授權或無原生桌面通知，將於每日 15:50 CST 換倉前與 16:00 結算重算時顯示頂部高亮提示條。',
-        settlementDate: slotInfo.cycleDateKey,
-      };
-      if (typeof onShowDualBanner === 'function') {
-        onShowDualBanner(bannerPayload);
-      } else {
-        setLocalBanner(bannerPayload);
-      }
-      showToast('已開啟每日 15:50 CST 換倉提醒（頂部提示條模式）');
-    } else {
-      showToast('已開啟每日 15:50 CST 換倉瀏覽器通知（15:50 提醒／16:00 自動重算）');
-    }
+    showToast(`已依即時 ATR／K 線與現價重算（${fresh.regimeLabel}）`);
   };
 
   const handleToggleEthDeepWater = () => {
     const nextOverride = !Boolean(dualState.autoDecision?.ethUseDeepWater);
-    const evalNowMs = hasNowOverride ? effectiveNowMs : Date.now();
-    const curSlot = getDailySettlementSlot(evalNowMs);
+    const evalMs = hasNowOverride ? effectiveNowMs : Date.now();
+    const curSlot = getDailySettlementSlot(evalMs);
     const fresh = computeDailyDualDecision({
       prices,
       portfolio,
       radarEvents,
-      nowMs: evalNowMs,
+      nowMs: evalMs,
       ethUseDeepWater: nextOverride,
+      allowTier1DeepOverride: Boolean(dualState.autoDecision?.allowTier1DeepOverride),
       customAprs,
+      marketSignals,
+      openRecords,
+      allRecords,
     });
     setDualState((prev) => ({
       ...prev,
@@ -532,14 +850,45 @@ export default function DualInvestmentPanel({
     }));
     showToast(
       nextOverride
-        ? 'ETH 建議點位已一鍵切換至 $1,555（對齊 $1,558 深水刻度）'
-        : `ETH 建議點位已切回盤口刻度 (${formatPriceUsd('ETH', fresh.coins.ETH.strikePrice)})`
+        ? 'ETH 建議點位已切換至深水防線刻度'
+        : `ETH 已切回動態雙檔刻度 (${formatPriceUsd('ETH', fresh.coins.ETH.strikePrice)})`
+    );
+  };
+
+  const handleToggleTier1Override = () => {
+    const nextOverride = !Boolean(dualState.autoDecision?.allowTier1DeepOverride);
+    const evalMs = hasNowOverride ? effectiveNowMs : Date.now();
+    const curSlot = getDailySettlementSlot(evalMs);
+    const fresh = computeDailyDualDecision({
+      prices,
+      portfolio,
+      radarEvents,
+      nowMs: evalMs,
+      ethUseDeepWater: Boolean(dualState.autoDecision?.ethUseDeepWater),
+      allowTier1DeepOverride: nextOverride,
+      customAprs,
+      marketSignals,
+      openRecords,
+      allRecords,
+    });
+    setDualState((prev) => ({
+      ...prev,
+      autoDecision: {
+        ...(prev.autoDecision || {}),
+        allowTier1DeepOverride: nextOverride,
+        lastEvaluatedSettlementDate: curSlot.cycleDateKey,
+        lastEvaluatedAt: fresh.evaluatedAt,
+        recommendation: fresh,
+      },
+    }));
+    showToast(
+      nextOverride
+        ? '已開啟 Tier-1 深水手動覆寫（限 15% 退守深水防線）'
+        : '已恢復 Tier-1 重大數據預設 0% NO-TRADE 保護'
     );
   };
 
   const handleApplyAndOpenAutoDecision = () => {
-    const btcRec = activeDecision.coins.BTC;
-    const ethRec = activeDecision.coins.ETH;
     const nowIso = hasNowOverride
       ? new Date(effectiveNowMs).toISOString()
       : new Date().toISOString();
@@ -549,21 +898,34 @@ export default function DualInvestmentPanel({
     const openedList = [];
     const skippedList = [];
 
-    for (const rec of [btcRec, ethRec]) {
-      if (rec.principalUsd >= MIN_ORDER_USD && rec.strikePrice > 0 && rec.strikePrice < rec.spot) {
-        const alreadyOpenSame = existingRecords.some(
-          (r) =>
-            r.outcome === 'open' &&
-            (r.settlementTime === settlementLabel || r.nodeLabel === settlementLabel) &&
-            r.symbol === rec.symbol &&
-            Math.abs(Number(r.principalUsd) - rec.principalUsd) < 0.01 &&
-            Math.abs(Number(r.targetPrice) - rec.strikePrice) < 0.01
-        );
-        if (alreadyOpenSame) {
-          skippedList.push(rec.symbol);
-        } else {
-          openedList.push(rec.symbol);
+    const candidateLegs = [];
+    for (const sym of DUAL_SYMBOLS) {
+      const rec = activeDecision.coins[sym];
+      for (const tr of rec.tranches || []) {
+        if (tr.principalUsd >= MIN_ORDER_USD && tr.strikePrice > 0 && tr.strikePrice < rec.spot) {
+          candidateLegs.push({ sym, rec, tr });
         }
+      }
+    }
+
+    if (candidateLegs.length === 0) {
+      showToast('目前為熔斷封鎖或剩餘可動用資金不足，無可申購分檔');
+      return;
+    }
+
+    for (const { sym, tr } of candidateLegs) {
+      const alreadyOpenSame = existingRecords.some(
+        (r) =>
+          r.outcome === 'open' &&
+          (r.settlementTime === settlementLabel || r.nodeLabel === settlementLabel) &&
+          r.symbol === sym &&
+          Math.abs(Number(r.principalUsd) - tr.principalUsd) < 0.01 &&
+          Math.abs(Number(r.targetPrice) - tr.strikePrice) < 0.01
+      );
+      if (alreadyOpenSame) {
+        skippedList.push(`${sym} (${tr.label})`);
+      } else {
+        openedList.push(`${sym} (${tr.label})`);
       }
     }
 
@@ -571,58 +933,57 @@ export default function DualInvestmentPanel({
       const nextRecords = [...(prev.records || [])];
       const nextState = { ...prev };
 
-      for (const rec of [ethRec, btcRec]) {
-        const sym = rec.symbol;
+      for (const sym of DUAL_SYMBOLS) {
+        const rec = activeDecision.coins[sym];
         const key = sym.toLowerCase();
-        const nextTier = rec.isDeepWater ? 'deepwater' : 'custom';
-
         nextState[key] = {
           ...(prev[key] || createDefaultCoinConfig(sym)),
           principalMode: 'custom',
           customPrincipalUsd: rec.principalUsd >= MIN_ORDER_USD ? String(rec.principalUsd) : '0',
-          tier: nextTier,
+          tier: rec.isDeepWater ? 'deepwater' : 'custom',
           targetPrice: rec.strikePrice,
           aprPct: rec.suggestedAprPct,
         };
+      }
 
-        if (rec.principalUsd >= MIN_ORDER_USD && rec.strikePrice > 0 && rec.strikePrice < rec.spot) {
-          const alreadyOpenSame = nextRecords.some(
-            (r) =>
-              r.outcome === 'open' &&
-              (r.settlementTime === settlementLabel || r.nodeLabel === settlementLabel) &&
-              r.symbol === sym &&
-              Math.abs(Number(r.principalUsd) - rec.principalUsd) < 0.01 &&
-              Math.abs(Number(r.targetPrice) - rec.strikePrice) < 0.01
-          );
-          if (!alreadyOpenSame) {
-            const rate1d = (rec.suggestedAprPct / 100) * (TENOR_DAYS / DAYS_PER_YEAR);
-            const estInterest1d = rec.principalUsd * rate1d;
-            const acqQty = (rec.principalUsd + estInterest1d) / rec.strikePrice;
-            const effEntry = acqQty > 0 ? rec.principalUsd / acqQty : 0;
+      for (const { sym, rec, tr } of [...candidateLegs].reverse()) {
+        const alreadyOpenSame = nextRecords.some(
+          (r) =>
+            r.outcome === 'open' &&
+            (r.settlementTime === settlementLabel || r.nodeLabel === settlementLabel) &&
+            r.symbol === sym &&
+            Math.abs(Number(r.principalUsd) - tr.principalUsd) < 0.01 &&
+            Math.abs(Number(r.targetPrice) - tr.strikePrice) < 0.01
+        );
+        if (!alreadyOpenSame) {
+          const rate1d = (rec.suggestedAprPct / 100) * (TENOR_DAYS / DAYS_PER_YEAR);
+          const estInterest1d = tr.principalUsd * rate1d;
+          const acqQty = (tr.principalUsd + estInterest1d) / tr.strikePrice;
+          const effEntry = acqQty > 0 ? tr.principalUsd / acqQty : 0;
 
-            nextRecords.unshift({
-              id: `di-${sym.toLowerCase()}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-              symbol: sym,
-              nodeLabel: settlementLabel,
-              roundLabel: '1 天期 (16:00 CST 結算)',
-              settlementTime: settlementLabel,
-              tenorDays: TENOR_DAYS,
-              migratedFrom8h: false,
-              openedAt: nowIso,
-              settledAt: '',
-              dateKey: settlementDateKey,
-              outcome: 'open',
-              principalUsd: round2(rec.principalUsd),
-              targetPrice: rec.strikePrice,
-              aprPct: rec.suggestedAprPct,
-              earnedInterestUsd: Number(estInterest1d.toFixed(6)),
-              acquiredQty: Number(acqQty.toFixed(8)),
-              effectiveEntryPrice: Number(effEntry.toFixed(4)),
-              syncedToPortfolio: false,
-              portfolioSyncRefId: null,
-              note: `每日 16:00 自動決策 (${activeDecision.regimeLabel})`,
-            });
-          }
+          nextRecords.unshift({
+            id: `di-${sym.toLowerCase()}-${tr.role}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            symbol: sym,
+            trancheRole: tr.role,
+            nodeLabel: settlementLabel,
+            roundLabel: `1 天期 · ${tr.label}`,
+            settlementTime: settlementLabel,
+            tenorDays: TENOR_DAYS,
+            migratedFrom8h: false,
+            openedAt: nowIso,
+            settledAt: '',
+            dateKey: settlementDateKey,
+            outcome: 'open',
+            principalUsd: round2(tr.principalUsd),
+            targetPrice: tr.strikePrice,
+            aprPct: rec.suggestedAprPct,
+            earnedInterestUsd: Number(estInterest1d.toFixed(6)),
+            acquiredQty: Number(acqQty.toFixed(8)),
+            effectiveEntryPrice: Number(effEntry.toFixed(4)),
+            syncedToPortfolio: false,
+            portfolioSyncRefId: null,
+            note: `每日 16:00 動態雙檔 (${tr.label} / ${activeDecision.regimeLabel})`,
+          });
         }
       }
 
@@ -633,47 +994,21 @@ export default function DualInvestmentPanel({
     });
 
     if (openedList.length > 0) {
-      showToast(
-        `已套用點位並記錄 ${openedList.join(' + ')} 本輪申購（${settlementLabel} · 1 天期）`
-      );
+      showToast(`已記錄 ${openedList.length} 筆分檔申購（${settlementLabel}）`);
     } else if (skippedList.length > 0) {
-      showToast(`已套用點位至試算器；${skippedList.join(' + ')} 本輪相同條件申購紀錄已存在`);
-    } else {
-      showToast('已套用參考目標價；因保留定投預備金或低於 $10 門檻，本輪建議跳過申購');
+      showToast(`相同條件本輪分檔已存在：${skippedList.join('、')}`);
     }
   };
 
-  const rawPendingBtc = Math.max(0, Number(pendingOrdersSummary?.BTC?.pendingTotalUsd) || 0);
-  const rawPendingEth = Math.max(0, Number(pendingOrdersSummary?.ETH?.pendingTotalUsd) || 0);
-  const rawPendingTotal = rawPendingBtc + rawPendingEth;
-
-  const scaledPending = useMemo(() => {
-    const cap = Math.max(0, floor2(liveAvailableCash - DCA_RESERVE_USD));
-    if (rawPendingTotal <= cap && rawPendingTotal >= 0) {
-      return {
-        BTC: round2(rawPendingBtc),
-        ETH: round2(rawPendingEth),
-        isScaled: false,
-      };
-    }
-    if (cap <= 0 || rawPendingTotal <= 0) {
-      return { BTC: 0, ETH: 0, isScaled: rawPendingTotal > 0 };
-    }
-    const scale = cap / rawPendingTotal;
-    return {
-      BTC: floor2(rawPendingBtc * scale),
-      ETH: floor2(rawPendingEth * scale),
-      isScaled: true,
-    };
-  }, [rawPendingBtc, rawPendingEth, rawPendingTotal, liveAvailableCash]);
-
-  const coinData = useMemo(() => {
+  // Manual override data inside each unified coin card
+  const coinManualData = useMemo(() => {
     const res = {};
     for (const sym of DUAL_SYMBOLS) {
       const key = sym.toLowerCase();
       const cfg = dualState[key] || createDefaultCoinConfig(sym);
       const tickSize = getTickSize(sym);
       const spot = Number(prices?.[sym]?.price) || fallbackPriceMap[sym] || 0;
+      const rec = activeDecision.coins[sym];
       const corridorLow = Number(
         portfolio?.corridorThresholds?.[sym]?.low ??
           CORRIDOR_THRESHOLDS?.[sym]?.low ??
@@ -688,23 +1023,11 @@ export default function DualInvestmentPanel({
       const principal =
         cfg.principalMode === 'custom'
           ? Math.max(0, Number(cfg.customPrincipalUsd) || 0)
-          : scaledPending[sym];
+          : rec.principalUsd;
 
-      let effTarget = Number(cfg.targetPrice) || 0;
-      if (effTarget <= 0 && spot > 0 && cfg.tier !== 'custom') {
-        if (cfg.tier === 'deepwater') {
-          const baseDeep = corridorLow > 0 ? corridorLow : lowestPending;
-          effTarget = ensureBuyLowStrike(baseDeep, spot, tickSize, sym);
-        } else if (TIER_META[cfg.tier]?.discountRate) {
-          effTarget = ensureBuyLowStrike(
-            spot * (1 - TIER_META[cfg.tier].discountRate),
-            spot,
-            tickSize,
-            sym
-          );
-        } else {
-          effTarget = ensureBuyLowStrike(spot * 0.982, spot, tickSize, sym);
-        }
+      let effTarget = Number(cfg.targetPrice) || rec.strikePrice || 0;
+      if (effTarget <= 0 && spot > 0) {
+        effTarget = ensureBuyLowStrike(spot * (sym === 'BTC' ? 0.978 : 0.968), spot, tickSize, sym);
       }
 
       const apr = Math.max(0, Number(cfg.aprPct) || 0);
@@ -712,23 +1035,27 @@ export default function DualInvestmentPanel({
       const isTargetAboveSpot = spot > 0 && effTarget >= spot;
       const isTickAligned = effTarget > 0 && Math.abs(effTarget % tickSize) < 1e-6;
 
-      // 1-Day Binance Dual Investment Formula: principal * (APR / 100) * (1 / 365)
       const rate1d = (apr / 100) * (TENOR_DAYS / DAYS_PER_YEAR);
       const estInterest1d = principal * rate1d;
-      const monthlyEstInterest = estInterest1d * ROUNDS_PER_MONTH;
-      const monthlyCompoundInterest =
-        principal > 0 ? principal * (Math.pow(1 + rate1d, ROUNDS_PER_MONTH) - 1) : 0;
-
       const flex1d = principal * (BINANCE_FLEX_APR / 100) * (TENOR_DAYS / DAYS_PER_YEAR);
-      const flexMonthly = flex1d * ROUNDS_PER_MONTH;
       const netExcessVsFlex1d = estInterest1d - flex1d;
-      const netExcessVsFlexMonthly = monthlyEstInterest - flexMonthly;
-      const aprSpreadVsFlex = apr - BINANCE_FLEX_APR;
+
+      const fairMeta = computeMinFairApr({
+        spot,
+        strikePrice: effTarget,
+        sigmaEffPct: rec.sigmaEffPct,
+        tauDays: activeDecision.tauDays,
+      });
+      const aprEvaluation = evaluateAprEdge({
+        aprPct: apr,
+        principalUsd: principal,
+        minFairAprPct: fairMeta.minFairAprPct,
+        tenorDays: TENOR_DAYS,
+      });
 
       const acquiredQty =
         effTarget > 0 && principal > 0 ? (principal + estInterest1d) / effTarget : 0;
       const effectiveEntryPrice = acquiredQty > 0 ? principal / acquiredQty : 0;
-
       const pos = portfolio?.positions?.[sym] || { held: 0, avgPrice: 0, target: null };
       const curHeld = Math.max(0, Number(pos.held || 0));
       const curAvg = Math.max(0, Number(pos.avgPrice || 0));
@@ -745,7 +1072,6 @@ export default function DualInvestmentPanel({
         cfg,
         spot,
         corridorLow,
-        alignedCorridorTick: floorToTick(corridorLow, tickSize),
         lowestPending,
         pendingOrders,
         principal,
@@ -755,13 +1081,10 @@ export default function DualInvestmentPanel({
         isTargetAboveSpot,
         isTickAligned,
         estInterest1d,
-        monthlyEstInterest,
-        monthlyCompoundInterest,
-        flex1d,
-        flexMonthly,
+        monthlyEstInterest: estInterest1d * ROUNDS_PER_MONTH,
         netExcessVsFlex1d,
-        netExcessVsFlexMonthly,
-        aprSpreadVsFlex,
+        fairMeta,
+        aprEvaluation,
         acquiredQty,
         effectiveEntryPrice,
         curHeld,
@@ -774,12 +1097,7 @@ export default function DualInvestmentPanel({
       };
     }
     return res;
-  }, [dualState, prices, fallbackPriceMap, portfolio, pendingOrdersSummary, scaledPending]);
-
-  const totalAllocated = coinData.BTC.principal + coinData.ETH.principal;
-  const deployableCashCap = Math.max(0, floor2(liveAvailableCash - DCA_RESERVE_USD));
-  const exceedsLiveCash = totalAllocated > deployableCashCap + 0.01;
-  const idleCash = Math.max(0, liveAvailableCash - rawPendingTotal);
+  }, [dualState, prices, fallbackPriceMap, activeDecision, portfolio, pendingOrdersSummary]);
 
   const updateCoinConfig = (sym, patch) => {
     const key = sym.toLowerCase();
@@ -792,33 +1110,51 @@ export default function DualInvestmentPanel({
     }));
   };
 
-  const applyTierPreset = (sym, tierId) => {
-    const d = coinData[sym];
-    const meta = TIER_META[tierId];
-    if (!meta) return;
-    let nextTarget = d.effTarget;
-    if (tierId === 'deepwater') {
-      const baseDeep = d.corridorLow > 0 ? d.corridorLow : d.lowestPending;
-      nextTarget = ensureBuyLowStrike(baseDeep, d.spot, d.tickSize, sym);
-    } else if (d.spot > 0 && meta.discountRate) {
-      nextTarget = ensureBuyLowStrike(d.spot * (1 - meta.discountRate), d.spot, d.tickSize, sym);
+  const handleOpenManualOrder = (sym) => {
+    const d = coinManualData[sym];
+    if (d.principal < MIN_ORDER_USD || d.effTarget <= 0) {
+      showToast(`${sym} 手動投入本金須 ≥ $${MIN_ORDER_USD} USDT 且買低目標價須大於 0`);
+      return;
     }
-    updateCoinConfig(sym, {
-      tier: tierId,
-      targetPrice: nextTarget,
-      aprPct: meta.defaultApr[sym],
-    });
-  };
-
-  const applyOrderChip = (sym, limitPrice) => {
-    const tick = getTickSize(sym);
-    const spot = coinData[sym]?.spot || 0;
-    const aligned = ensureBuyLowStrike(Number(limitPrice), spot, tick, sym);
-    updateCoinConfig(sym, {
-      tier: 'deepwater',
-      targetPrice: aligned,
-      aprPct: TIER_META.deepwater.defaultApr[sym],
-    });
+    if (d.isTargetAboveSpot) {
+      showToast(`${sym} 低買目標價不可高於或等於現價 (${formatPriceUsd(sym, d.spot)})`);
+      return;
+    }
+    if (d.principal > activeDecision.deployableCashWithDeepWater + 0.01) {
+      showToast(`${sym} 手動金額超出扣除鎖倉與 $600 定投保護後之上限`);
+      return;
+    }
+    const nowIso = hasNowOverride
+      ? new Date(effectiveNowMs).toISOString()
+      : new Date().toISOString();
+    const newRec = {
+      id: `di-${sym.toLowerCase()}-manual-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      symbol: sym,
+      trancheRole: 'manual',
+      nodeLabel: slotInfo.targetSettlementLabel,
+      roundLabel: '1 天期 · 手動微調',
+      settlementTime: slotInfo.targetSettlementLabel,
+      tenorDays: TENOR_DAYS,
+      migratedFrom8h: false,
+      openedAt: nowIso,
+      settledAt: '',
+      dateKey: slotInfo.targetSettlementDateKey,
+      outcome: 'open',
+      principalUsd: round2(d.principal),
+      targetPrice: d.effTarget,
+      aprPct: d.apr,
+      earnedInterestUsd: Number(d.estInterest1d.toFixed(6)),
+      acquiredQty: Number(d.acquiredQty.toFixed(8)),
+      effectiveEntryPrice: Number(d.effectiveEntryPrice.toFixed(4)),
+      syncedToPortfolio: false,
+      portfolioSyncRefId: null,
+      note: `${sym} 1 天期手動微調申購`,
+    };
+    setDualState((prev) => ({
+      ...prev,
+      records: [newRec, ...(prev.records || [])].slice(0, RECORDS_CAP),
+    }));
+    showToast(`已記錄 ${sym} 手動微調 1 天期申購（${slotInfo.targetSettlementLabel}）`);
   };
 
   const syncRecordToPortfolio = (record) => {
@@ -838,58 +1174,19 @@ export default function DualInvestmentPanel({
     setDualState((prev) => ({
       ...prev,
       records: prev.records.map((r) =>
-        r.id === record.id
-          ? { ...r, syncedToPortfolio: true, portfolioSyncRefId: record.id }
-          : r
+        r.id === record.id ? { ...r, syncedToPortfolio: true, portfolioSyncRefId: record.id } : r
       ),
     }));
-  };
-
-  const handleOpenRound = (sym) => {
-    const d = coinData[sym];
-    if (d.principal < MIN_ORDER_USD || d.effTarget <= 0) {
-      showToast(`${sym} 投入本金須 ≥ $${MIN_ORDER_USD} USDT 且買低目標價須大於 0`);
-      return;
-    }
-    if (d.isTargetAboveSpot) {
-      showToast(`${sym} 低買目標價不可高於或等於現價 (${formatPriceUsd(sym, d.spot)})`);
-      return;
-    }
-    const tierLabel = TIER_META[d.cfg.tier]?.label || '自訂';
-    const newRec = {
-      id: `di-${sym.toLowerCase()}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      symbol: sym,
-      nodeLabel: slotInfo.targetSettlementLabel,
-      roundLabel: '1 天期 (16:00 CST 結算)',
-      settlementTime: slotInfo.targetSettlementLabel,
-      tenorDays: TENOR_DAYS,
-      migratedFrom8h: false,
-      openedAt: new Date().toISOString(),
-      settledAt: '',
-      dateKey: slotInfo.targetSettlementDateKey,
-      outcome: 'open',
-      principalUsd: round2(d.principal),
-      targetPrice: d.effTarget,
-      aprPct: d.apr,
-      earnedInterestUsd: Number(d.estInterest1d.toFixed(6)),
-      acquiredQty: Number(d.acquiredQty.toFixed(8)),
-      effectiveEntryPrice: Number(d.effectiveEntryPrice.toFixed(4)),
-      syncedToPortfolio: false,
-      portfolioSyncRefId: null,
-      note: `${sym} 1 天期雙幣 (${tierLabel})`,
-    };
-    setDualState((prev) => ({
-      ...prev,
-      records: [newRec, ...(prev.records || [])].slice(0, RECORDS_CAP),
-    }));
-    showToast(`已記錄 ${sym} 本輪 1 天期申購（${slotInfo.targetSettlementLabel} 結算）`);
   };
 
   const handleSettleRecord = (record, outcome) => {
     if (!record || record.outcome !== 'open') return;
     const sym = record.symbol;
-    const settledRec = settleDualInvestRecord(record, outcome, new Date().toISOString());
-
+    const settledRec = settleDualInvestRecord(
+      record,
+      outcome,
+      hasNowOverride ? new Date(effectiveNowMs).toISOString() : new Date().toISOString()
+    );
     const autoSync = Boolean(dualState[sym.toLowerCase()]?.autoSyncToPortfolio);
 
     setDualState((prev) => ({
@@ -902,7 +1199,7 @@ export default function DualInvestmentPanel({
       showToast(
         outcome === 'interest'
           ? `${sym} 已結算賺息續滾並自動同步至幣安帳本`
-          : `${sym} 已結算行權接幣並自動入帳更新底倉均價`
+          : `${sym} 已結算行權接幣並自動入帳更新底倉均價（已啟動 48H 冷卻放寬）`
       );
     } else {
       showToast(
@@ -933,6 +1230,7 @@ export default function DualInvestmentPanel({
       r.settlementTime || r.roundLabel || r.nodeLabel,
       r.tenorDays || TENOR_DAYS,
       r.symbol,
+      r.trancheRole || 'single',
       r.outcome,
       r.principalUsd,
       r.targetPrice,
@@ -944,7 +1242,7 @@ export default function DualInvestmentPanel({
       `"${String(r.note || '').replace(/"/g, '""')}"`,
     ]);
     const header =
-      'dateKey,settlementTime,tenorDays,symbol,outcome,principalUsd,targetPrice,aprPct,earnedInterestUsd,acquiredQty,effectiveEntryPrice,syncStatus,note';
+      'dateKey,settlementTime,tenorDays,symbol,trancheRole,outcome,principalUsd,targetPrice,aprPct,earnedInterestUsd,acquiredQty,effectiveEntryPrice,syncStatus,note';
     const csv = [header, ...rows.map((row) => row.join(','))].join('\n');
     const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -958,29 +1256,74 @@ export default function DualInvestmentPanel({
   const ledgerStats = useMemo(() => {
     const list = dualState.records || [];
     let settledCount = 0;
+    let interestCount = 0;
+    let exercisedCount = 0;
     let openCount = 0;
     let totalUsdtInterest = 0;
     let btcAcquired = 0;
     let ethAcquired = 0;
+    let exercisedCostUsd = 0;
+    let exercisedLiveUsd = 0;
+    const btcSpot = Number(prices?.BTC?.price) || fallbackPriceMap.BTC || 0;
+    const ethSpot = Number(prices?.ETH?.price) || fallbackPriceMap.ETH || 0;
+
     for (const r of list) {
       if (r.outcome === 'open') {
         openCount += 1;
       } else {
         settledCount += 1;
         if (r.outcome === 'interest') {
+          interestCount += 1;
           const val = Number(r.earnedInterestUsd);
           totalUsdtInterest += Number.isFinite(val) ? val : 0;
         } else if (r.outcome === 'exercised') {
+          exercisedCount += 1;
           const q = Number(r.acquiredQty);
+          const p = Number(r.principalUsd || 0);
+          if (Number.isFinite(p)) exercisedCostUsd += p;
           if (Number.isFinite(q)) {
-            if (r.symbol === 'BTC') btcAcquired += q;
-            if (r.symbol === 'ETH') ethAcquired += q;
+            if (r.symbol === 'BTC') {
+              btcAcquired += q;
+              exercisedLiveUsd += q * btcSpot;
+            } else if (r.symbol === 'ETH') {
+              ethAcquired += q;
+              exercisedLiveUsd += q * ethSpot;
+            }
           }
         }
       }
     }
-    return { settledCount, openCount, totalUsdtInterest, btcAcquired, ethAcquired };
-  }, [dualState.records]);
+
+    const interestWinRatePct =
+      settledCount > 0 ? Math.round((interestCount / settledCount) * 100) : null;
+    const exercisedUnrealizedUsd = round2(exercisedLiveUsd - exercisedCostUsd);
+    const netStrategyUsd = round2(totalUsdtInterest + exercisedUnrealizedUsd);
+    let diagnosis = '累計足夠結算輪次後將顯示策略健檢診斷。';
+    if (settledCount >= 2) {
+      if (exercisedCount > interestCount) {
+        diagnosis = `近 ${settledCount} 輪行權率偏高（未行權勝率 ${interestWinRatePct}%），建議嚴格使用「深防層 60%」或再拉寬 1 檔刻度。`;
+      } else if (netStrategyUsd >= 0) {
+        diagnosis = `未行權勝率 ${interestWinRatePct}% · 含接幣浮盈虧合計 ${netStrategyUsd >= 0 ? '+' : ''}$${netStrategyUsd.toFixed(2)}，雙檔紀律穩健。`;
+      } else {
+        diagnosis = `雖有賺息但行權接幣浮虧放大，務必確認 APR ≥ minFairApr 且遇急殺遵守接飛刀熔斷。`;
+      }
+    }
+
+    return {
+      settledCount,
+      interestCount,
+      exercisedCount,
+      openCount,
+      totalUsdtInterest,
+      btcAcquired,
+      ethAcquired,
+      exercisedCostUsd: round2(exercisedCostUsd),
+      exercisedUnrealizedUsd,
+      netStrategyUsd,
+      interestWinRatePct,
+      diagnosis,
+    };
+  }, [dualState.records, prices, fallbackPriceMap]);
 
   const filteredRecords = useMemo(() => {
     const list = dualState.records || [];
@@ -999,13 +1342,20 @@ export default function DualInvestmentPanel({
         hour12: false,
       })
     : '--:--:--';
+
   const canApplyAnyOrder =
-    activeDecision.coins.BTC.principalUsd >= MIN_ORDER_USD ||
-    activeDecision.coins.ETH.principalUsd >= MIN_ORDER_USD;
+    activeDecision.coins.BTC.tranches.some((t) => t.principalUsd >= MIN_ORDER_USD) ||
+    activeDecision.coins.ETH.tranches.some((t) => t.principalUsd >= MIN_ORDER_USD);
+
+  const entryWinStyle =
+    slotInfo.entryWindow.badgeTone === 'positive'
+      ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+      : slotInfo.entryWindow.badgeTone === 'warning'
+      ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+      : 'bg-sky-500/15 text-sky-300 border-sky-500/35';
 
   return (
     <div className="space-y-4">
-      {/* Standalone Fallback Banner */}
       {effectiveStandaloneBanner && (
         <div
           className="rounded-2xl px-4 py-3 border flex flex-wrap items-center justify-between gap-2 text-xs"
@@ -1025,7 +1375,7 @@ export default function DualInvestmentPanel({
             type="button"
             onClick={() => {
               setLocalBanner(null);
-              onDismissDualBanner?.();
+              if (typeof onDismissDualBanner === 'function') onDismissDualBanner();
             }}
             className="p-1 rounded-lg hover:opacity-75"
           >
@@ -1034,21 +1384,20 @@ export default function DualInvestmentPanel({
         </div>
       )}
 
-      {/* 0. 🤖 每日 16:00 雙幣自動決策看板 */}
+      {/* 1. Unified Top Risk & Cash Formula Board */}
       <div
-        className="cws-card rounded-2xl p-4 sm:p-5 space-y-4 border-2"
+        className="cws-card rounded-2xl p-4 sm:p-5 space-y-3.5 border-2"
         style={{
           borderColor:
-            activeDecision.regimeId === 'event_alert'
+            activeDecision.regimeId === 'tier1_macro_lock' ||
+            activeDecision.regimeId === 'knife_circuit_breaker'
               ? 'rgba(244, 63, 94, 0.55)'
-              : activeDecision.regimeId === 'oversold_dip'
-              ? 'rgba(245, 158, 11, 0.55)'
-              : nextRoundMacroWarning
-              ? 'rgba(234, 179, 8, 0.5)'
+              : activeDecision.regimeId === 'macro_caution' ||
+                slotInfo.entryWindow.badgeTone === 'warning'
+              ? 'rgba(245, 158, 11, 0.5)'
               : 'var(--border-strong)',
         }}
       >
-        {/* Card Header */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
             <span
@@ -1056,20 +1405,21 @@ export default function DualInvestmentPanel({
               style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
             >
               <Bot className="w-4 h-4" />
-              🤖 每日 16:00 雙幣自動決策看板
+              🤖 每日 16:00 雙幣動態精度看板
             </span>
             <span className="cws-elevated px-2.5 py-1 rounded-lg text-xs font-num font-bold">
               {activeDecision.settlementDisplay}
             </span>
             <span
               className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold border ${
-                REGIME_BADGE_STYLE[activeDecision.regimeId] || REGIME_BADGE_STYLE.range_yield
+                REGIME_BADGE_STYLE[activeDecision.regimeId] || REGIME_BADGE_STYLE.normal_precision
               }`}
             >
               {activeDecision.regimeLabel}
             </span>
-            <span className="cws-elevated px-2.5 py-1 rounded-lg text-[11px] font-num font-semibold">
-              缺口動用比例 {activeDecision.deployRatioPct}%
+            <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold border ${entryWinStyle}`}>
+              <Clock className="w-3 h-3" />
+              {slotInfo.entryWindow.label}
             </span>
           </div>
 
@@ -1091,17 +1441,12 @@ export default function DualInvestmentPanel({
                       borderColor: 'var(--border-subtle)',
                     }
               }
-              title={
-                notifyPerm === 'granted'
-                  ? '已授權瀏覽器通知：每日 15:50 CST 換倉提醒與 16:00 自動重算'
-                  : '不支援或未授權原生通知時，將於介面頂部顯示高亮提示條'
-              }
             >
               {notifyEnabled ? <Bell className="w-3.5 h-3.5" /> : <BellOff className="w-3.5 h-3.5" />}
-              <span>每日 15:50 CST 換倉提醒：{notifyEnabled ? '開' : '關'}</span>
+              <span>15:50 提醒：{notifyEnabled ? '開' : '關'}</span>
               {notifyEnabled && (
                 <span className="text-[10px] opacity-80">
-                  ({notifyPerm === 'granted' ? '桌面通知' : '頂部提示條'})
+                  ({notifyPerm === 'granted' ? '通知' : '橫幅'})
                 </span>
               )}
             </button>
@@ -1109,95 +1454,181 @@ export default function DualInvestmentPanel({
             <button
               type="button"
               onClick={handleManualReevaluate}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-semibold cws-elevated border hover:opacity-85"
+              disabled={klinesLoading}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-semibold cws-elevated border hover:opacity-85 disabled:opacity-60"
               style={{ borderColor: 'var(--border-strong)' }}
             >
-              <RefreshCw className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
-              <span>重算點位</span>
+              <RefreshCw className={`w-3.5 h-3.5 ${klinesLoading ? 'animate-spin' : ''}`} style={{ color: 'var(--accent)' }} />
+              <span>{klinesLoading ? '更新 K 線...' : '重算精度'}</span>
             </button>
           </div>
         </div>
 
-        {/* Settlement Distinction & Macro Strip */}
-        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] cws-elevated rounded-xl px-3 py-2">
-          <div className="flex flex-wrap items-center gap-3">
-            <span style={{ color: 'var(--text-secondary)' }}>
-              目前盤口可申購結算日：
-              <strong className="ml-1 font-num" style={{ color: 'var(--accent)' }}>
-                {activeDecision.settlementDisplay}
-              </strong>
-              <span className="ml-1 opacity-80">({slotInfo.subscribableHint})</span>
-            </span>
-            <span style={{ color: 'var(--text-secondary)' }}>
-              進行中單據倒數（{slotInfo.activeCountdownLabel}）：
-              <strong className="ml-1 font-num" style={{ color: 'var(--warning)' }}>
+        {/* Countdown + Unified Cash Lock Formula Strip */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5 text-xs">
+          <div className="cws-elevated rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                {slotInfo.activeCountdownLabel} ({slotInfo.activeNodeLabel})｜{slotInfo.entryWindow.hoursRemaining.toFixed(1)}H 承險 (τ={activeDecision.tauDays.toFixed(2)})
+              </div>
+              <div className="font-num font-bold text-sm mt-0.5" style={{ color: 'var(--warning)' }}>
                 {slotInfo.countdownText}
-              </strong>
-            </span>
+                <span className="ml-2 text-[11px] font-normal" style={{ color: 'var(--text-muted)' }}>
+                  更新 {evalTimeLabel} CST · 單輪缺口上限 {activeDecision.deployRatioPct}%
+                </span>
+              </div>
+            </div>
+            {activeDecision.dueNowCount > 0 && (
+              <span className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40">
+                ⏰ {activeDecision.dueNowCount} 筆已過 16:00 待結算
+              </span>
+            )}
           </div>
-          <div className="flex flex-wrap items-center gap-3 font-num" style={{ color: 'var(--text-muted)' }}>
-            <span>已判定週期：{dualState.autoDecision?.lastEvaluatedSettlementDate || slotInfo.cycleDateKey}</span>
-            <span>更新：{evalTimeLabel} CST</span>
+
+          <div className="cws-elevated rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 font-num">
+            <div className="text-[11px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+              <span>幣安可用 {fmtMoney(activeDecision.liveAvailableCash)}</span>
+              <span className="mx-1">−</span>
+              <span className="text-amber-300">雙幣鎖倉 {fmtMoney(activeDecision.openLockedUsd)}</span>
+              <span className="mx-1">−</span>
+              <span className="text-sky-300">深水50%保護 {fmtMoney(activeDecision.deepWaterReserveUsd)}</span>
+              <span className="mx-1">−</span>
+              <span>定投 {fmtMoney(activeDecision.dcaReserveUsd, { decimals: 0 })}</span>
+            </div>
+            <div className="text-xs font-bold" style={{ color: 'var(--accent)' }}>
+              ＝ 可動用 {fmtMoney(activeDecision.deployableCashCap)}
+            </div>
           </div>
         </div>
 
-        {/* Scenario A / Scenario B Lock-Window Macro Banners */}
+        {/* Tier-1 / Tier-2 / Scenario B / Entry Window Advisories */}
         {currentMacroAlert && (
-          <div className="rounded-xl p-3 bg-rose-500/15 border border-rose-500/45 space-y-1 text-xs">
-            <div className="font-bold text-rose-300 flex items-center gap-1.5">
-              <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0" />
-              <span>
-                🚨 本輪跨重大數據警戒：鎖倉區間 [now, {activeDecision.settlementLabel} + 2H] 跨過「
-                {currentMacroAlert.title}」（{currentMacroAlert.twTime} CST · {currentMacroAlert.countdownText}）
-              </span>
+          <div className="rounded-xl p-3 bg-rose-500/15 border border-rose-500/45 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="space-y-0.5">
+              <div className="font-bold text-rose-300 flex items-center gap-1.5">
+                <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0" />
+                <span>
+                  ⛔ Tier-1 重大數據封鎖：鎖倉區間跨過「{currentMacroAlert.title}」（{currentMacroAlert.twTime} CST · {currentMacroAlert.countdownText}）
+                </span>
+              </div>
+              <div className="text-[11px] text-rose-200/90">
+                預設 0% 空手保護深水子彈；若僅願退守深水線（BTC ≤ $52,750 / ETH ≤ $1,555）以 15% 試單，可開啟右側深水覆寫。
+              </div>
             </div>
-            <div className="text-[11px] text-rose-200/90">
-              強制退守幣安深水刻度檔位（BTC $250 / ETH $5），並將本輪倉位縮減至待補缺口資金的{' '}
-              {activeDecision.deployRatioPct}%。
+            <button
+              type="button"
+              onClick={handleToggleTier1Override}
+              className="px-3 py-1.5 rounded-xl font-bold border transition hover:opacity-90"
+              style={
+                activeDecision.allowTier1DeepOverride
+                  ? { backgroundColor: 'rgba(244, 63, 94, 0.35)', borderColor: 'rgba(244, 63, 94, 0.6)', color: '#ffe4e6' }
+                  : { backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-strong)', color: 'var(--text-secondary)' }
+              }
+            >
+              {activeDecision.allowTier1DeepOverride ? '已啟用深水覆寫 (15%) ➔ 切回 0%' : '手動啟用深水覆寫 (15%)'}
+            </button>
+          </div>
+        )}
+
+        {currentTier2Warning && !currentMacroAlert && (
+          <div className="rounded-xl p-3 bg-amber-500/15 border border-amber-500/45 text-xs space-y-0.5">
+            <div className="font-bold text-amber-300 flex items-center gap-1.5">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>{currentTier2Warning.message}</span>
             </div>
           </div>
         )}
 
-        {!currentMacroAlert && nextRoundMacroWarning && (
-          <div className="rounded-xl p-3 bg-amber-500/15 border border-amber-500/45 space-y-1 text-xs">
+        {nextRoundMacroWarning && !currentMacroAlert && (
+          <div className="rounded-xl p-3 bg-amber-500/15 border border-amber-500/45 text-xs space-y-0.5">
             <div className="font-bold text-amber-300 flex items-center gap-1.5">
-              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+              <AlertTriangle className="w-4 h-4 shrink-0" />
               <span>{nextRoundMacroWarning.message}</span>
             </div>
             <div className="text-[11px] text-amber-200/90">
-              本輪於 {activeDecision.settlementLabel} 安全結算（早於「{nextRoundMacroWarning.title}」
-              {nextRoundMacroWarning.twTime} CST 公布時間），因此本輪維持正常策略不誤降倉。
+              本輪於 {activeDecision.settlementLabel} 結算（早於「{nextRoundMacroWarning.title}」{nextRoundMacroWarning.twTime} CST），為防前夕去風險仍自動降載至 15% 並外推檔位。
             </div>
           </div>
         )}
 
-        {/* BTC & ETH Suggested Strike + Principal Cards */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {DUAL_SYMBOLS.map((sym) => {
-            const rec = activeDecision.coins[sym];
-            const isEthSwitchable =
-              sym === 'ETH' &&
-              activeDecision.regimeId === 'range_yield' &&
-              activeDecision.canSwitchEthToDeepWater;
+        <div
+          className="rounded-xl px-3.5 py-2.5 text-xs flex flex-wrap items-center justify-between gap-3"
+          style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-secondary)' }}
+        >
+          <div className="space-y-1 flex-1 min-w-[260px]">
+            <div>
+              <strong style={{ color: 'var(--text-primary)' }}>白話策略說明：</strong>
+              {activeDecision.reasonText}
+            </div>
+            <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+              <strong>進場時窗指引：</strong>
+              {slotInfo.entryWindow.note}
+            </div>
+          </div>
 
-            return (
-              <div
-                key={sym}
-                className="cws-elevated rounded-xl p-3.5 space-y-2.5 border"
-                style={{ borderColor: 'var(--border-subtle)' }}
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span
-                      className="px-2 py-0.5 rounded-lg text-xs font-bold font-num"
-                      style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
-                    >
-                      {sym} 1 天期建議（${rec.tickSize} 刻度）
-                    </span>
-                    <span className="text-xs font-num" style={{ color: 'var(--text-secondary)' }}>
-                      現價 {formatPriceUsd(sym, rec.spot)}
-                    </span>
-                  </div>
+          <button
+            type="button"
+            onClick={handleApplyAndOpenAutoDecision}
+            disabled={!canApplyAnyOrder}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold transition hover:opacity-90 disabled:opacity-45 disabled:cursor-not-allowed shrink-0"
+            style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
+          >
+            <Sparkles className="w-4 h-4" />
+            <span>
+              {canApplyAnyOrder
+                ? `一鍵套用並記錄本輪雙幣 (${fmtMoney(activeDecision.totalAllocatedUsd)})`
+                : '本輪為熔斷／觀望模式（無法下單）'}
+            </span>
+          </button>
+        </div>
+      </div>
+
+      {feedbackToast && (
+        <div
+          className="rounded-xl px-4 py-2.5 text-xs font-semibold border flex items-center justify-between"
+          style={{
+            backgroundColor: 'var(--accent-soft)',
+            borderColor: 'var(--border-strong)',
+            color: 'var(--accent)',
+          }}
+        >
+          <span>{feedbackToast}</span>
+          <button type="button" onClick={() => setFeedbackToast('')} className="hover:opacity-75">
+            ✕
+          </button>
+        </div>
+      )}
+
+      {/* 2. Consolidated BTC & ETH Precision Cards (No duplicate conflicting calculators) */}
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+        {DUAL_SYMBOLS.map((sym) => {
+          const rec = activeDecision.coins[sym];
+          const manual = coinManualData[sym];
+          const sig = rec.marketSignal || {};
+          const frPct = fundingHint[sym];
+          const isExtremeFr = Number.isFinite(frPct) && Math.abs(frPct) >= 0.03;
+          const evStyle =
+            rec.aprEvaluation?.status === 'fair_ev'
+              ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
+              : rec.aprEvaluation?.status === 'low_yield_limit_better'
+              ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+              : 'bg-rose-500/15 text-rose-300 border-rose-500/40';
+          const isEthSwitchable = sym === 'ETH' && activeDecision.canSwitchEthToDeepWater;
+
+          return (
+            <div key={sym} className="cws-card rounded-2xl p-4 space-y-3.5 border" style={{ borderColor: 'var(--border-subtle)' }}>
+              {/* Header */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className="px-2.5 py-1 rounded-lg text-xs font-bold font-num"
+                    style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+                  >
+                    {sym} / USDT · 1 天期 (${rec.tickSize} 刻度)
+                  </span>
+                  <span className="text-xs font-num font-bold" style={{ color: 'var(--text-primary)' }}>
+                    現價 {formatPriceUsd(sym, rec.spot)}
+                  </span>
                   <span
                     className="text-xs font-num font-bold"
                     style={{ color: rec.change24h >= 0 ? 'var(--positive)' : 'var(--negative)' }}
@@ -1205,664 +1636,351 @@ export default function DualInvestmentPanel({
                     24H {rec.change24h >= 0 ? '+' : ''}
                     {rec.change24h.toFixed(2)}%
                   </span>
-                </div>
-
-                {rec.isSkipped ? (
-                  <div className="rounded-lg px-3 py-2 bg-amber-500/10 border border-amber-500/30 text-xs text-amber-300 font-semibold">
-                    {rec.skipReason || '現金保留給定投／本輪建議跳過'}
-                  </div>
-                ) : null}
-
-                <div className="grid grid-cols-3 gap-2 text-xs">
-                  <div>
-                    <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                      建議申購 USDT
-                    </div>
-                    <div className="font-num font-bold text-base mt-0.5" style={{ color: 'var(--accent)' }}>
-                      {rec.isSkipped ? maskValue(privacyMode, '跳過 ($0)') : fmtMoney(rec.principalUsd)}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                      目標價（${rec.tickSize} 倍數）
-                    </div>
-                    <div className="font-num font-bold text-base mt-0.5">
-                      {formatPriceUsd(sym, rec.strikePrice)}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                      距現價折扣
-                    </div>
-                    <div className="font-num font-bold text-base mt-0.5" style={{ color: 'var(--positive)' }}>
-                      -{rec.discountPct.toFixed(2)}%
-                    </div>
-                  </div>
-                </div>
-
-                <div
-                  className="pt-2 border-t flex flex-wrap items-center justify-between gap-2 text-[11px]"
-                  style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}
-                >
-                  <span>
-                    待補缺口：
-                    <strong className="font-num ml-1" style={{ color: 'var(--text-secondary)' }}>
-                      {maskValue(privacyMode, `${formatQty(sym, rec.gapQty)} ${sym}`)}
-                    </strong>
-                    <span className="ml-1.5">
-                      (滿補需 {fmtMoney(rec.gapUsdAtStrike)})
-                    </span>
-                  </span>
-
-                  {!rec.isSkipped && (
-                    <span className="font-num" style={{ color: 'var(--positive)' }}>
-                      1D 參考息 +{fmtMoney(rec.estInterest1d, { decimals: 2 })} ({rec.suggestedAprPct}% APR)
+                  {rec.inCooldown48h && (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40">
+                      接幣 48H 冷卻（剩 {rec.hoursRemainingCooldown}H，折價 ×1.25）
                     </span>
                   )}
-
-                  {isEthSwitchable && (
-                    <button
-                      type="button"
-                      onClick={handleToggleEthDeepWater}
-                      className="px-2 py-0.5 rounded-lg font-semibold border transition hover:opacity-85"
-                      style={
-                        activeDecision.ethUseDeepWater
-                          ? {
-                              backgroundColor: 'var(--accent)',
-                              color: 'var(--accent-contrast)',
-                              borderColor: 'var(--accent)',
-                            }
-                          : {
-                              backgroundColor: 'var(--bg-card)',
-                              color: 'var(--accent)',
-                              borderColor: 'var(--border-strong)',
-                            }
-                      }
-                    >
-                      {activeDecision.ethUseDeepWater
-                        ? `已切 $1,555 深水檔（切回 ${formatPriceUsd('ETH', activeDecision.ethSupportStrike)}）`
-                        : '一鍵切換至 $1,555 深水檔'}
-                    </button>
+                  {isExtremeFr && (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/35">
+                      永續費率 {frPct >= 0 ? '+' : ''}{frPct.toFixed(4)}%
+                    </span>
                   )}
                 </div>
-              </div>
-            );
-          })}
-        </div>
 
-        {/* Capital Guardrail + Plain-Language Rationale + One-Click Apply */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
-          <div className="cws-elevated rounded-xl px-3 py-2 flex items-center justify-between">
-            <span style={{ color: 'var(--text-muted)' }}>幣安可用 USDT</span>
-            <strong className="font-num" style={{ color: 'var(--positive)' }}>
-              {fmtMoney(activeDecision.liveAvailableCash)}
-            </strong>
-          </div>
-          <div className="cws-elevated rounded-xl px-3 py-2 flex items-center justify-between">
-            <span style={{ color: 'var(--text-muted)' }}>本輪合計建議申購</span>
-            <strong className="font-num" style={{ color: 'var(--accent)' }}>
-              {fmtMoney(activeDecision.totalAllocatedUsd)}
-            </strong>
-          </div>
-          <div className="cws-elevated rounded-xl px-3 py-2 flex items-center justify-between">
-            <span style={{ color: 'var(--text-muted)' }}>
-              保留定投續航（≥ {fmtMoney(DCA_RESERVE_USD, { decimals: 0 })}）
-            </span>
-            <strong className="font-num">
-              {fmtMoney(activeDecision.remainingCashAfterUsd)}
-            </strong>
-          </div>
-        </div>
-
-        <div
-          className="rounded-xl px-3.5 py-2.5 text-xs leading-relaxed border"
-          style={{
-            backgroundColor: 'var(--bg-elevated)',
-            borderColor: 'var(--border-subtle)',
-            color: 'var(--text-secondary)',
-          }}
-        >
-          <strong className="mr-1.5" style={{ color: 'var(--text-primary)' }}>
-            判定白話說明：
-          </strong>
-          {activeDecision.reasonText}
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-            套用後將自動更新下方 BTC/ETH 試算本金與目標價，並於執行帳本建立「進行中（1 天期）」紀錄（最低申購 {fmtMoney(MIN_ORDER_USD, { decimals: 0 })}）。
-          </span>
-          <button
-            type="button"
-            disabled={!canApplyAnyOrder}
-            onClick={handleApplyAndOpenAutoDecision}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition hover:opacity-90 disabled:opacity-45 disabled:cursor-not-allowed"
-            style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
-          >
-            <Zap className="w-4 h-4" />
-            <span>一鍵套用並記錄本輪申購</span>
-          </button>
-        </div>
-      </div>
-
-      {/* 1. Daily 16:00 Countdown & Macro Status Strip */}
-      <div className="cws-card rounded-xl p-3.5 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <span
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold"
-              style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
-            >
-              <Clock className="w-3.5 h-3.5" />
-              可申購結算日：{slotInfo.targetSettlementDisplay}
-            </span>
-            <span className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-              {slotInfo.activeCountdownLabel}（<strong className="font-num">{slotInfo.activeNodeLabel}</strong>）：
-              <strong className="font-num ml-1 text-sm" style={{ color: 'var(--accent)' }}>
-                {slotInfo.countdownText}
-              </strong>
-            </span>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <span className="cws-elevated rounded-lg px-2.5 py-1">
-              <span style={{ color: 'var(--text-muted)' }}>幣安可用 USDT：</span>
-              <strong className="font-num" style={{ color: 'var(--positive)' }}>
-                {fmtMoney(liveAvailableCash)}
-              </strong>
-            </span>
-            <span className="cws-elevated rounded-lg px-2.5 py-1">
-              <span style={{ color: 'var(--text-muted)' }}>BTC+ETH 待掛深水：</span>
-              <strong className="font-num" style={{ color: 'var(--accent)' }}>
-                {fmtMoney(rawPendingTotal)}
-              </strong>
-            </span>
-            <span className="cws-elevated rounded-lg px-2.5 py-1">
-              <span style={{ color: 'var(--text-muted)' }}>非 BTC/ETH 預備／閒置：</span>
-              <strong className="font-num">{fmtMoney(idleCash)}</strong>
-              <span className="ml-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                (滿血後餘 {fmtMoney(excessAfterBinanceOrders ?? 0, { decimals: 0 })})
-              </span>
-            </span>
-          </div>
-        </div>
-
-        {!currentMacroAlert && !nextRoundMacroWarning && (
-          <div
-            className="rounded-xl px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2 cws-elevated"
-            style={{ color: 'var(--text-secondary)' }}
-          >
-            <span className="inline-flex items-center gap-1.5">
-              <Sparkles className="w-3.5 h-3.5" style={{ color: 'var(--positive)' }} />
-              鎖倉區間綠燈：本輪（{slotInfo.targetSettlementLabel} + 2H）與下一輪結算前均無 NFP / CPI / PCE / FOMC 重大總經數據衝擊。
-            </span>
-            <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-              結算基準：每日 16:00 CST（1 天期 · 盤口刻度 BTC $250 / ETH $5）
-            </span>
-          </div>
-        )}
-
-        {scaledPending.isScaled && (
-          <div className="rounded-xl px-3 py-2 text-xs bg-amber-500/10 border border-amber-500/30 text-amber-300">
-            注意：目前 BTC+ETH 待掛深水資金（{fmtMoney(rawPendingTotal)}）大於扣除定投保留金後可動用額度（{fmtMoney(deployableCashCap)}），動態預設本金已按比例縮放以守住定投保留金。
-          </div>
-        )}
-
-        {exceedsLiveCash && (
-          <div className="rounded-xl px-3 py-2 text-xs bg-rose-500/15 border border-rose-500/35 text-rose-300 flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 shrink-0" />
-            <span>
-              BTC + ETH 配置本金合計（{fmtMoney(totalAllocated)}）已超過扣除定投保留金後的可動用現金上限（{fmtMoney(deployableCashCap)}），請下調自訂金額以保留日常定投續航。
-            </span>
-          </div>
-        )}
-
-        {feedbackToast && (
-          <div className="rounded-xl px-3 py-2 text-xs font-semibold bg-emerald-500/15 border border-emerald-500/35 text-emerald-300">
-            ✓ {feedbackToast}
-          </div>
-        )}
-      </div>
-
-      {/* 2. Dual BTC & ETH Interactive 1-Day Calculator Cards */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        {DUAL_SYMBOLS.map((sym) => {
-          const d = coinData[sym];
-          const activeTierMeta = TIER_META[d.cfg.tier];
-
-          return (
-            <div key={sym} className="cws-card rounded-2xl p-4 space-y-3.5">
-              {/* Card Header */}
-              <div
-                className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b"
-                style={{ borderColor: 'var(--border-subtle)' }}
-              >
-                <div className="flex items-center gap-2">
-                  <span
-                    className="px-2.5 py-1 rounded-lg text-xs font-bold font-num"
-                    style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
-                  >
-                    {sym} / USDT · 1 天期
-                  </span>
-                  <span className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-                    即時現價 <strong className="font-num">{formatPriceUsd(sym, d.spot)}</strong>
-                  </span>
-                </div>
-
-                <label className="inline-flex items-center gap-1.5 text-xs cursor-pointer select-none">
+                <label className="flex items-center gap-1.5 text-[11px] cursor-pointer">
                   <input
                     type="checkbox"
-                    checked={Boolean(d.cfg.autoSyncToPortfolio)}
+                    checked={manual.cfg.autoSyncToPortfolio !== false}
                     onChange={(e) => updateCoinConfig(sym, { autoSyncToPortfolio: e.target.checked })}
-                    className="rounded accent-cyan-400"
                   />
-                  <span style={{ color: 'var(--text-secondary)' }}>結算同步入帳</span>
+                  <span>結算自動入帳</span>
                 </label>
               </div>
 
-              {/* Principal Input */}
-              <div className="space-y-1.5 text-xs">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                    投入本金 (USDT)
+              {/* Telemetry Row */}
+              <div className="cws-elevated rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] font-num" style={{ color: 'var(--text-secondary)' }}>
+                <div className="flex flex-wrap items-center gap-3">
+                  <span>
+                    <Activity className="w-3.5 h-3.5 inline mr-1" style={{ color: 'var(--accent)' }} />
+                    有效日波動 σ_eff <strong>{rec.sigmaEffPct.toFixed(2)}%</strong>
                   </span>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        updateCoinConfig(sym, {
-                          principalMode: 'pending',
-                          customPrincipalUsd: String(scaledPending[sym]),
-                        })
-                      }
-                      className="px-2 py-0.5 rounded-lg text-[11px] font-semibold transition"
-                      style={
-                        d.cfg.principalMode === 'pending'
-                          ? { backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }
-                          : { backgroundColor: 'var(--bg-elevated)', color: 'var(--text-secondary)' }
-                      }
-                    >
-                      帶入待掛深水資金 ({fmtMoney(scaledPending[sym])})
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        updateCoinConfig(sym, {
-                          principalMode: 'custom',
-                          customPrincipalUsd:
-                            d.cfg.customPrincipalUsd !== ''
-                              ? d.cfg.customPrincipalUsd
-                              : String(scaledPending[sym]),
-                        })
-                      }
-                      className="px-2 py-0.5 rounded-lg text-[11px] font-semibold transition"
-                      style={
-                        d.cfg.principalMode === 'custom'
-                          ? { backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }
-                          : { backgroundColor: 'var(--bg-elevated)', color: 'var(--text-secondary)' }
-                      }
-                    >
-                      自訂金額
-                    </button>
-                  </div>
+                  <span>
+                    24H 位置{' '}
+                    <strong>
+                      {Number.isFinite(sig.position24h) ? `${(sig.position24h * 100).toFixed(0)}%` : '—'}
+                    </strong>
+                  </span>
+                  <span>
+                    1H{' '}
+                    <strong style={{ color: (sig.change1hPct ?? 0) <= -1.5 ? 'var(--negative)' : 'var(--text-secondary)' }}>
+                      {Number.isFinite(sig.change1hPct) ? `${sig.change1hPct >= 0 ? '+' : ''}${sig.change1hPct.toFixed(2)}%` : '—'}
+                    </strong>
+                  </span>
+                  {Number.isFinite(sig.low7d) && (
+                    <span>7D 低 {formatPriceUsd(sym, sig.low7d)}</span>
+                  )}
                 </div>
+                <span style={{ color: 'var(--text-muted)' }}>
+                  訊號：{sig.signalQuality === 'full_klines' ? '1H/4H/1D K線' : sig.signalQuality === 'ticker_only' ? '24H高低備援' : '預設波動'}
+                </span>
+              </div>
 
-                <div className="flex items-center gap-2">
-                  <input
-                    type={privacyMode ? 'password' : 'number'}
-                    inputMode="decimal"
-                    step="any"
-                    min="0"
-                    value={
-                      d.cfg.principalMode === 'pending'
-                        ? scaledPending[sym]
-                        : d.cfg.customPrincipalUsd
-                    }
-                    onChange={(e) =>
-                      updateCoinConfig(sym, {
-                        principalMode: 'custom',
-                        customPrincipalUsd: e.target.value,
-                      })
-                    }
-                    placeholder="輸入投入 USDT"
-                    className="cws-input rounded-xl px-3 py-2 w-full font-num font-bold text-sm"
-                  />
-                  <span
-                    className="text-[11px] whitespace-nowrap font-num"
-                    style={{ color: 'var(--text-muted)' }}
-                  >
-                    {maskValue(privacyMode, `${d.principal.toFixed(2)} U`)}
+              {/* Real Binance APR Input & EV Check */}
+              <div className="cws-elevated rounded-xl p-3 space-y-2 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="font-semibold">幣安實盤 APR (%)：</span>
+                    <input
+                      type={privacyMode ? 'password' : 'number'}
+                      min="0"
+                      step="1"
+                      value={manual.cfg.aprPct ?? DEFAULT_REFERENCE_APR}
+                      onChange={(e) => updateCoinConfig(sym, { aprPct: e.target.value })}
+                      className="w-20 rounded-lg px-2 py-1 text-xs font-num font-bold cws-input"
+                    />
+                    <span className="text-[11px] font-num" style={{ color: 'var(--text-muted)' }}>
+                      公平門檻 minFairApr：
+                      <strong className="ml-1" style={{ color: 'var(--accent)' }}>
+                        {rec.minFairAprPct.toFixed(1)}%
+                      </strong>
+                    </span>
+                  </div>
+
+                  <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold border ${evStyle}`}>
+                    {rec.aprEvaluation?.label}
                   </span>
                 </div>
-                {d.principal > 0 && d.principal < MIN_ORDER_USD && (
-                  <div className="text-[11px] text-amber-300 font-semibold">
-                    ⚠ 低於幣安雙幣最低申購額（$10 USDT），現金保留給定投／本輪建議跳過
+                {rec.aprEvaluation?.status !== 'fair_ev' && (
+                  <div className="text-[11px]" style={{ color: rec.aprEvaluation?.status === 'low_yield_limit_better' ? 'var(--warning)' : 'var(--negative)' }}>
+                    {rec.aprEvaluation?.message}
                   </div>
                 )}
               </div>
 
-              {/* Target Price & Preset Pills */}
-              <div className="space-y-2 text-xs">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                    買低目標價 (USDT · 每 ${d.tickSize} 一檔)
-                  </span>
-                  <span
-                    className="font-num font-semibold text-[11px]"
-                    style={{ color: d.isTargetAboveSpot ? 'var(--negative)' : 'var(--positive)' }}
-                  >
-                    相對現價{' '}
-                    {d.discountPct >= 0
-                      ? `-${d.discountPct.toFixed(2)}%`
-                      : `+${Math.abs(d.discountPct).toFixed(2)}%`}
-                  </span>
+              {/* Active 40/60 Split Tranches OR Blocked / Skip Notice */}
+              {rec.isSkipped ? (
+                <div className="rounded-xl p-3.5 bg-rose-500/10 border border-rose-500/35 space-y-1.5 text-xs">
+                  <div className="font-bold text-rose-300">{rec.skipReason}</div>
+                  <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                    保留防守參考刻度：{formatPriceUsd(sym, rec.strikePrice)}（距現價 -{rec.discountPct.toFixed(2)}% · minFairApr {rec.minFairAprPct.toFixed(1)}%）｜剩餘待補缺口：{maskValue(privacyMode, `${formatQty(sym, rec.gapQty)} ${sym}`)}
+                  </div>
                 </div>
-
-                <div className="flex flex-wrap gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => applyTierPreset(sym, 'deepwater')}
-                    className="px-2.5 py-1 rounded-lg text-[11px] font-semibold transition border"
-                    style={
-                      d.cfg.tier === 'deepwater'
-                        ? {
-                            backgroundColor: 'var(--accent)',
-                            color: 'var(--accent-contrast)',
-                            borderColor: 'var(--accent)',
-                          }
-                        : {
-                            backgroundColor: 'var(--bg-elevated)',
-                            color: 'var(--text-secondary)',
-                            borderColor: 'var(--border-subtle)',
-                          }
-                    }
-                  >
-                    深水線 ({formatPriceUsd(sym, d.alignedCorridorTick)})
-                  </button>
-
-                  {['conservative', 'balanced', 'aggressive'].map((tierId) => {
-                    const meta = TIER_META[tierId];
-                    const isSelected = d.cfg.tier === tierId;
-                    const isRecommendedAlert = Boolean(currentMacroAlert) && tierId === 'conservative';
-                    const isRiskyAlert = Boolean(currentMacroAlert) && tierId === 'aggressive';
-                    return (
+              ) : (
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between text-xs">
+                    <span className="font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                      本輪建議拆單配置（共 {fmtMoney(rec.principalUsd)} · 預估 1D 息 +{fmtMoney(rec.estInterest1d, { decimals: 2 })}）：
+                    </span>
+                    {isEthSwitchable && (
                       <button
-                        key={tierId}
                         type="button"
-                        onClick={() => applyTierPreset(sym, tierId)}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition border ${
-                          isRecommendedAlert ? 'ring-2 ring-amber-400/75' : ''
-                        }`}
+                        onClick={handleToggleEthDeepWater}
+                        className="px-2 py-0.5 rounded-lg text-[11px] font-semibold border transition hover:opacity-85"
                         style={
-                          isSelected
-                            ? {
-                                backgroundColor: isRecommendedAlert
-                                  ? 'var(--warning)'
-                                  : 'var(--accent)',
-                                color: 'var(--accent-contrast)',
-                                borderColor: isRecommendedAlert
-                                  ? 'var(--warning)'
-                                  : 'var(--accent)',
-                              }
-                            : {
-                                backgroundColor: 'var(--bg-elevated)',
-                                color: isRiskyAlert
-                                  ? 'var(--negative)'
-                                  : 'var(--text-secondary)',
-                                borderColor: isRecommendedAlert
-                                  ? 'var(--warning)'
-                                  : 'var(--border-subtle)',
-                              }
-                        }
-                        title={
-                          isRecommendedAlert
-                            ? '本輪跨重大數據警戒推薦檔位'
-                            : isRiskyAlert
-                            ? '本輪跨重大數據期間此檔位風險偏高'
-                            : `1 天期參考 APR ${meta.hintRange[sym]}`
+                          activeDecision.ethUseDeepWater
+                            ? { backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)', borderColor: 'var(--accent)' }
+                            : { backgroundColor: 'var(--bg-elevated)', color: 'var(--accent)', borderColor: 'var(--border-strong)' }
                         }
                       >
-                        {meta.label}
-                        {isRecommendedAlert ? ' ★警戒推薦' : ''}
-                        {isRiskyAlert ? ' ⚠高風險' : ''}
+                        {activeDecision.ethUseDeepWater
+                          ? `已切深水（切回 ${formatPriceUsd('ETH', activeDecision.ethSupportStrike)}）`
+                          : '一鍵鎖定深水防線'}
                       </button>
-                    );
-                  })}
-                </div>
+                    )}
+                  </div>
 
-                {/* Multi-order quick chips */}
-                {d.pendingOrders.length > 1 && (
-                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                    <span style={{ color: 'var(--text-muted)' }}>深水防線對齊快選：</span>
-                    {d.pendingOrders.map((po) => {
-                      const alignedChip = ensureBuyLowStrike(po.limitPrice, d.spot, d.tickSize, sym);
+                  <div className="space-y-2">
+                    {rec.tranches.map((tr) => {
+                      const effAcqQty =
+                        tr.strikePrice > 0 ? (tr.principalUsd + tr.estInterest1d) / tr.strikePrice : 0;
+                      const effEntry = effAcqQty > 0 ? tr.principalUsd / effAcqQty : 0;
                       return (
-                        <button
-                          key={po.id}
-                          type="button"
-                          onClick={() => applyOrderChip(sym, po.limitPrice)}
-                          className="px-2 py-0.5 rounded-md font-num border transition hover:opacity-85"
-                          style={
-                            Math.abs(d.effTarget - alignedChip) < 0.01
-                              ? {
-                                  borderColor: 'var(--accent)',
-                                  backgroundColor: 'var(--accent-soft)',
-                                  color: 'var(--accent)',
-                                }
-                              : {
-                                  borderColor: 'var(--border-subtle)',
-                                  backgroundColor: 'var(--bg-elevated)',
-                                  color: 'var(--text-secondary)',
-                                }
-                          }
+                        <div
+                          key={tr.role}
+                          className="cws-elevated rounded-xl p-3 border text-xs space-y-1.5"
+                          style={{ borderColor: tr.isDeepWater ? 'var(--border-strong)' : 'var(--border-subtle)' }}
                         >
-                          {formatPriceUsd(sym, alignedChip)}
-                        </button>
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <span className="px-2 py-0.5 rounded-md font-bold text-[11px]" style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}>
+                                {tr.label}
+                              </span>
+                              <span className="font-num font-bold text-sm">{formatPriceUsd(sym, tr.strikePrice)}</span>
+                              <span className="font-num font-semibold" style={{ color: 'var(--positive)' }}>
+                                (-{tr.discountPct.toFixed(2)}%)
+                              </span>
+                            </div>
+                            <span className="font-num font-bold text-sm" style={{ color: 'var(--accent)' }}>
+                              {fmtMoney(tr.principalUsd)}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-num" style={{ color: 'var(--text-muted)' }}>
+                            <span>
+                              1D 息 <strong style={{ color: 'var(--positive)' }}>+{fmtMoney(tr.estInterest1d, { decimals: 2 })}</strong>
+                              {' '}（優於活期 +{fmtMoney(tr.netExcessVsFlex1d, { decimals: 2 })}）
+                            </span>
+                            <span>
+                              行權均價 {maskValue(privacyMode, formatPriceUsd(sym, effEntry))} · 理論觸發率 ~{tr.impliedExerciseProbPct.toFixed(1)}% · Fair {tr.minFairAprPct.toFixed(0)}%
+                            </span>
+                          </div>
+                        </div>
                       );
                     })}
                   </div>
-                )}
+                </div>
+              )}
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <div>
-                    <input
-                      type="number"
-                      step={d.tickSize}
-                      min="0"
-                      value={
-                        d.cfg.tier === 'custom'
-                          ? d.cfg.targetPrice > 0
-                            ? d.cfg.targetPrice
-                            : ''
-                          : d.effTarget || ''
-                      }
-                      onChange={(e) =>
-                        updateCoinConfig(sym, {
-                          tier: 'custom',
-                          targetPrice: Number(e.target.value) || 0,
-                        })
-                      }
-                      placeholder="輸入目標買低價"
-                      className="cws-input rounded-xl px-3 py-2 w-full font-num font-bold text-sm"
-                    />
-                  </div>
-                  <div>
-                    <div className="relative">
-                      <input
-                        type="number"
-                        step="0.1"
-                        min="0"
-                        value={d.cfg.aprPct}
-                        onChange={(e) =>
-                          updateCoinConfig(sym, {
-                            aprPct:
-                              e.target.value === ''
-                                ? 0
-                                : Math.max(0, Number(e.target.value) || 0),
-                          })
-                        }
-                        placeholder="手動填入幣安 1 天期 APR (%)"
-                        className="cws-input rounded-xl px-3 py-2 pr-12 w-full font-num font-bold text-sm"
-                      />
-                      <span
-                        className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-num font-semibold"
-                        style={{ color: 'var(--text-muted)' }}
-                      >
-                        % APR
-                      </span>
+              {/* Sell-High Cost Floor Strip (Collapsible) */}
+              <div className="cws-elevated rounded-xl px-3 py-2 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setSellHighOpenMap((p) => ({ ...p, [sym]: !p[sym] }))}
+                  className="w-full flex items-center justify-between gap-2 text-left"
+                >
+                  <span className="flex items-center gap-1.5 font-semibold" style={{ color: rec.sellHighGuard.isUnlocked ? 'var(--positive)' : 'var(--warning)' }}>
+                    <Lock className="w-3.5 h-3.5 shrink-0" />
+                    高賣 (Sell-High) 防虧本賣飛鎖：{rec.sellHighGuard.isUnlocked ? '已達均價上緣，允許高賣' : '現價低於成本底線，禁止高賣'}
+                  </span>
+                  {sellHighOpenMap[sym] ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                </button>
+                {sellHighOpenMap[sym] && (
+                  <div className="mt-1.5 pt-1.5 border-t space-y-1 font-num" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}>
+                    <div>{rec.sellHighGuard.reason}</div>
+                    <div>
+                      持倉均價：{maskValue(privacyMode, formatPriceUsd(sym, rec.sellHighGuard.costFloorPrice))} ｜ 雙幣高賣最低安全刻度：<strong>{formatPriceUsd(sym, rec.sellHighGuard.minSellHighStrike)}</strong>
                     </div>
                   </div>
-                </div>
+                )}
+              </div>
 
-                <div
-                  className="flex flex-wrap items-center justify-between gap-2 text-[11px]"
-                  style={{ color: 'var(--text-muted)' }}
+              {/* Collapsible Manual Override Drawer (No separate conflicting board!) */}
+              <div className="rounded-xl border text-xs" style={{ borderColor: 'var(--border-subtle)' }}>
+                <button
+                  type="button"
+                  onClick={() => setManualOpenMap((p) => ({ ...p, [sym]: !p[sym] }))}
+                  className="w-full px-3 py-2 flex items-center justify-between font-semibold hover:opacity-85"
+                  style={{ color: 'var(--text-secondary)' }}
                 >
-                  <span>
-                    1 天期參考 APR（預設 {DEFAULT_REFERENCE_APR}%）：
-                    <strong className="font-num ml-1" style={{ color: 'var(--text-secondary)' }}>
-                      {activeTierMeta ? activeTierMeta.hintRange[sym] : '120%–250%（依幣安實盤填入）'}
-                    </strong>
+                  <span className="flex items-center gap-1.5">
+                    <SlidersHorizontal className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
+                    自訂微調試算／單筆手動申購（預設收合）
                   </span>
-                  <div className="flex items-center gap-2">
-                    {!d.isTickAligned && d.effTarget > 0 && (
+                  {manualOpenMap[sym] ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                </button>
+
+                {manualOpenMap[sym] && (
+                  <div className="p-3 pt-2 border-t space-y-2.5" style={{ borderColor: 'var(--border-subtle)' }}>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {Object.values(TIER_META).map((t) => (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => {
+                            let nextTarget = manual.effTarget;
+                            if (t.id === 'deepwater') {
+                              nextTarget = ensureBuyLowStrike(manual.corridorLow || manual.lowestPending, manual.spot, manual.tickSize, sym);
+                            } else if (manual.spot > 0 && t.discountRate) {
+                              nextTarget = ensureBuyLowStrike(manual.spot * (1 - t.discountRate), manual.spot, manual.tickSize, sym);
+                            }
+                            updateCoinConfig(sym, { tier: t.id, targetPrice: nextTarget, aprPct: t.defaultApr[sym] });
+                          }}
+                          className="px-2 py-1 rounded-lg text-[11px] font-semibold cws-elevated hover:opacity-85"
+                        >
+                          {t.label}
+                        </button>
+                      ))}
                       <button
                         type="button"
                         onClick={() =>
                           updateCoinConfig(sym, {
-                            tier: 'custom',
-                            targetPrice: ensureBuyLowStrike(d.effTarget, d.spot, d.tickSize, sym),
+                            principalMode: 'custom',
+                            customPrincipalUsd: String(rec.principalUsd || 0),
+                            targetPrice: rec.strikePrice,
                           })
                         }
-                        className="text-amber-400 underline font-semibold"
+                        className="px-2 py-1 rounded-lg text-[11px] font-semibold"
+                        style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
                       >
-                        對齊 ${d.tickSize} 刻度
+                        帶入上方推薦
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[11px] mb-1" style={{ color: 'var(--text-muted)' }}>
+                          手動本金 (USDT)
+                        </label>
+                        <input
+                          type={privacyMode ? 'password' : 'number'}
+                          min="0"
+                          step="1"
+                          value={
+                            manual.cfg.principalMode === 'custom'
+                              ? manual.cfg.customPrincipalUsd
+                              : String(rec.principalUsd || 0)
+                          }
+                          onChange={(e) =>
+                            updateCoinConfig(sym, {
+                              principalMode: 'custom',
+                              customPrincipalUsd: e.target.value,
+                            })
+                          }
+                          className="w-full rounded-lg px-2.5 py-1.5 text-xs font-num cws-input"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] mb-1" style={{ color: 'var(--text-muted)' }}>
+                          目標低買價 (${manual.tickSize} 倍數)
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          step={manual.tickSize}
+                          value={manual.effTarget || ''}
+                          onChange={(e) =>
+                            updateCoinConfig(sym, {
+                              tier: 'custom',
+                              targetPrice: e.target.value,
+                            })
+                          }
+                          className="w-full rounded-lg px-2.5 py-1.5 text-xs font-num cws-input"
+                        />
+                      </div>
+                    </div>
+
+                    {manual.isTargetAboveSpot && (
+                      <div className="text-[11px] text-rose-300 font-semibold">
+                        ⚠️ 低買目標價必須小於現價 ({formatPriceUsd(sym, manual.spot)})
+                      </div>
+                    )}
+                    {!manual.isTickAligned && manual.effTarget > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateCoinConfig(sym, {
+                            targetPrice: ensureBuyLowStrike(manual.effTarget, manual.spot, manual.tickSize, sym),
+                          })
+                        }
+                        className="text-[11px] underline text-amber-300"
+                      >
+                        非 ${manual.tickSize} 刻度，點此對齊至 {formatPriceUsd(sym, ensureBuyLowStrike(manual.effTarget, manual.spot, manual.tickSize, sym))}
                       </button>
                     )}
-                    {d.isTargetAboveSpot && (
-                      <span className="text-rose-400 font-semibold">
-                        ⚠ 買低目標價須低於現價（{formatPriceUsd(sym, d.spot)}）
-                      </span>
-                    )}
-                  </div>
-                </div>
-              </div>
 
-              {/* Live 1-Day Readouts */}
-              <div className="cws-elevated rounded-xl p-3 space-y-2.5 text-xs">
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                      本輪 1 天預估利息 (÷365)
-                    </div>
-                    <div
-                      className="font-num font-bold text-sm mt-0.5"
-                      style={{ color: 'var(--positive)' }}
-                    >
-                      +{fmtMoney(d.estInterest1d, { decimals: 2 })}
-                    </div>
-                    <div className="text-[11px] font-num" style={{ color: 'var(--text-muted)' }}>
-                      30D 等值 +{fmtMoney(d.monthlyEstInterest, { decimals: 2 })}
-                      <span className="ml-1 opacity-75">
-                        (複利 {fmtMoney(d.monthlyCompoundInterest, { decimals: 2 })})
-                      </span>
-                    </div>
-                  </div>
-
-                  <div>
-                    <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                      vs 幣安活期 {BINANCE_FLEX_APR}% 單日增益
-                    </div>
-                    <div
-                      className="font-num font-bold text-sm mt-0.5"
-                      style={{
-                        color: d.netExcessVsFlex1d >= 0 ? 'var(--accent)' : 'var(--warning)',
-                      }}
-                    >
-                      {fmtMoney(d.netExcessVsFlex1d, { signed: true, decimals: 2 })} / 天
-                    </div>
-                    <div className="text-[11px] font-num" style={{ color: 'var(--text-muted)' }}>
-                      30D 利差 {fmtMoney(d.netExcessVsFlexMonthly, { signed: true, decimals: 2 })} (
-                      {d.aprSpreadVsFlex >= 0 ? '+' : ''}
-                      {d.aprSpreadVsFlex.toFixed(2)}% APR)
-                    </div>
-                  </div>
-                </div>
-
-                <div
-                  className="pt-2 border-t space-y-1"
-                  style={{ borderColor: 'var(--border-subtle)' }}
-                >
-                  <div className="flex items-center justify-between">
-                    <span style={{ color: 'var(--text-muted)' }}>
-                      對比 0% 限價單單日增益 (1D / 30D)
-                    </span>
-                    <span className="font-num font-semibold" style={{ color: 'var(--positive)' }}>
-                      +{fmtMoney(d.estInterest1d)} / +{fmtMoney(d.monthlyEstInterest)}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <span style={{ color: 'var(--text-muted)' }}>若行權接幣（本金+1D息）</span>
-                    <span className="font-num font-bold" style={{ color: 'var(--accent)' }}>
-                      +{maskValue(privacyMode, `${formatQty(sym, d.acquiredQty)} ${sym}`)}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <span style={{ color: 'var(--text-muted)' }}>等效含息買入均價</span>
-                    <span className="font-num font-semibold">
-                      {maskValue(privacyMode, formatPriceUsd(sym, d.effectiveEntryPrice))}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <span style={{ color: 'var(--text-muted)' }}>行權後底倉混合均價</span>
-                    <span className="font-num font-semibold">
-                      {maskValue(
-                        privacyMode,
-                        `${formatPriceUsd(sym, d.curAvg)} → ${formatPriceUsd(sym, d.postAvgPrice)}`
+                    <div className="cws-elevated rounded-lg p-2.5 text-[11px] font-num space-y-1" style={{ color: 'var(--text-secondary)' }}>
+                      <div className="flex justify-between">
+                        <span>預估 1D 息 (APR {manual.apr}%)</span>
+                        <strong style={{ color: 'var(--positive)' }}>
+                          +{fmtMoney(manual.estInterest1d, { decimals: 2 })} (月折算 +{fmtMoney(manual.monthlyEstInterest, { decimals: 2 })})
+                        </strong>
+                      </div>
+                      <div className="flex justify-between">
+                        <span>若行權接幣 / 等效均價</span>
+                        <strong>
+                          +{maskValue(privacyMode, `${formatQty(sym, manual.acquiredQty)} ${sym}`)} @ {maskValue(privacyMode, formatPriceUsd(sym, manual.effectiveEntryPrice))}
+                        </strong>
+                      </div>
+                      {manual.postTargetPct !== null && (
+                        <div className="flex justify-between">
+                          <span>達標進度 / 均價變化</span>
+                          <span>
+                            {maskValue(
+                              privacyMode,
+                              `${manual.curTargetPct.toFixed(1)}% ➔ ${manual.postTargetPct.toFixed(1)}% (${formatPriceUsd(sym, manual.curAvg)} ➔ ${formatPriceUsd(sym, manual.postAvgPrice)})`
+                            )}
+                          </span>
+                        </div>
                       )}
-                    </span>
-                  </div>
-                  {d.targetGoal !== null && (
-                    <div className="flex items-center justify-between">
-                      <span style={{ color: 'var(--text-muted)' }}>
-                        達標進度變化（目標 {maskValue(privacyMode, String(d.targetGoal))}）
-                      </span>
-                      <span className="font-num font-bold" style={{ color: 'var(--positive)' }}>
-                        {maskValue(
-                          privacyMode,
-                          `${d.curTargetPct.toFixed(2)}% → ${d.postTargetPct.toFixed(2)}%`
-                        )}
-                      </span>
                     </div>
-                  )}
-                </div>
-              </div>
 
-              <button
-                type="button"
-                disabled={d.principal < MIN_ORDER_USD || d.effTarget <= 0 || d.isTargetAboveSpot}
-                onClick={() => handleOpenRound(sym)}
-                className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-bold transition hover:opacity-90 disabled:opacity-45 disabled:cursor-not-allowed"
-                style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
-              >
-                <PlusCircle className="w-4 h-4" />
-                記錄本輪申購（{slotInfo.targetSettlementDisplay}）
-              </button>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenManualOrder(sym)}
+                      className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl font-bold cws-elevated border hover:opacity-85"
+                      style={{ borderColor: 'var(--border-strong)', color: 'var(--accent)' }}
+                    >
+                      <PlusCircle className="w-3.5 h-3.5" />
+                      <span>手動記錄 1 筆申購（{slotInfo.targetSettlementLabel}）</span>
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
           );
         })}
       </div>
 
-      {/* 3. Daily 16:00 CST Execution Ledger */}
+      {/* 3. Execution Ledger + 15:30–16:00 TWAP Settlement Helper + Health Check */}
       <div className="cws-card rounded-2xl p-4 space-y-3.5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="text-sm font-bold flex items-center gap-2">
               <TrendingUp className="w-4 h-4" style={{ color: 'var(--accent)' }} />
-              每日 16:00 雙幣執行帳本（BTC &amp; ETH 實戰紀錄）
+              每日 16:00 雙幣執行帳本與 30m TWAP 自動對帳（BTC &amp; ETH）
             </h3>
             <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-              於 16:00 CST 結算時點擊「賺息續滾 USDT」或「行權接幣」，可自動或手動冪等連動寫入實盤帳本（向下相容保留歷史 8H 累計利息與接幣顆數）。
+              過 16:00 CST 自動讀取 15:30–16:00 現貨均價預判是否行權（確認後冪等寫入實盤帳本，向下相容歷史 8H 紀錄）。
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -1899,23 +2017,25 @@ export default function DualInvestmentPanel({
           </div>
         </div>
 
-        {/* Top KPI Strip */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+        {/* KPI + Performance Health Check Strip */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2.5 text-xs">
           <div className="cws-elevated rounded-xl px-3 py-2.5">
             <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-              累計執行輪數（已結算／進行中）
+              執行輪數與未行權勝率
             </div>
             <div className="font-num font-bold text-base mt-0.5">
-              {maskValue(privacyMode, `${ledgerStats.settledCount} 輪已結算`)}
-              <span className="text-xs font-normal ml-1.5" style={{ color: 'var(--accent)' }}>
-                / {maskValue(privacyMode, `${ledgerStats.openCount} 輪進行中`)}
-              </span>
+              {maskValue(privacyMode, `${ledgerStats.settledCount} 輪已結算 / ${ledgerStats.openCount} 進行中`)}
+              {ledgerStats.interestWinRatePct !== null && (
+                <span className="ml-1.5 text-xs" style={{ color: 'var(--positive)' }}>
+                  (勝率 {ledgerStats.interestWinRatePct}%)
+                </span>
+              )}
             </div>
           </div>
 
           <div className="cws-elevated rounded-xl px-3 py-2.5">
             <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-              累計賺取 USDT 利息（未行權續滾）
+              累計賺取 USDT 利息
             </div>
             <div className="font-num font-bold text-base mt-0.5" style={{ color: 'var(--positive)' }}>
               +{fmtMoney(ledgerStats.totalUsdtInterest, { decimals: 2 })}
@@ -1924,13 +2044,30 @@ export default function DualInvestmentPanel({
 
           <div className="cws-elevated rounded-xl px-3 py-2.5">
             <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-              雙幣行權已補齊顆數（BTC / ETH）
+              行權已接幣顆數與現價損益
             </div>
-            <div className="font-num font-bold text-base mt-0.5" style={{ color: 'var(--accent)' }}>
+            <div className="font-num font-bold text-sm mt-0.5" style={{ color: 'var(--accent)' }}>
               {maskValue(
                 privacyMode,
                 `${ledgerStats.btcAcquired.toFixed(5)} BTC · ${ledgerStats.ethAcquired.toFixed(4)} ETH`
               )}
+            </div>
+            {ledgerStats.exercisedCount > 0 && (
+              <div
+                className="font-num text-[11px] mt-0.5"
+                style={{ color: ledgerStats.exercisedUnrealizedUsd >= 0 ? 'var(--positive)' : 'var(--negative)' }}
+              >
+                接幣浮盈虧 {fmtMoney(ledgerStats.exercisedUnrealizedUsd, { signed: true })}
+              </div>
+            )}
+          </div>
+
+          <div className="cws-elevated rounded-xl px-3 py-2.5">
+            <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+              策略真實健檢（息 + 接幣價差）
+            </div>
+            <div className="text-[11px] mt-0.5 leading-snug" style={{ color: 'var(--text-secondary)' }}>
+              {privacyMode ? '•••••' : ledgerStats.diagnosis}
             </div>
           </div>
         </div>
@@ -1941,7 +2078,7 @@ export default function DualInvestmentPanel({
             className="cws-elevated rounded-xl py-6 px-4 text-center text-xs"
             style={{ color: 'var(--text-muted)' }}
           >
-            尚無符合條件的雙幣紀錄。請先在上方決策看板點「一鍵套用並記錄本輪申購」或手動「記錄本輪申購」。
+            尚無符合條件的雙幣紀錄。請確認上方動態精度決策後點「一鍵套用並記錄本輪雙幣」。
           </div>
         ) : (
           <div className="space-y-2">
@@ -1949,6 +2086,17 @@ export default function DualInvestmentPanel({
               const isOpen = rec.outcome === 'open';
               const isInterest = rec.outcome === 'interest';
               const isExercised = rec.outcome === 'exercised';
+              const liveSpot =
+                Number(prices?.[rec.symbol]?.price) || fallbackPriceMap[rec.symbol] || 0;
+              const bufferPct =
+                isOpen && liveSpot > 0 && rec.targetPrice > 0
+                  ? ((liveSpot - rec.targetPrice) / rec.targetPrice) * 100
+                  : null;
+              const settleMatch = /^(\d{4}-\d{2}-\d{2})\s+16:00\s+CST/.exec(
+                String(rec.settlementTime || '')
+              );
+              const twapKey = settleMatch ? `${rec.symbol}:${settleMatch[1]}` : '';
+              const twapVerdict = isOpen && twapKey ? evaluateTwapSettlement(rec, twapMap[twapKey]) : null;
 
               return (
                 <div
@@ -1974,6 +2122,21 @@ export default function DualInvestmentPanel({
                       {isOpen && (
                         <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/35">
                           進行中
+                        </span>
+                      )}
+                      {isOpen && bufferPct !== null && (
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[11px] font-num font-semibold border ${
+                            bufferPct <= 0
+                              ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                              : bufferPct < 1.5
+                              ? 'bg-amber-500/15 text-amber-300 border-amber-500/35'
+                              : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
+                          }`}
+                        >
+                          {bufferPct <= 0
+                            ? `已跌穿行權線 (${bufferPct.toFixed(2)}%)`
+                            : `安全緩衝 +${bufferPct.toFixed(2)}%`}
                         </span>
                       )}
                       {isInterest && (
@@ -2012,19 +2175,18 @@ export default function DualInvestmentPanel({
                       )}
                       {isExercised && (
                         <span style={{ color: 'var(--accent)' }}>
-                          接幣 +
-                          {maskValue(
-                            privacyMode,
-                            `${formatQty(rec.symbol, rec.acquiredQty)} ${rec.symbol}`
-                          )}{' '}
-                          @ 等效{' '}
-                          {maskValue(
-                            privacyMode,
-                            formatPriceUsd(rec.symbol, rec.effectiveEntryPrice)
-                          )}
+                          接幣 +{maskValue(privacyMode, `${formatQty(rec.symbol, rec.acquiredQty)} ${rec.symbol}`)}{' '}
+                          @ 等效 {maskValue(privacyMode, formatPriceUsd(rec.symbol, rec.effectiveEntryPrice))}
                         </span>
                       )}
                     </div>
+
+                    {twapVerdict && (
+                      <div className="text-[11px] font-semibold flex items-center gap-1.5" style={{ color: twapVerdict.suggestedOutcome === 'exercised' ? '#38bdf8' : 'var(--positive)' }}>
+                        <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                        <span>{twapVerdict.label}（{twapVerdict.candleCount} 根 1m · {twapVerdict.provider}）</span>
+                      </div>
+                    )}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5 shrink-0">

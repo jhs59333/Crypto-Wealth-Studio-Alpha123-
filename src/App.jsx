@@ -764,12 +764,17 @@ export default function App() {
 
     if (needsRolloverEval || needsTargetDateSync || needsLiveUpgrade) {
       const prevCycleDate = auto.lastEvaluatedSettlementDate;
+      const allDualRecords = Array.isArray(dualState.records) ? dualState.records : [];
+      const openDualRecords = allDualRecords.filter((r) => r && r.outcome === 'open');
       const recommendation = computeDailyDualDecision({
         prices: livePrices,
         portfolio,
         radarEvents: RADAR_EVENTS,
         nowMs,
         ethUseDeepWater: Boolean(auto.ethUseDeepWater),
+        allowTier1DeepOverride: Boolean(auto.allowTier1DeepOverride),
+        openRecords: openDualRecords,
+        allRecords: allDualRecords,
         customAprs: {
           BTC: Number.isFinite(Number(dualState.btc?.aprPct))
             ? Number(dualState.btc.aprPct)
@@ -807,7 +812,13 @@ export default function App() {
 
       if (shouldNotifyRollover) {
         const title = `🤖 每日 16:00 雙幣自動判定完成（${slot.targetSettlementLabel} 結算）`;
-        const body = `${recommendation.regimeLabel}｜BTC 目標 $${recommendation.coins.BTC.strikePrice.toLocaleString('en-US')} / ETH 目標 $${recommendation.coins.ETH.strikePrice.toLocaleString('en-US')}`;
+        const btcText = recommendation.coins.BTC.isSkipped
+          ? 'BTC 觀望'
+          : `BTC $${recommendation.coins.BTC.strikePrice.toLocaleString('en-US')}`;
+        const ethText = recommendation.coins.ETH.isSkipped
+          ? 'ETH 觀望'
+          : `ETH $${recommendation.coins.ETH.strikePrice.toLocaleString('en-US')}`;
+        const body = `${recommendation.regimeLabel}｜${btcText} / ${ethText}`;
         const res = triggerDailyRolloverNotification({ title, body });
         if (!res.delivered) {
           setDualInvestBanner({

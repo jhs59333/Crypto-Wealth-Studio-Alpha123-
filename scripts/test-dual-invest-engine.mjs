@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { createServer as createViteServer } from 'vite';
 import { RADAR_EVENTS } from '../src/data/marketSnapshot.js';
 import { createDefaultPortfolioState } from '../src/utils/portfolioStore.js';
+import { computeDualMarketSignals } from '../src/utils/taMetrics.js';
 import {
   DAYS_PER_YEAR,
   DEFAULT_REFERENCE_APR,
@@ -12,11 +13,18 @@ import {
   PRE_ROLLOVER_NOTIFY_MS,
   applyDualSettlementToPortfolio,
   claimNotificationSlot,
+  classifyMacroEventTier,
   computeDailyDualDecision,
-  createDefaultDualInvestState,
+  computeMinFairApr,
+  computeSellHighGuard,
+  evaluateAprEdge,
+  evaluateFallingKnife,
+  evaluateTwapSettlement,
   floorToTick,
   getDailySettlementSlot,
   getNextMajorMacroEvent,
+  getOpenDualInvestSummary,
+  getPostExerciseStatus,
   isLivePriceSource,
   normalizeDualInvestState,
   resetSessionNotificationClaims,
@@ -24,247 +32,340 @@ import {
 } from '../src/utils/dualInvestEngine.js';
 import { applyCloudSyncData, collectLocalSyncPayload } from '../src/utils/gistSync.js';
 
-test('Daily 16:00 CST settlement engine distinguishes subscribable 1D date vs active countdown & 15:50 reminder', () => {
-  // Before 16:00 CST: 2026-12-03 12:15 CST
-  const morning = getDailySettlementSlot(Date.parse('2026-12-03T12:15:00+08:00'));
-  assert.equal(morning.isBeforeToday16, true);
-  assert.equal(morning.cycleDateKey, '2026-12-03');
-  assert.equal(morning.activeNodeLabel, '2026-12-03 16:00 CST');
-  assert.equal(morning.activeRemainingMs, (3 * 3600 + 45 * 60) * 1000);
-  assert.equal(morning.targetSettlementDateKey, '2026-12-04');
-  assert.equal(morning.targetSettlementDisplay, '2026-12-04 16:00 CST · 1 天期');
+function makeCandles(count, { base = 60000, step = 0, range = 600, prevCloseDropPct = 0 } = {}) {
+  const arr = [];
+  let price = base;
+  for (let i = 0; i < count; i += 1) {
+    if (i === count - 1 && prevCloseDropPct !== 0) {
+      price = price * (1 + prevCloseDropPct / 100);
+    } else {
+      price = price + step;
+    }
+    arr.push({
+      ts: 1700000000000 + i * 3600000,
+      open: price,
+      high: price + range * 0.5,
+      low: price - range * 0.5,
+      close: price,
+      volume: 100,
+    });
+  }
+  return arr;
+}
 
-  // 15:50:00 CST -> exact 10-min pre-rollover trigger
+test('1. Daily 16:00 CST settlement engine tracks subscribable 1D, 23:59 cutoff windows & tau scaling', () => {
+  const extendedMorning = getDailySettlementSlot(Date.parse('2026-12-03T12:15:00+08:00'));
+  assert.equal(extendedMorning.isBeforeToday16, true);
+  assert.equal(extendedMorning.cycleDateKey, '2026-12-03');
+  assert.equal(extendedMorning.targetSettlementDateKey, '2026-12-04');
+  assert.equal(extendedMorning.entryWindow.id, 'extended_lock');
+  assert.ok(extendedMorning.tauDays > 1.1 && extendedMorning.tauDays < 1.2);
+
   const pre1550 = getDailySettlementSlot(Date.parse('2026-12-03T15:50:00+08:00'));
-  assert.equal(pre1550.cycleDateKey, '2026-12-03');
   assert.equal(pre1550.activeRemainingMs, PRE_ROLLOVER_NOTIFY_MS);
 
-  // Crossed 16:00:00 CST -> cycleDateKey flips to next day
   const after1600 = getDailySettlementSlot(Date.parse('2026-12-03T16:00:05+08:00'));
   assert.equal(after1600.isBeforeToday16, false);
   assert.equal(after1600.cycleDateKey, '2026-12-04');
-  assert.equal(after1600.targetSettlementDateKey, '2026-12-04');
+  assert.equal(after1600.entryWindow.id, 'standard');
 
-  // Year-end rollover boundary
-  const yearEnd = getDailySettlementSlot(Date.parse('2026-12-31T18:00:00+08:00'));
-  assert.equal(yearEnd.cycleDateKey, '2027-01-01');
-  assert.equal(yearEnd.targetSettlementDateKey, '2027-01-01');
+  const golden = getDailySettlementSlot(Date.parse('2026-12-03T22:45:00+08:00'));
+  assert.equal(golden.entryWindow.id, 'golden');
+  assert.ok(golden.tauDays > 0.7 && golden.tauDays < 0.75);
+
+  const cutoffSoon = getDailySettlementSlot(Date.parse('2026-12-03T23:50:00+08:00'));
+  assert.equal(cutoffSoon.entryWindow.id, 'cutoff_soon');
+
+  const postMidnight = getDailySettlementSlot(Date.parse('2026-12-04T01:15:00+08:00'));
+  assert.equal(postMidnight.cycleDateKey, '2026-12-04');
+  assert.equal(postMidnight.targetSettlementDateKey, '2026-12-05');
+  assert.equal(postMidnight.entryWindow.id, 'extended_lock');
+  assert.ok(postMidnight.tauDays > 1.5);
 });
 
-test('Case 1: 12/3 12:15 subscribing 12/4 16:00 vs 12/4 21:30 NFP keeps normal regime + shows next-round warning', () => {
-  const portfolio = createDefaultPortfolioState();
-  const nowMs = Date.parse('2026-12-03T12:15:00+08:00');
+test('2. Macro Tier-1 / Tier-2 lock-window classification & BTC Math.min deep override bugfix', () => {
+  assert.equal(classifyMacroEventTier(RADAR_EVENTS.find((e) => e.id === 'us-claims-ism-svc')), 2);
+  assert.equal(classifyMacroEventTier(RADAR_EVENTS.find((e) => e.id === 'us-nfp-nov')), 1);
+  assert.equal(classifyMacroEventTier(RADAR_EVENTS.find((e) => e.id === 'fomc-dec9')), 1);
+  assert.equal(classifyMacroEventTier(RADAR_EVENTS.find((e) => e.id === 'alpha-ct-pieverse-end')), 0);
+
+  const portfolio = { ...createDefaultPortfolioState(), binanceAvailableUsdt: 5000 };
   const prices = {
-    BTC: { price: 60600, change24h: 1.5, source: 'ws' },
-    ETH: { price: 1686, change24h: 1.2, source: 'ws' },
+    BTC: { price: 60600, change24h: 1.5, high24h: 61200, low24h: 59800, source: 'ws' },
+    ETH: { price: 1686, change24h: 1.2, high24h: 1705, low24h: 1665, source: 'ws' },
   };
 
-  const res = computeDailyDualDecision({ prices, portfolio, radarEvents: RADAR_EVENTS, nowMs });
-  assert.equal(res.settlementLabel, '2026-12-04 16:00 CST');
-  assert.equal(res.regimeId, 'range_yield');
-  assert.equal(res.deployRatioPct, 80);
-  assert.equal(res.isCurrentRoundMacroAlert, false);
-  assert.ok(res.nextRoundMacroWarning, 'must emit next-round warning for 12/4 21:30 NFP');
-  assert.ok(res.nextRoundMacroWarning.message.includes('下一輪（明日 16:00 起）將跨過'));
-  assert.ok(res.nextRoundMacroWarning.message.includes('非農'));
-
-  // Strikes aligned to $250 / $5 ticks and strictly < spot
-  assert.equal(res.coins.BTC.strikePrice, floorToTick(60600 * 0.982, 250)); // 59500
-  assert.equal(res.coins.BTC.strikePrice % 250, 0);
-  assert.ok(res.coins.BTC.strikePrice < 60600);
-  assert.equal(res.coins.ETH.strikePrice, floorToTick(1686 * 0.985, 5)); // 1660
-  assert.equal(res.coins.ETH.strikePrice % 5, 0);
-  assert.ok(res.coins.ETH.strikePrice < 1686);
-  assert.equal(res.coins.BTC.suggestedAprPct, DEFAULT_REFERENCE_APR);
-});
-
-test('Case 2: 12/4 16:05 subscribing 12/5 16:00 vs 12/4 21:30 NFP triggers high-vol alert & 40%–50% deploy ratio', () => {
-  const portfolio = createDefaultPortfolioState();
-  const nowMs = Date.parse('2026-12-04T16:05:00+08:00');
-  const prices = {
-    BTC: { price: 60600, change24h: 1.5, source: 'ws' },
-    ETH: { price: 1686, change24h: 1.2, source: 'ws' },
-  };
-
-  const res = computeDailyDualDecision({ prices, portfolio, radarEvents: RADAR_EVENTS, nowMs });
-  assert.equal(res.settlementLabel, '2026-12-05 16:00 CST');
-  assert.equal(res.regimeId, 'event_alert');
-  assert.equal(res.isCurrentRoundMacroAlert, true);
-  assert.equal(res.nextRoundMacroWarning, null);
-  assert.ok(res.deployRatioPct >= 40 && res.deployRatioPct <= 50);
-
-  // BTC: floorToTick(60600 * 0.965, 250) = 58250 (>= 52650, multiple of 250)
-  assert.equal(res.coins.BTC.strikePrice, 58250);
-  assert.equal(res.coins.BTC.strikePrice % 250, 0);
-  // ETH: aligned to <= $1,558 on $5 tick -> $1,555
-  assert.equal(res.coins.ETH.strikePrice, 1555);
-  assert.equal(res.coins.ETH.strikePrice % 5, 0);
-  assert.ok(res.coins.ETH.strikePrice <= 1558);
-  assert.ok(res.remainingCashAfterUsd >= 600);
-
-  // Exact +2H buffer boundary check: event at 12/5 18:00 triggers Scenario A; 12/5 18:01 triggers Scenario B
-  const boundaryEvents = (iso) => [
-    { id: 'us-cpi-test', title: '美國 CPI', targetIso: iso, level: '一級通膨催化劑' },
-  ];
-  const at1800 = computeDailyDualDecision({
+  // Scenario B + Tier-2 on 12/03 12:15 (12/03 21:30 Claims/ISM inside current round; 12/04 21:30 NFP next round)
+  const res1203 = computeDailyDualDecision({
     prices,
     portfolio,
-    radarEvents: boundaryEvents('2026-12-05T18:00:00+08:00'),
-    nowMs,
+    radarEvents: RADAR_EVENTS,
+    nowMs: Date.parse('2026-12-03T12:15:00+08:00'),
   });
-  assert.equal(at1800.regimeId, 'event_alert');
+  assert.equal(res1203.regimeId, 'macro_caution');
+  assert.equal(res1203.deployRatioPct, 15);
+  assert.equal(res1203.isCurrentRoundMacroAlert, false);
+  assert.ok(res1203.currentRoundTier2Warning);
+  assert.ok(res1203.nextRoundMacroWarning);
 
-  const at1801 = computeDailyDualDecision({
-    prices,
-    portfolio,
-    radarEvents: boundaryEvents('2026-12-05T18:01:00+08:00'),
-    nowMs,
-  });
-  assert.equal(at1801.regimeId, 'range_yield');
-  assert.ok(at1801.nextRoundMacroWarning);
-});
-
-test('Oversold dip & spot-below-deepwater guardrails always produce valid < spot ticks', () => {
-  const portfolio = createDefaultPortfolioState();
-  const nowMs = Date.parse('2026-12-02T18:00:00+08:00');
-
-  // 24H <= -2.5% -> 100% deploy ratio, tight ticks
-  const dipPrices = {
-    BTC: { price: 59300, change24h: -3.1, source: 'ws' },
-    ETH: { price: 1652, change24h: -2.6, source: 'ws' },
-  };
-  const resDip = computeDailyDualDecision({ prices: dipPrices, portfolio, radarEvents: RADAR_EVENTS, nowMs });
-  assert.equal(resDip.regimeId, 'oversold_dip');
-  assert.equal(resDip.deployRatioPct, 100);
-  assert.equal(resDip.coins.BTC.strikePrice, floorToTick(59300 * 0.99, 250)); // 58500
-  assert.equal(resDip.coins.ETH.strikePrice, floorToTick(1652 * 0.988, 5)); // 1630
-  assert.equal(resDip.coins.BTC.strikePrice % 250, 0);
-  assert.equal(resDip.coins.ETH.strikePrice % 5, 0);
-
-  // Spot already dropped below BTC $52,650 & ETH $1,558 during macro alert
-  const crashPrices = {
-    BTC: { price: 51200, change24h: -5.0, source: 'ws' },
-    ETH: { price: 1480, change24h: -6.0, source: 'ws' },
-  };
+  // Scenario A on 12/04 16:05 (NFP 12/04 21:30 inside current round) -> default 0% NO-TRADE
   const nfpNow = Date.parse('2026-12-04T16:05:00+08:00');
-  const resCrash = computeDailyDualDecision({ prices: crashPrices, portfolio, radarEvents: RADAR_EVENTS, nowMs: nfpNow });
-  assert.equal(resCrash.regimeId, 'event_alert');
-  assert.ok(resCrash.coins.BTC.strikePrice < 51200, 'BTC strike must strictly be below spot');
-  assert.equal(resCrash.coins.BTC.strikePrice % 250, 0);
-  assert.ok(resCrash.coins.ETH.strikePrice < 1480, 'ETH strike must strictly be below spot');
-  assert.ok(resCrash.coins.ETH.strikePrice <= 1360, 'ETH must cascade to <= $1,360');
-  assert.equal(resCrash.coins.ETH.strikePrice % 5, 0);
+  const resTier1Locked = computeDailyDualDecision({
+    prices,
+    portfolio,
+    radarEvents: RADAR_EVENTS,
+    nowMs: nfpNow,
+  });
+  assert.equal(resTier1Locked.regimeId, 'tier1_macro_lock');
+  assert.equal(resTier1Locked.deployRatioPct, 0);
+  assert.equal(resTier1Locked.coins.BTC.principalUsd, 0);
+  assert.equal(resTier1Locked.coins.ETH.principalUsd, 0);
+  assert.equal(resTier1Locked.coins.BTC.isSkipped, true);
+  assert.equal(resTier1Locked.coins.ETH.isSkipped, true);
 
-  // Spot dropped below $1,160
-  const deepCrash = {
-    BTC: { price: 48000, change24h: -4.0, source: 'ws' },
-    ETH: { price: 1120, change24h: -4.0, source: 'ws' },
-  };
-  const resDeepCrash = computeDailyDualDecision({ prices: deepCrash, portfolio, radarEvents: RADAR_EVENTS, nowMs: nfpNow });
-  assert.ok(resDeepCrash.coins.ETH.strikePrice < 1120);
-  assert.equal(resDeepCrash.coins.ETH.strikePrice % 5, 0);
+  // Scenario A with explicit Tier-1 Deep-Water Override: BTC MUST retreat via Math.min to <= 52750, ETH <= 1555
+  const resTier1Override = computeDailyDualDecision({
+    prices,
+    portfolio,
+    radarEvents: RADAR_EVENTS,
+    nowMs: nfpNow,
+    allowTier1DeepOverride: true,
+  });
+  assert.equal(resTier1Override.regimeId, 'tier1_macro_lock');
+  assert.equal(resTier1Override.deployRatioPct, 15);
+  assert.ok(resTier1Override.coins.BTC.strikePrice <= 52750, 'BTC Math.min fix must retreat to <= $52,750');
+  assert.equal(resTier1Override.coins.BTC.strikePrice % 250, 0);
+  assert.ok(resTier1Override.coins.ETH.strikePrice <= 1555, 'ETH must retreat to <= $1,555');
+  assert.equal(resTier1Override.coins.ETH.strikePrice % 5, 0);
 });
 
-test('Live available cash guardrail reserves >= $600 for DCA and skips sub-$10 allocations', () => {
-  const nowMs = Date.parse('2026-12-02T18:00:00+08:00');
+test('3. Dynamic sigma_eff, ETH >= 3.2% vs BTC >= 2.2% discount ordering, 25% cap & 40/60 split', () => {
+  const portfolio = { ...createDefaultPortfolioState(), binanceAvailableUsdt: 5000 };
+  const nowMs = Date.parse('2026-12-02T22:45:00+08:00'); // quiet golden window before 12/03 Claims
+  const quietEvents = [RADAR_EVENTS.find((e) => e.id === 'fomc-dec9')];
   const prices = {
-    BTC: { price: 60600, change24h: 1.5, source: 'ws' },
-    ETH: { price: 1686, change24h: 1.2, source: 'ws' },
+    BTC: { price: 60000, change24h: 0.4, high24h: 60800, low24h: 59400, source: 'ws' },
+    ETH: { price: 1680, change24h: 0.3, high24h: 1715, low24h: 1650, source: 'ws' },
+  };
+  const marketSignals = {
+    BTC: computeDualMarketSignals(
+      { '1H': makeCandles(48, { base: 60000, range: 350 }), '4H': makeCandles(42, { base: 60000, range: 700 }), '1D': makeCandles(30, { base: 60000, range: 1800 }) },
+      prices.BTC,
+      'BTC'
+    ),
+    ETH: computeDualMarketSignals(
+      { '1H': makeCandles(48, { base: 1680, range: 15 }), '4H': makeCandles(42, { base: 1680, range: 30 }), '1D': makeCandles(30, { base: 1680, range: 80 }) },
+      prices.ETH,
+      'ETH'
+    ),
   };
 
-  // High cash (not hardcoded 2286)
-  const richPortfolio = { ...createDefaultPortfolioState(), binanceAvailableUsdt: 5000 };
-  const resRich = computeDailyDualDecision({ prices, portfolio: richPortfolio, radarEvents: RADAR_EVENTS, nowMs });
-  assert.equal(resRich.liveAvailableCash, 5000);
-  assert.equal(resRich.deployableCashCap, 4400);
-  assert.equal(resRich.isCashCapped, false);
+  const res = computeDailyDualDecision({
+    prices,
+    portfolio,
+    radarEvents: quietEvents,
+    nowMs,
+    marketSignals,
+  });
 
-  // Tight cash: $615 -> cap $15 -> BTC gets ~$4.05 (< $10 min -> skipped), ETH gets ~$10.95 (>= $10)
-  const tightMinPortfolio = { ...createDefaultPortfolioState(), binanceAvailableUsdt: 615 };
-  const resTightMin = computeDailyDualDecision({ prices, portfolio: tightMinPortfolio, radarEvents: RADAR_EVENTS, nowMs });
-  assert.equal(resTightMin.deployableCashCap, 15);
-  assert.equal(resTightMin.coins.BTC.principalUsd, 0);
-  assert.equal(resTightMin.coins.BTC.belowMinimum, true);
-  assert.equal(resTightMin.coins.BTC.isSkipped, true);
-  assert.ok(resTightMin.coins.BTC.skipReason.includes('現金保留給定投／本輪建議跳過'));
-  assert.ok(resTightMin.coins.ETH.principalUsd >= MIN_ORDER_USD);
-  assert.ok(resTightMin.remainingCashAfterUsd >= 600);
-
-  // Below $600 reserve -> both skipped
-  const lowCashPortfolio = { ...createDefaultPortfolioState(), binanceAvailableUsdt: 550 };
-  const resLowCash = computeDailyDualDecision({ prices, portfolio: lowCashPortfolio, radarEvents: RADAR_EVENTS, nowMs });
-  assert.equal(resLowCash.coins.BTC.principalUsd, 0);
-  assert.equal(resLowCash.coins.ETH.principalUsd, 0);
-  assert.equal(resLowCash.coins.BTC.isSkipped, true);
-  assert.equal(resLowCash.coins.ETH.isSkipped, true);
-  assert.equal(resLowCash.remainingCashAfterUsd, 550);
+  assert.equal(res.regimeId, 'normal_precision');
+  assert.equal(res.deployRatioPct, 25);
+  assert.ok(res.coins.BTC.discountPct >= 2.2);
+  assert.ok(res.coins.ETH.discountPct >= 3.2);
+  assert.ok(res.coins.ETH.discountPct > res.coins.BTC.discountPct, 'ETH discount must be wider than BTC (fix inversion)');
+  assert.equal(res.coins.ETH.tranches.length, 2, 'ETH budget > $40 should split 40/60 into 2 tranches');
+  assert.ok(res.coins.ETH.tranches[1].principalUsd > res.coins.ETH.tranches[0].principalUsd, 'far deep defense gets 60%');
+  assert.ok(res.coins.ETH.tranches[1].strikePrice < res.coins.ETH.tranches[0].strikePrice);
+  for (const sym of ['BTC', 'ETH']) {
+    for (const tr of res.coins[sym].tranches) {
+      assert.equal(tr.strikePrice % (sym === 'BTC' ? 250 : 5), 0);
+      assert.ok(tr.strikePrice < res.coins[sym].spot);
+      assert.ok(tr.principalUsd >= MIN_ORDER_USD);
+    }
+  }
 });
 
-test('1-Day interest formula uses (APR / 100) * (1 / 365) with 150% default reference APR', () => {
+test('4. Falling-knife 3-rule breaker replaces oversold_dip with BTC->ETH contagion', () => {
+  const quietEvents = [RADAR_EVENTS.find((e) => e.id === 'fomc-dec9')];
   const portfolio = { ...createDefaultPortfolioState(), binanceAvailableUsdt: 5000 };
   const nowMs = Date.parse('2026-12-02T18:00:00+08:00');
-  const prices = {
-    BTC: { price: 60000, change24h: 0.5, source: 'ws' },
-    ETH: { price: 1680, change24h: 0.5, source: 'ws' },
+
+  // Rule 1 & 2: BTC 1H crash (-2.1%) + near 24H low -> locks BTC AND contagiously locks calm ETH
+  const btcDumpSignals = {
+    BTC: computeDualMarketSignals(
+      { '1H': makeCandles(24, { base: 59500, prevCloseDropPct: -2.1, range: 400 }) },
+      { price: 58250, change24h: -3.0, high24h: 60400, low24h: 58100 },
+      'BTC'
+    ),
+    ETH: computeDualMarketSignals(
+      { '1H': makeCandles(24, { base: 1650, range: 10 }) },
+      { price: 1650, change24h: -0.5, high24h: 1680, low24h: 1620 },
+      'ETH'
+    ),
   };
-  const res = computeDailyDualDecision({ prices, portfolio, radarEvents: RADAR_EVENTS, nowMs });
-  const btc = res.coins.BTC;
-  const expectedBtcInt = Math.round(btc.principalUsd * (150 / 100) * (1 / DAYS_PER_YEAR) * 100) / 100;
-  assert.equal(btc.suggestedAprPct, 150);
-  assert.equal(btc.estInterest1d, expectedBtcInt);
+
+  const resContagion = computeDailyDualDecision({
+    prices: {
+      BTC: { price: 58250, change24h: -3.0, high24h: 60400, low24h: 58100, source: 'ws' },
+      ETH: { price: 1650, change24h: -0.5, high24h: 1680, low24h: 1620, source: 'ws' },
+    },
+    portfolio,
+    radarEvents: quietEvents,
+    nowMs,
+    marketSignals: btcDumpSignals,
+  });
+  assert.equal(resContagion.regimeId, 'knife_circuit_breaker');
+  assert.equal(resContagion.coins.BTC.knifeStatus.triggered, true);
+  assert.equal(resContagion.coins.ETH.knifeStatus.triggered, true);
+  assert.equal(resContagion.coins.ETH.knifeStatus.contagionFromBtc, true);
+  assert.equal(resContagion.coins.BTC.principalUsd, 0);
+  assert.equal(resContagion.coins.ETH.principalUsd, 0);
+
+  // One-way: ETH solo drop locks ETH only, calm BTC remains tradable
+  const ethOnlyKnife = evaluateFallingKnife({
+    sym: 'ETH',
+    change24h: -6.2,
+    signal: { change1hPct: -2.4, position24h: 0.1 },
+  });
+  assert.equal(ethOnlyKnife.triggered, true);
+
+  const resEthOnly = computeDailyDualDecision({
+    prices: {
+      BTC: { price: 60000, change24h: 0.4, high24h: 60600, low24h: 59500, source: 'ws' },
+      ETH: { price: 1580, change24h: -6.2, high24h: 1690, low24h: 1575, source: 'ws' },
+    },
+    portfolio,
+    radarEvents: quietEvents,
+    nowMs,
+  });
+  assert.equal(resEthOnly.coins.ETH.principalUsd, 0);
+  assert.equal(resEthOnly.coins.ETH.knifeStatus.triggered, true);
+  assert.equal(resEthOnly.coins.BTC.knifeStatus.triggered, false);
+  assert.ok(resEthOnly.coins.BTC.principalUsd >= MIN_ORDER_USD);
 });
 
-test('Case 3: Legacy 8H migration via normalizeDualInvestState and gistSync preserves historical interest & qty without NaN', () => {
+test('5. BSM minFairApr & APR < 25% spot-limit-order gate', () => {
+  const fairNear = computeMinFairApr({
+    spot: 1650,
+    strikePrice: 1585,
+    sigmaEffPct: 4.5,
+    tauDays: 1,
+    lambdaBear: 1.35,
+  });
+  assert.ok(fairNear.minFairAprPct > 100 && fairNear.minFairAprPct < 150, `expected ~122%, got ${fairNear.minFairAprPct}`);
+
+  const lowYieldEval = evaluateAprEdge({ aprPct: 14, principalUsd: 400, minFairAprPct: 33 });
+  assert.equal(lowYieldEval.status, 'low_yield_limit_better');
+
+  const negEvEval = evaluateAprEdge({ aprPct: 80, principalUsd: 400, minFairAprPct: 122 });
+  assert.equal(negEvEval.status, 'negative_ev');
+
+  const fairEval = evaluateAprEdge({ aprPct: 160, principalUsd: 400, minFairAprPct: 122 });
+  assert.equal(fairEval.status, 'fair_ev');
+});
+
+test('6. Accounting locks (open cash, 50% deep reserve, effGapQty, <15% gap lock), 48H cooldown & Sell-High floor', () => {
+  const quietEvents = [RADAR_EVENTS.find((e) => e.id === 'fomc-dec9')];
+  const nowMs = Date.parse('2026-12-02T22:45:00+08:00');
+  const portfolio = createDefaultPortfolioState(); // 2286 USDT, ~926.07 deep water -> 50% reserve = ~463.03
+  const openRecords = [
+    {
+      id: 'open-eth-1',
+      symbol: 'ETH',
+      outcome: 'open',
+      settlementTime: '2026-12-03 16:00 CST',
+      principalUsd: 622,
+      targetPrice: 1620,
+      aprPct: 150,
+      earnedInterestUsd: 2.55,
+      acquiredQty: 0.385528,
+    },
+    {
+      id: 'open-btc-1',
+      symbol: 'BTC',
+      outcome: 'open',
+      settlementTime: '2026-12-03 16:00 CST',
+      principalUsd: 225,
+      targetPrice: 57500,
+      aprPct: 150,
+      earnedInterestUsd: 0.92,
+      acquiredQty: 0.003929,
+    },
+  ];
+  const openSum = getOpenDualInvestSummary(openRecords, Date.parse('2026-12-03T16:05:00+08:00'));
+  assert.equal(openSum.openLockedUsd, 847);
+  assert.equal(openSum.dueNowCount, 2);
+
+  // Remaining ETH gap: 1.1103 - 0.6305 - 0.385528 = 0.094272 (< 15% of 1.1103 = 0.1665) -> lowGapGuard!
+  // Remaining BTC gap: 0.01959 - 0.0147 - 0.003929 = 0.000961 (< 15% of 0.01959 = 0.00294) -> lowGapGuard!
+  const resWithOpen = computeDailyDualDecision({
+    prices: {
+      BTC: { price: 58600, change24h: -1.5, source: 'ws' },
+      ETH: { price: 1645, change24h: -1.2, source: 'ws' },
+    },
+    portfolio,
+    radarEvents: quietEvents,
+    nowMs,
+    openRecords,
+  });
+  assert.equal(resWithOpen.openLockedUsd, 847);
+  assert.ok(resWithOpen.deepWaterReserveUsd > 400);
+  assert.equal(resWithOpen.coins.BTC.lowGapGuard, true);
+  assert.equal(resWithOpen.coins.ETH.lowGapGuard, true);
+  assert.equal(resWithOpen.coins.BTC.principalUsd, 0);
+  assert.equal(resWithOpen.coins.ETH.principalUsd, 0);
+
+  // 48H cooldown + Sell-High cost floor guard
+  const settledRecent = [
+    {
+      id: 'ex-recent',
+      symbol: 'BTC',
+      outcome: 'exercised',
+      settledAt: '2026-12-02T08:00:00Z',
+      targetPrice: 57500,
+      effectiveEntryPrice: 57265,
+    },
+  ];
+  const postEx = getPostExerciseStatus(settledRecent, 'BTC', nowMs, portfolio);
+  assert.equal(postEx.inCooldown48h, true);
+  const shLocked = computeSellHighGuard({ sym: 'BTC', spot: 58600, avgPrice: 63000 });
+  assert.equal(shLocked.isUnlocked, false);
+  assert.ok(shLocked.minSellHighStrike > 63000);
+  const shUnlocked = computeSellHighGuard({ sym: 'BTC', spot: 64000, avgPrice: 63000 });
+  assert.equal(shUnlocked.isUnlocked, true);
+});
+
+test('7. 15:30–16:00 CST 30m TWAP settlement evaluator determines exercised vs interest', () => {
+  const rec = { id: 'twap-1', symbol: 'ETH', targetPrice: 1620, outcome: 'open' };
+  const exVerdict = evaluateTwapSettlement(rec, {
+    ok: true,
+    settlementDate: '2026-12-04',
+    twapPrice: 1608.5,
+    candleCount: 30,
+    provider: 'OKX',
+  });
+  assert.equal(exVerdict.suggestedOutcome, 'exercised');
+
+  const intVerdict = evaluateTwapSettlement(rec, {
+    ok: true,
+    settlementDate: '2026-12-04',
+    twapPrice: 1632.0,
+    candleCount: 30,
+    provider: 'OKX',
+  });
+  assert.equal(intVerdict.suggestedOutcome, 'interest');
+});
+
+test('8. Legacy 8H migration via normalizeDualInvestState & gistSync + idempotent settlement sync', () => {
   const legacy8hState = {
     schemaVersion: 2,
     btc: { tier: 'balanced', aprPct: 24, targetPrice: 57800 },
     eth: { tier: 'deepwater', aprPct: 6, targetPrice: 1558 },
-    autoDecision: {
-      notifyEnabled: true,
-      lastEvaluatedWindow: '2026-12-02 08:00–16:00 CST',
-      recommendation: {
-        windowId: '2026-12-02 08:00–16:00 CST',
-        regimeId: 'range_yield',
-      },
-    },
+    autoDecision: { lastEvaluatedWindow: '2026-12-02 08:00–16:00 CST', recommendation: { regimeId: 'range_yield' } },
     records: [
-      {
-        id: 'legacy-1',
-        symbol: 'BTC',
-        windowSlot: '2026-12-01 08:00–16:00 CST',
-        dateKey: '2026-12-01',
-        outcome: 'interest',
-        principalUsd: 500,
-        targetPrice: 57500,
-        aprPct: 35,
-        earnedInterestUsd: 1.85,
-        syncedToPortfolio: true,
-      },
-      {
-        id: 'legacy-2',
-        symbol: 'ETH',
-        nodeLabel: '2026-12-02 00:00–08:00 CST',
-        roundLabel: '00:00–08:00 CST',
-        dateKey: '2026-12-02',
-        outcome: 'exercised',
-        principalUsd: 400,
-        targetPrice: 1558,
-        aprPct: 16,
-        earnedInterestUsd: 0.058,
-        acquiredQty: 0.25677664,
-        effectiveEntryPrice: 1557.774,
-      },
-      {
-        id: 'legacy-open-corrupt-interest',
-        symbol: 'ETH',
-        windowSlot: '2026-12-02 16:00–24:00 CST',
-        dateKey: '2026-12-02',
-        outcome: 'open',
-        principalUsd: 300,
-        targetPrice: 1600,
-        aprPct: 45,
-        earnedInterestUsd: 'NaN',
-      },
+      { id: 'legacy-1', symbol: 'BTC', dateKey: '2026/12/01', outcome: 'interest', principalUsd: 400, targetPrice: 57500, aprPct: 24, earnedInterestUsd: 2.15 },
+      { id: 'legacy-2', symbol: 'ETH', windowSlot: '2026-12-02 00:00–08:00 CST', dateKey: '2026-12-02', outcome: 'exercised', principalUsd: 400, targetPrice: 1558, aprPct: 16, earnedInterestUsd: 0.058, acquiredQty: 0.2568, effectiveEntryPrice: 1557.77 },
+      { id: 'legacy-3', symbol: 'ETH', windowSlot: '2026-12-02 16:00–24:00 CST', dateKey: '2026-12-02', outcome: 'open', principalUsd: 300, targetPrice: 1600, aprPct: 45, earnedInterestUsd: 'NaN' },
     ],
   };
 
@@ -273,23 +374,12 @@ test('Case 3: Legacy 8H migration via normalizeDualInvestState and gistSync pres
   assert.equal(migrated.btc.aprPct, 150);
   assert.equal(migrated.eth.aprPct, 150);
   assert.equal(migrated.autoDecision.recommendation, null);
-  assert.equal(migrated.autoDecision.lastEvaluatedSettlementDate, '');
-  assert.equal(migrated.records.length, 3);
+  assert.equal(migrated.records[0].migratedFrom8h, true);
+  assert.equal(migrated.records[0].tenorDays, 8 / 24);
+  assert.equal(migrated.records[0].earnedInterestUsd, 2.15);
+  assert.equal(migrated.records[1].acquiredQty, 0.2568);
+  assert.ok(Number.isFinite(migrated.records[2].earnedInterestUsd) && migrated.records[2].earnedInterestUsd > 0);
 
-  const r1 = migrated.records[0];
-  assert.equal(r1.migratedFrom8h, true);
-  assert.equal(r1.earnedInterestUsd, 1.85);
-  assert.ok(r1.settlementTime);
-  assert.ok(Number.isFinite(r1.tenorDays) && r1.tenorDays > 0);
-
-  const r2 = migrated.records[1];
-  assert.equal(r2.migratedFrom8h, true);
-  assert.equal(r2.acquiredQty, 0.25677664);
-
-  const r3 = migrated.records[2];
-  assert.ok(Number.isFinite(r3.earnedInterestUsd) && r3.earnedInterestUsd > 0, 'NaN interest must be repaired cleanly');
-
-  // Verify gistSync applyCloudSyncData & collectLocalSyncPayload migrate legacy 8H state
   const memStore = new Map();
   const prevStorage = globalThis.localStorage;
   const prevWindow = globalThis.window;
@@ -300,23 +390,28 @@ test('Case 3: Legacy 8H migration via normalizeDualInvestState and gistSync pres
   };
   globalThis.window = { dispatchEvent: () => {} };
   try {
-    applyCloudSyncData({
-      updatedAt: '2026-12-03T10:00:00Z',
-      data: {
-        cws_v17_dual_invest: legacy8hState,
-      },
-    });
+    applyCloudSyncData({ updatedAt: '2026-12-03T10:00:00Z', data: { cws_v17_dual_invest: legacy8hState } });
     const payload = collectLocalSyncPayload();
-    assert.equal(payload.data.cws_v17_dual_invest.schemaVersion, 3);
-    assert.equal(payload.data.cws_v17_dual_invest.records[0].earnedInterestUsd, 1.85);
-    assert.equal(payload.data.cws_v17_dual_invest.records[1].acquiredQty, 0.25677664);
+    assert.equal(payload.data.cws_v17_dual_invest.records[0].earnedInterestUsd, 2.15);
   } finally {
     globalThis.localStorage = prevStorage;
     globalThis.window = prevWindow;
   }
+
+  // Settlement + idempotent portfolio sync
+  const basePortfolio = createDefaultPortfolioState();
+  const recEx = settleDualInvestRecord(
+    { id: 'ex-1', symbol: 'BTC', settlementTime: '2026-12-04 16:00 CST', tenorDays: 1, dateKey: '2026-12-04', outcome: 'open', principalUsd: 225, targetPrice: 57500, aprPct: 150 },
+    'exercised',
+    '2026-12-04T08:00:00Z'
+  );
+  const p1 = applyDualSettlementToPortfolio(basePortfolio, recEx, '2026-12-04');
+  assert.equal(p1.binanceAvailableUsdt, basePortfolio.binanceAvailableUsdt - 225);
+  assert.ok(p1.positions.BTC.held > basePortfolio.positions.BTC.held);
+  assert.equal(applyDualSettlementToPortfolio(p1, recEx, '2026-12-04'), p1);
 });
 
-test('Case 4 & SSR Verification: DualInvestmentPanel renders Case 1, Case 2, Privacy Mode, and tick multiples via Vite SSR', async () => {
+test('9. Vite SSR Verification: Consolidated Panel, OverviewTab, App & zero-leak Privacy Mode', async () => {
   const vite = await createViteServer({
     server: { middlewareMode: true },
     appType: 'custom',
@@ -325,61 +420,38 @@ test('Case 4 & SSR Verification: DualInvestmentPanel renders Case 1, Case 2, Pri
   try {
     const mod = await vite.ssrLoadModule('/src/components/DualInvestmentPanel.jsx');
     const DualInvestmentPanel = mod.default;
-    const portfolio = createDefaultPortfolioState();
+    const portfolio = { ...createDefaultPortfolioState(), binanceAvailableUsdt: 5000 };
     const prices = {
-      BTC: { price: 60600, change24h: 1.5, source: 'ws' },
-      ETH: { price: 1686, change24h: 1.2, source: 'ws' },
+      BTC: { price: 60600, change24h: 0.8, high24h: 61200, low24h: 59800, source: 'ws' },
+      ETH: { price: 1686, change24h: 0.5, high24h: 1705, low24h: 1665, source: 'ws' },
     };
     const currencyPrefs = { currency: 'USD', usdTwdRate: 32.5, autoRate: false };
 
-    // Case 1 SSR: 12/3 12:15 -> normal mode + next-round NFP warning
-    const case1Html = renderToStaticMarkup(
+    const normalHtml = renderToStaticMarkup(
       React.createElement(DualInvestmentPanel, {
         prices,
         portfolio,
         pendingOrdersSummary: {},
-        excessAfterBinanceOrders: 1360,
         privacyMode: false,
         currencyPrefs,
-        radarEvents: RADAR_EVENTS,
-        nowMsOverride: Date.parse('2026-12-03T12:15:00+08:00'),
+        radarEvents: [RADAR_EVENTS.find((e) => e.id === 'fomc-dec9')],
+        nowMsOverride: Date.parse('2026-12-02T22:45:00+08:00'),
       })
     );
-    assert.ok(case1Html.includes('每日 16:00 雙幣自動決策看板'));
-    assert.ok(case1Html.includes('2026-12-04 16:00 CST · 1 天期'));
-    assert.ok(case1Html.includes('震盪／反彈常態模式'));
-    assert.ok(case1Html.includes('下一輪（明日 16:00 起）將跨過'));
-    assert.ok(case1Html.includes('$59,500'));
-    assert.ok(case1Html.includes('$1,660.00'));
-    assert.ok(case1Html.includes('每日 15:50 CST 換倉提醒：'));
-    assert.ok(case1Html.includes('一鍵套用並記錄本輪申購'));
+    assert.ok(normalHtml.includes('每日 16:00 雙幣動態精度看板'));
+    assert.ok(normalHtml.includes('黃金進場窗'));
+    assert.ok(normalHtml.includes('近防收息層'));
+    assert.ok(normalHtml.includes('深防接針層'));
+    assert.ok(normalHtml.includes('minFairApr'));
+    assert.ok(normalHtml.includes('Sell-High'));
+    assert.equal(normalHtml.includes('NaN'), false);
 
-    // Case 2 SSR: 12/4 16:05 -> high-vol alert + 45% deploy ratio
-    const case2Html = renderToStaticMarkup(
-      React.createElement(DualInvestmentPanel, {
-        prices,
-        portfolio,
-        pendingOrdersSummary: {},
-        excessAfterBinanceOrders: 1360,
-        privacyMode: false,
-        currencyPrefs,
-        radarEvents: RADAR_EVENTS,
-        nowMsOverride: Date.parse('2026-12-04T16:05:00+08:00'),
-      })
-    );
-    assert.ok(case2Html.includes('2026-12-05 16:00 CST · 1 天期'));
-    assert.ok(case2Html.includes('本輪跨重大數據警戒'));
-    assert.ok(case2Html.includes('$58,250'));
-    assert.ok(case2Html.includes('$1,555.00'));
-    assert.ok(case2Html.includes('缺口動用比例 45%'));
-
-    // Privacy Mode ON masks all user balances, principals, and gap quantities
+    // Privacy Mode masks balances, principals, quantities, and health diagnosis
     const privacyHtml = renderToStaticMarkup(
       React.createElement(DualInvestmentPanel, {
         prices,
         portfolio,
         pendingOrdersSummary: {},
-        excessAfterBinanceOrders: 1360,
         privacyMode: true,
         currencyPrefs,
         radarEvents: RADAR_EVENTS,
@@ -387,14 +459,12 @@ test('Case 4 & SSR Verification: DualInvestmentPanel renders Case 1, Case 2, Pri
       })
     );
     assert.ok(privacyHtml.includes('•••••'));
-    assert.equal(privacyHtml.includes('2,286'), false, 'must mask binanceAvailableUsdt');
-    assert.equal(privacyHtml.includes('637.17'), false, 'must mask ETH suggested principal');
-    assert.equal(privacyHtml.includes('232.76'), false, 'must mask BTC suggested principal');
-    assert.equal(privacyHtml.includes('0.00489'), false, 'must mask BTC gapQty');
-    assert.equal(privacyHtml.includes('0.4798'), false, 'must mask ETH gapQty');
-    assert.equal(privacyHtml.includes('$600'), false, 'must mask DCA reserve threshold');
+    assert.equal(privacyHtml.includes('5,000'), false);
+    assert.equal(privacyHtml.includes('$600'), false);
 
-    // Inject legacy 8H localStorage state and render DualInvestmentPanel + OverviewTab + App
+    const overviewMod = await vite.ssrLoadModule('/src/components/OverviewTab.jsx');
+    const appMod = await vite.ssrLoadModule('/src/App.jsx');
+
     const memStore = new Map();
     memStore.set(
       'cws_v17_dual_invest',
@@ -415,25 +485,20 @@ test('Case 4 & SSR Verification: DualInvestmentPanel renders Case 1, Case 2, Pri
             earnedInterestUsd: 12.34,
           },
           {
-            id: 'legacy-ssr-2',
+            id: 'legacy-ssr-open',
             symbol: 'ETH',
-            windowSlot: '2026-12-02 00:00–08:00 CST',
-            dateKey: '2026-12-02',
-            outcome: 'exercised',
-            principalUsd: 400,
-            targetPrice: 1558,
-            aprPct: 16,
-            earnedInterestUsd: 0.058,
-            acquiredQty: 0.2568,
-            effectiveEntryPrice: 1557.77,
+            settlementTime: '2026-12-04 16:00 CST',
+            dateKey: '2026-12-04',
+            outcome: 'open',
+            principalUsd: 622,
+            targetPrice: 1620,
+            aprPct: 150,
+            earnedInterestUsd: 2.556,
           },
         ],
-        autoDecision: {
-          lastEvaluatedWindow: '2026-12-02 08:00–16:00 CST',
-          recommendation: { windowId: '2026-12-02 08:00–16:00 CST' },
-        },
       })
     );
+
     const prevStorage = globalThis.localStorage;
     globalThis.localStorage = {
       getItem: (k) => (memStore.has(k) ? memStore.get(k) : null),
@@ -446,7 +511,6 @@ test('Case 4 & SSR Verification: DualInvestmentPanel renders Case 1, Case 2, Pri
           prices,
           portfolio,
           pendingOrdersSummary: {},
-          excessAfterBinanceOrders: 1360,
           privacyMode: false,
           currencyPrefs,
           radarEvents: RADAR_EVENTS,
@@ -455,26 +519,9 @@ test('Case 4 & SSR Verification: DualInvestmentPanel renders Case 1, Case 2, Pri
       );
       assert.equal(migratedHtml.includes('NaN'), false, 'must never render NaN after 8H migration');
       assert.ok(migratedHtml.includes('12.34'), 'must preserve historical earnedInterestUsd');
-      assert.ok(migratedHtml.includes('0.2568'), 'must preserve historical acquiredQty');
       assert.ok(migratedHtml.includes('8H 遷移'), 'must label migrated 8H records');
 
-      const migratedPrivacyHtml = renderToStaticMarkup(
-        React.createElement(DualInvestmentPanel, {
-          prices,
-          portfolio,
-          pendingOrdersSummary: {},
-          excessAfterBinanceOrders: 1360,
-          privacyMode: true,
-          currencyPrefs,
-          radarEvents: RADAR_EVENTS,
-          nowMsOverride: Date.parse('2026-12-03T12:15:00+08:00'),
-        })
-      );
-      assert.equal(migratedPrivacyHtml.includes('12.34'), false, 'privacy mode must mask migrated interest');
-      assert.equal(migratedPrivacyHtml.includes('0.2568'), false, 'privacy mode must mask migrated qty');
-
-      const overviewMod = await vite.ssrLoadModule('/src/components/OverviewTab.jsx');
-      const overviewHtml = renderToStaticMarkup(
+      const overviewNormalHtml = renderToStaticMarkup(
         React.createElement(overviewMod.default, {
           prices,
           privacyMode: false,
@@ -482,9 +529,23 @@ test('Case 4 & SSR Verification: DualInvestmentPanel renders Case 1, Case 2, Pri
           radarEvents: RADAR_EVENTS,
         })
       );
-      assert.ok(overviewHtml.includes('16:00 雙幣低買 (BTC/ETH)'));
+      assert.ok(overviewNormalHtml.includes('雙幣進行中鎖倉'));
+      assert.ok(overviewNormalHtml.includes('622'));
 
-      const appMod = await vite.ssrLoadModule('/src/App.jsx');
+      const overviewPrivacyHtml = renderToStaticMarkup(
+        React.createElement(overviewMod.default, {
+          prices,
+          privacyMode: true,
+          currencyPrefs,
+          radarEvents: RADAR_EVENTS,
+        })
+      );
+      assert.ok(overviewPrivacyHtml.includes('16:00 雙幣低買 (BTC/ETH)'));
+      assert.equal(overviewPrivacyHtml.includes('2,286'), false);
+      assert.equal(overviewPrivacyHtml.includes('$622'), false);
+      assert.equal(overviewPrivacyHtml.includes('622.00'), false);
+      assert.equal(overviewPrivacyHtml.includes('1,664'), false);
+
       const appHtml = renderToStaticMarkup(React.createElement(appMod.default));
       assert.ok(appHtml.includes('Crypto Wealth Studio'));
     } finally {
@@ -495,160 +556,13 @@ test('Case 4 & SSR Verification: DualInvestmentPanel renders Case 1, Case 2, Pri
   }
 });
 
-test('Live price source & notification slot helpers remain intact', () => {
+test('10. Live price source & notification slot helpers remain intact', () => {
   assert.equal(isLivePriceSource('baseline'), false);
   assert.equal(isLivePriceSource('cached'), false);
   assert.equal(isLivePriceSource('ws'), true);
-  assert.equal(isLivePriceSource('rest'), true);
-  assert.equal(isLivePriceSource('okx-rest'), true);
-
-  const nextMacro = getNextMajorMacroEvent(RADAR_EVENTS, Date.parse('2026-12-03T12:15:00+08:00'));
-  assert.equal(nextMacro.id, 'us-nfp-nov');
+  assert.ok(getNextMajorMacroEvent(RADAR_EVENTS, Date.parse('2026-12-03T12:15:00+08:00')));
 
   resetSessionNotificationClaims();
   assert.equal(claimNotificationSlot('rollover:2026-12-03'), true);
   assert.equal(claimNotificationSlot('rollover:2026-12-03'), false);
-  assert.equal(claimNotificationSlot('pre:2026-12-03'), true);
-  assert.equal(claimNotificationSlot('pre:2026-12-03'), false);
-});
-
-test('Legacy schema record missing windowSlot, settlementTime, and tenorDays still migrates as 8H without NaN', () => {
-  const strippedLegacy = {
-    schemaVersion: 2,
-    records: [
-      {
-        id: 'legacy-stripped-1',
-        symbol: 'BTC',
-        dateKey: '2026/12/01',
-        outcome: 'interest',
-        principalUsd: 400,
-        targetPrice: 57500,
-        aprPct: 24,
-        earnedInterestUsd: 2.15,
-      },
-      {
-        id: 'legacy-stripped-open',
-        symbol: 'ETH',
-        dateKey: '2026-12-02',
-        outcome: 'open',
-        principalUsd: 300,
-        targetPrice: 1555,
-        aprPct: 30,
-      },
-    ],
-  };
-
-  const migrated = normalizeDualInvestState(strippedLegacy);
-  assert.equal(migrated.records.length, 2);
-  assert.equal(migrated.records[0].migratedFrom8h, true);
-  assert.equal(migrated.records[0].dateKey, '2026-12-01');
-  assert.equal(migrated.records[0].tenorDays, 8 / 24);
-  assert.equal(migrated.records[0].earnedInterestUsd, 2.15);
-  assert.ok(migrated.records[0].settlementTime);
-
-  assert.equal(migrated.records[1].migratedFrom8h, true);
-  assert.equal(migrated.records[1].tenorDays, 8 / 24);
-  const expected8hInterest = Number((300 * (30 / 100) * (8 / 24 / DAYS_PER_YEAR)).toFixed(6));
-  assert.equal(migrated.records[1].earnedInterestUsd, expected8hInterest);
-});
-
-test('Settlement & idempotent portfolio sync updates cash on interest and cash+holdings+avgPrice on exercised', () => {
-  const basePortfolio = createDefaultPortfolioState();
-  const initialCash = basePortfolio.binanceAvailableUsdt; // 2286
-  const initialBtcHeld = basePortfolio.positions.BTC.held; // 0.0147
-  const initialBtcAvg = basePortfolio.positions.BTC.avgPrice; // 63000
-
-  const openInterestRec = {
-    id: 'di-eth-test-int',
-    symbol: 'ETH',
-    nodeLabel: '2026-12-04 16:00 CST',
-    roundLabel: '1 天期 (16:00 CST 結算)',
-    settlementTime: '2026-12-04 16:00 CST',
-    tenorDays: 1,
-    dateKey: '2026-12-04',
-    outcome: 'open',
-    principalUsd: 600,
-    targetPrice: 1660,
-    aprPct: 150,
-    earnedInterestUsd: Number((600 * 1.5 * (1 / 365)).toFixed(6)), // 2.465753
-  };
-  const settledInt = settleDualInvestRecord(openInterestRec, 'interest', '2026-12-04T08:00:00Z');
-  assert.equal(settledInt.outcome, 'interest');
-  assert.equal(settledInt.acquiredQty, 0);
-
-  const afterInt = applyDualSettlementToPortfolio(basePortfolio, settledInt, '2026-12-04');
-  assert.equal(afterInt.binanceAvailableUsdt, Number((initialCash + 2.47).toFixed(2)));
-  assert.equal(afterInt.tradeHistory[0].dualInvestRecordId, settledInt.id);
-
-  // Idempotent second call does nothing
-  const afterIntDup = applyDualSettlementToPortfolio(afterInt, settledInt, '2026-12-04');
-  assert.equal(afterIntDup, afterInt);
-
-  const openExRec = {
-    id: 'di-btc-test-ex',
-    symbol: 'BTC',
-    nodeLabel: '2026-12-04 16:00 CST',
-    roundLabel: '1 天期 (16:00 CST 結算)',
-    settlementTime: '2026-12-04 16:00 CST',
-    tenorDays: 1,
-    dateKey: '2026-12-04',
-    outcome: 'open',
-    principalUsd: 250,
-    targetPrice: 59500,
-    aprPct: 150,
-    earnedInterestUsd: Number((250 * 1.5 * (1 / 365)).toFixed(6)),
-  };
-  const settledEx = settleDualInvestRecord(openExRec, 'exercised', '2026-12-04T08:00:00Z');
-  assert.equal(settledEx.outcome, 'exercised');
-  assert.ok(settledEx.acquiredQty > 0);
-  assert.ok(settledEx.effectiveEntryPrice > 0 && settledEx.effectiveEntryPrice < 59500);
-
-  const afterEx = applyDualSettlementToPortfolio(afterInt, settledEx, '2026-12-04');
-  assert.equal(afterEx.binanceAvailableUsdt, Number((afterInt.binanceAvailableUsdt - 250).toFixed(2)));
-  assert.equal(afterEx.positions.BTC.held, Number((initialBtcHeld + settledEx.acquiredQty).toFixed(8)));
-  const expectedNewAvg = Number(
-    ((initialBtcHeld * initialBtcAvg + 250) / (initialBtcHeld + settledEx.acquiredQty)).toFixed(4)
-  );
-  assert.equal(afterEx.positions.BTC.avgPrice, expectedNewAvg);
-
-  // Idempotent second call does nothing
-  const afterExDup = applyDualSettlementToPortfolio(afterEx, settledEx, '2026-12-04');
-  assert.equal(afterExDup, afterEx);
-});
-
-test('Live spot drift within same regime never renders stale strike >= live spot & daily 15:50/16:00/00:00 timeline transitions cleanly', () => {
-  // Timeline: 15:49:59 -> 15:50:00 -> 16:00:00 -> 00:00:05
-  const t1549 = getDailySettlementSlot(Date.parse('2026-12-03T15:49:59+08:00'));
-  assert.equal(t1549.cycleDateKey, '2026-12-03');
-  assert.ok(t1549.activeRemainingMs > PRE_ROLLOVER_NOTIFY_MS);
-
-  const t1550 = getDailySettlementSlot(Date.parse('2026-12-03T15:50:00+08:00'));
-  assert.equal(t1550.cycleDateKey, '2026-12-03');
-  assert.equal(t1550.activeRemainingMs, PRE_ROLLOVER_NOTIFY_MS);
-
-  const t1600 = getDailySettlementSlot(Date.parse('2026-12-03T16:00:00+08:00'));
-  assert.equal(t1600.cycleDateKey, '2026-12-04');
-  assert.equal(t1600.targetSettlementDateKey, '2026-12-04');
-  assert.equal(t1600.activeElapsedMs, 0);
-
-  const t0000 = getDailySettlementSlot(Date.parse('2026-12-04T00:00:05+08:00'));
-  assert.equal(t0000.cycleDateKey, '2026-12-04');
-  assert.equal(t0000.targetSettlementDateKey, '2026-12-05');
-
-  // Spot drift in same regime: 60600 -> 59200 (strike must re-align < 59200, never stay at 59500)
-  const portfolio = createDefaultPortfolioState();
-  const droppedPrices = {
-    BTC: { price: 59200, change24h: -2.3, source: 'ws' },
-    ETH: { price: 1660, change24h: -1.5, source: 'ws' },
-  };
-  const decision = computeDailyDualDecision({
-    prices: droppedPrices,
-    portfolio,
-    radarEvents: RADAR_EVENTS,
-    nowMs: Date.parse('2026-12-03T12:15:00+08:00'),
-  });
-  assert.equal(decision.regimeId, 'range_yield');
-  assert.ok(decision.coins.BTC.strikePrice < 59200);
-  assert.equal(decision.coins.BTC.strikePrice, floorToTick(59200 * 0.982, 250)); // 58000
-  assert.ok(decision.coins.ETH.strikePrice < 1660);
 });

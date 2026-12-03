@@ -1,5 +1,6 @@
 import { COINS_CONFIG, CORRIDOR_THRESHOLDS, RADAR_EVENTS } from '../data/marketSnapshot.js';
 import { recordCashFlow } from './portfolioStore.js';
+import { computeDualMarketSignals } from './taMetrics.js';
 
 export const DUAL_INVEST_STORAGE_KEY = 'cws_v17_dual_invest';
 export const DUAL_INVEST_UPDATED_EVENT = 'cws-dual-invest-updated';
@@ -15,6 +16,7 @@ export const CST_OFFSET_MS = 8 * 3600 * 1000;
 
 export const DCA_RESERVE_USD = 600;
 export const MIN_ORDER_USD = 10;
+export const MIN_SPLIT_COIN_USD = 40;
 export const BTC_STRIKE_TICK = 250;
 export const ETH_STRIKE_TICK = 5;
 
@@ -23,10 +25,22 @@ export const BTC_DEEP_WATER_TICK = 52750;
 export const ETH_DEEP_WATER_LINES = [1558, 1360, 1160];
 export const ETH_DEEP_WATER_TICKS = [1555, 1360, 1160];
 
+export const NORMAL_DEPLOY_CAP_RATIO = 0.25;
+export const CAUTION_DEPLOY_CAP_RATIO = 0.15;
+export const DEEP_WATER_RESERVE_RATIO = 0.5;
+export const LOW_REMAINING_GAP_RATIO = 0.15;
+export const MIN_APR_LIMIT_BETTER_PCT = 25;
+export const MIN_NET_INTEREST_USD = 0.5;
+export const LAMBDA_BEAR_DEFAULT = 1.35;
+export const EXERCISE_COOLDOWN_MS = 48 * 3600 * 1000;
+
 export const MACRO_LOCK_BUFFER_MS = 2 * 3600 * 1000;
 export const PRE_ROLLOVER_NOTIFY_MS = 10 * 60 * 1000; // 15:50 CST (10m before 16:00 CST)
 
-const MAJOR_MACRO_RE = /\b(NFP|CPI|FOMC|PPI|PCE)\b|非農|通膨|利率決議|央行/i;
+const TIER1_MACRO_RE =
+  /\b(FOMC|NFP|CPI|PCE|PPI)\b|最高級央行事件|一級就業催化劑|一級通膨催化劑|非農|通膨|利率決議|央行/i;
+const TIER2_MACRO_RE =
+  /\b(ISM|PMI|ADP|CLAIMS|RETAIL)\b|一級就業與服務業數據|初領失業金|失業金|服務業|製造業|零售銷售/i;
 const ALPHA_EVENT_RE = /^alpha-|Alpha\s*競賽/i;
 const LEGACY_8H_RE = /00:00–08:00|08:00–16:00|16:00–24:00|8H/i;
 const sessionNotifiedEvents = new Set();
@@ -89,6 +103,12 @@ export function floor2(n) {
   return Math.floor((Number(n) || 0) * 100) / 100;
 }
 
+export function clamp(val, min, max) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return min;
+  return Math.max(min, Math.min(max, n));
+}
+
 export function getTickSize(sym) {
   return String(sym).toUpperCase() === 'BTC' ? BTC_STRIKE_TICK : ETH_STRIKE_TICK;
 }
@@ -140,11 +160,50 @@ export function formatDurationHms(diffMs) {
   return `${pad2(h)}:${pad2(m)}:${pad2(s)}`;
 }
 
+export function classifyEntryWindowCst(taipeiDate, isBeforeToday16, remainingToTargetMs) {
+  const hh = taipeiDate.getUTCHours();
+  const mm = taipeiDate.getUTCMinutes();
+  const minsOfDay = hh * 60 + mm;
+  const hoursRemaining = Number((remainingToTargetMs / 3600000).toFixed(2));
+
+  if (isBeforeToday16) {
+    return {
+      id: 'extended_lock',
+      label: '跨夜長鎖倉窗 (00:00–15:59)',
+      badgeTone: 'warning',
+      hoursRemaining,
+      note: `已過昨夜 23:59 CST 截單；若現在開單實際鎖倉約 ${hoursRemaining.toFixed(1)} 小時（> 24H），建議等今日 16:00 後再開或由 √τ 自動拓寬刻度。`,
+    };
+  }
+  if (minsOfDay >= 22 * 60 + 30 && minsOfDay <= 23 * 60 + 45) {
+    return {
+      id: 'golden',
+      label: '黃金進場窗 (22:30–23:45 CST)',
+      badgeTone: 'positive',
+      hoursRemaining,
+      note: `已避開 21:30 美國數據與 22:30 美股開盤首小時插針，趕在 23:59 截單前僅承險約 ${hoursRemaining.toFixed(1)} 小時領滿 1 天息。`,
+    };
+  }
+  if (minsOfDay > 23 * 60 + 45) {
+    return {
+      id: 'cutoff_soon',
+      label: '即將截單 (23:46–23:59 CST)',
+      badgeTone: 'warning',
+      hoursRemaining,
+      note: `距離幣安 23:59 CST 截單僅剩數分鐘，實際承險約 ${hoursRemaining.toFixed(1)} 小時，請確認幣安實盤 APR 再送出。`,
+    };
+  }
+  return {
+    id: 'standard',
+    label: '常態新輪窗 (16:00–22:29 CST)',
+    badgeTone: 'info',
+    hoursRemaining,
+    note: `距離明日 16:00 結算約 ${hoursRemaining.toFixed(1)} 小時；若今晚有美盤數據或非急單，可優先等到 22:30–23:45 CST 黃金窗再開。`,
+  };
+}
+
 /**
- * Binance Dual Investment 1-Day Settlement Engine (16:00 CST daily)
- * - Clearly separates:
- *   1) Active/in-flight 16:00 CST rollover node & countdown (`cycleDateKey`, `activeSettlementMs`, `activeRemainingMs`)
- *   2) Currently subscribable 1-day product settlement (`targetSettlementDateKey`, `targetSettlementMs`)
+ * Binance Dual Investment 1-Day Settlement Engine (16:00 CST daily, 23:59 CST cutoff awareness)
  */
 export function getDailySettlementSlot(nowMs = Date.now()) {
   const safeNow = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
@@ -178,7 +237,6 @@ export function getDailySettlementSlot(nowMs = Date.now()) {
     ? '距離今日 16:00 CST 結算'
     : '距離明日 16:00 CST 結算';
 
-  // Currently subscribable 1-day settlement on Binance orderbook is always tomorrow 16:00 CST
   const targetSettlementDateKey = tomorrowDateKey;
   const targetSettlementMs = tomorrow16Ms;
   const targetSettlementLabel = `${targetSettlementDateKey} 16:00 CST`;
@@ -190,6 +248,10 @@ export function getDailySettlementSlot(nowMs = Date.now()) {
   const nextRoundSettlementDateKey = dayAfterDateKey;
   const nextRoundSettlementMs = dayAfter16Ms;
   const nextRoundSettlementLabel = `${nextRoundSettlementDateKey} 16:00 CST`;
+
+  const remainingToTargetMs = Math.max(0, targetSettlementMs - safeNow);
+  const tauDays = Number(clamp(remainingToTargetMs / (24 * 3600 * 1000), 0.5, 1.75).toFixed(4));
+  const entryWindow = classifyEntryWindowCst(taipeiDate, isBeforeToday16, remainingToTargetMs);
 
   return {
     todayDateKey,
@@ -211,24 +273,45 @@ export function getDailySettlementSlot(nowMs = Date.now()) {
     nextRoundSettlementDateKey,
     nextRoundSettlementMs,
     nextRoundSettlementLabel,
+    remainingToTargetMs,
+    tauDays,
+    entryWindow,
     tenorDays: TENOR_DAYS,
     lockWindowEndMs: targetSettlementMs + MACRO_LOCK_BUFFER_MS,
     nextRoundLockWindowEndMs: nextRoundSettlementMs + MACRO_LOCK_BUFFER_MS,
   };
 }
 
-export function isMajorMacroEvent(ev) {
-  if (!ev || typeof ev !== 'object') return false;
+/**
+ * Classifies macro radar events:
+ * - 1: Tier-1 (FOMC / NFP / CPI / PCE / PPI) -> triggers 0% NO-TRADE when inside lock-in window
+ * - 2: Tier-2 (ISM / PMI / ADP / Initial Claims / Retail) -> triggers caution downsize + US-session delay advisory
+ * - 0: Non-macro (e.g., Alpha trading competition deadlines)
+ */
+export function classifyMacroEventTier(ev) {
+  if (!ev || typeof ev !== 'object') return 0;
   const id = String(ev.id || '');
   const level = String(ev.level || '');
   const title = String(ev.title || '');
-  if (ALPHA_EVENT_RE.test(id) || ALPHA_EVENT_RE.test(level)) return false;
-  return (
+  if (ALPHA_EVENT_RE.test(id) || ALPHA_EVENT_RE.test(level)) return 0;
+
+  const haystack = `${id} ${title} ${level}`;
+  if (
     level === '最高級央行事件' ||
     level === '一級就業催化劑' ||
     level === '一級通膨催化劑' ||
-    MAJOR_MACRO_RE.test(`${id} ${title} ${level}`)
-  );
+    TIER1_MACRO_RE.test(haystack)
+  ) {
+    return 1;
+  }
+  if (TIER2_MACRO_RE.test(haystack)) {
+    return 2;
+  }
+  return 0;
+}
+
+export function isMajorMacroEvent(ev) {
+  return classifyMacroEventTier(ev) > 0;
 }
 
 function formatTwTime(evMs) {
@@ -242,11 +325,12 @@ function formatTwTime(evMs) {
   });
 }
 
-function buildMacroSnapshot(ev, evMs, safeNow) {
+function buildMacroSnapshot(ev, evMs, safeNow, tier) {
   const diffMs = evMs - safeNow;
   const hoursAway = diffMs <= 0 ? 0 : diffMs / 3600000;
   return {
     ...ev,
+    tier,
     evMs,
     diffMs,
     hoursAway,
@@ -260,57 +344,362 @@ export function getNextMajorMacroEvent(radarEvents = RADAR_EVENTS, nowMs = Date.
   const safeNow = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
   const candidates = [];
   for (const ev of Array.isArray(radarEvents) ? radarEvents : []) {
-    if (!isMajorMacroEvent(ev)) continue;
+    const tier = classifyMacroEventTier(ev);
+    if (tier === 0) continue;
     const evMs = Date.parse(ev.targetIso);
     if (!Number.isFinite(evMs)) continue;
     const diffMs = evMs - safeNow;
     if (diffMs <= -MACRO_LOCK_BUFFER_MS) continue;
-    candidates.push(buildMacroSnapshot(ev, evMs, safeNow));
+    candidates.push(buildMacroSnapshot(ev, evMs, safeNow, tier));
   }
   candidates.sort((a, b) => a.diffMs - b.diffMs);
   return candidates[0] || null;
 }
 
 /**
- * Lock-window macro evaluation:
- * - Scenario A (currentRoundAlert): now < macroEventTime <= targetSettlement + 2H
- *   (or active post-release 2H shock window: now - 2H < macroEventTime <= now)
- * - Scenario B (nextRoundWarning): targetSettlement + 2H < macroEventTime <= nextRoundSettlement + 2H
+ * Lock-window macro evaluation (`[now, targetSettlement16:00 + 2H]`):
+ * - Tier-1 inside [now - 2H, targetSettlement + 2H] -> `currentRoundTier1` (`0% NO-TRADE` default)
+ * - Tier-2 inside [now - 2H, targetSettlement + 2H] -> `currentRoundTier2` (15% downsize + delay advisory)
+ * - Tier-1 inside (targetSettlement + 2H, nextRoundSettlement + 2H] -> `nextRoundTier1` (15% downsize + yellow next-round warning)
  */
 export function evaluateMacroLockWindow(radarEvents = RADAR_EVENTS, slot, nowMs = Date.now()) {
   const safeNow = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
   const lockEndMs = slot.lockWindowEndMs;
   const nextRoundEndMs = slot.nextRoundLockWindowEndMs;
 
-  const currentRoundEvents = [];
-  const nextRoundEvents = [];
+  const currentTier1 = [];
+  const currentTier2 = [];
+  const nextTier1 = [];
   const allUpcoming = [];
 
   for (const ev of Array.isArray(radarEvents) ? radarEvents : []) {
-    if (!isMajorMacroEvent(ev)) continue;
+    const tier = classifyMacroEventTier(ev);
+    if (tier === 0) continue;
     const evMs = Date.parse(ev.targetIso);
     if (!Number.isFinite(evMs)) continue;
     const diffMs = evMs - safeNow;
     if (diffMs <= -MACRO_LOCK_BUFFER_MS) continue;
 
-    const snap = buildMacroSnapshot(ev, evMs, safeNow);
+    const snap = buildMacroSnapshot(ev, evMs, safeNow, tier);
     allUpcoming.push(snap);
 
     if (evMs > safeNow - MACRO_LOCK_BUFFER_MS && evMs <= lockEndMs) {
-      currentRoundEvents.push(snap);
-    } else if (evMs > lockEndMs && evMs <= nextRoundEndMs) {
-      nextRoundEvents.push(snap);
+      if (tier === 1) currentTier1.push(snap);
+      else currentTier2.push(snap);
+    } else if (evMs > lockEndMs && evMs <= nextRoundEndMs && tier === 1) {
+      nextTier1.push(snap);
     }
   }
 
-  currentRoundEvents.sort((a, b) => a.evMs - b.evMs);
-  nextRoundEvents.sort((a, b) => a.evMs - b.evMs);
+  currentTier1.sort((a, b) => a.evMs - b.evMs);
+  currentTier2.sort((a, b) => a.evMs - b.evMs);
+  nextTier1.sort((a, b) => a.evMs - b.evMs);
   allUpcoming.sort((a, b) => a.evMs - b.evMs);
 
+  const currentRoundTier1 = currentTier1[0] || null;
+  const currentRoundTier2 = currentTier2[0] || null;
+  const nextRoundTier1 = nextTier1[0] || null;
+
   return {
-    currentRoundAlert: currentRoundEvents[0] || null,
-    nextRoundWarning: currentRoundEvents.length === 0 ? nextRoundEvents[0] || null : null,
+    currentRoundTier1,
+    currentRoundTier2,
+    nextRoundTier1,
+    currentRoundAlert: currentRoundTier1,
+    currentRoundTier2Warning: currentRoundTier2,
+    nextRoundWarning: currentRoundTier1 ? null : nextRoundTier1,
     nextMacro: allUpcoming[0] || null,
+  };
+}
+
+/**
+ * Standard Normal CDF via Abramowitz-Stegun (max error < 7.5e-8). Pure JS, zero dependencies.
+ */
+export function normalCdf(x) {
+  const z = Number(x);
+  if (!Number.isFinite(z)) return 0.5;
+  const sign = z < 0 ? -1 : 1;
+  const absX = Math.abs(z) / Math.SQRT2;
+  const t = 1 / (1 + 0.3275911 * absX);
+  const poly =
+    (((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) *
+      t) *
+    Math.exp(-absX * absX);
+  const erf = 1 - poly;
+  return 0.5 * (1 + sign * erf);
+}
+
+/**
+ * Computes minimum fair APR (`minFairApr`) compensating left-tail downside risk of a 1D cash-secured put
+ * with bear-market negative skewness multiplier `lambdaBear` (default 1.35).
+ */
+export function computeMinFairApr({
+  spot,
+  strikePrice,
+  sigmaEffPct,
+  tauDays = 1,
+  lambdaBear = LAMBDA_BEAR_DEFAULT,
+} = {}) {
+  const s = Number(spot);
+  const k = Number(strikePrice);
+  const sigmaEff = Number(sigmaEffPct);
+  const tau = clamp(tauDays, 0.5, 1.75);
+  const lambda = Number.isFinite(Number(lambdaBear)) && Number(lambdaBear) > 0 ? Number(lambdaBear) : LAMBDA_BEAR_DEFAULT;
+
+  if (!Number.isFinite(s) || s <= 0 || !Number.isFinite(k) || k <= 0 || k >= s) {
+    return { minFairAprPct: 0, impliedExerciseProbPct: 0, sigma1dPct: 0, zScore: 0 };
+  }
+
+  const sigma1dPct = Math.max(0.8, (Number.isFinite(sigmaEff) && sigmaEff > 0 ? sigmaEff : 3.0) * 0.8);
+  const sigma1d = sigma1dPct / 100;
+  const volTau = sigma1d * Math.sqrt(tau);
+  const d = (s - k) / s;
+  const z = d / volTau;
+  const pdf = Math.exp(-0.5 * z * z) / Math.sqrt(2 * Math.PI);
+  const pExercise = normalCdf(-z);
+  const yFair = Math.max(0, volTau * pdf - d * pExercise);
+  const minFairAprPct = round2(Math.max(5, lambda * yFair * (DAYS_PER_YEAR / tau) * 100));
+
+  return {
+    minFairAprPct,
+    impliedExerciseProbPct: round2(pExercise * 100),
+    sigma1dPct: round2(sigma1dPct),
+    zScore: round2(z),
+  };
+}
+
+/**
+ * Evaluates whether Binance's offered APR justifies locking liquidity & 15:30–16:00 TWAP risk.
+ */
+export function evaluateAprEdge({
+  aprPct = DEFAULT_REFERENCE_APR,
+  principalUsd = 0,
+  minFairAprPct = 0,
+  tenorDays = TENOR_DAYS,
+} = {}) {
+  const apr = Number.isFinite(Number(aprPct)) && Number(aprPct) >= 0 ? Number(aprPct) : 0;
+  const principal = Math.max(0, Number(principalUsd) || 0);
+  const t = Number.isFinite(Number(tenorDays)) && Number(tenorDays) > 0 ? Number(tenorDays) : TENOR_DAYS;
+  const estInterestUsd = round2(principal * (apr / 100) * (t / DAYS_PER_YEAR));
+
+  if (apr < MIN_APR_LIMIT_BETTER_PCT || (principal >= MIN_ORDER_USD && estInterestUsd < MIN_NET_INTEREST_USD)) {
+    return {
+      status: 'low_yield_limit_better',
+      label: '建議改掛現貨限價單＋活期',
+      tone: 'warning',
+      aprPct: apr,
+      estInterestUsd,
+      minFairAprPct,
+      message: `APR ${apr.toFixed(1)}% 過低（實領約 $${estInterestUsd.toFixed(2)}），且雙幣只看 15:30–16:00 均價容易漏接盤中插針；直接留現貨深水限價單＋活期更划算。`,
+    };
+  }
+
+  if (minFairAprPct > 0 && apr < minFairAprPct) {
+    return {
+      status: 'negative_ev',
+      label: '負期望值（息不夠補風險）',
+      tone: 'negative',
+      aprPct: apr,
+      estInterestUsd,
+      minFairAprPct,
+      message: `實盤 APR ${apr.toFixed(1)}% 低於最低合理門檻 ${minFairAprPct.toFixed(1)}%（未補償熊市尾部波動），建議跳過或退遠一檔。`,
+    };
+  }
+
+  return {
+    status: 'fair_ev',
+    label: '正期望值（可申購）',
+    tone: 'positive',
+    aprPct: apr,
+    estInterestUsd,
+    minFairAprPct,
+    message: `APR ${apr.toFixed(1)}% 高於公平風險補償門檻 ${minFairAprPct.toFixed(1)}%，期望值合理。`,
+  };
+}
+
+/**
+ * 3-Rule High-SNR Falling-Knife Circuit Breaker (replaces legacy `oversold_dip`).
+ */
+export function evaluateFallingKnife({ sym, change24h = 0, signal = null } = {}) {
+  const s = String(sym || 'BTC').toUpperCase();
+  const chg24 = Number.isFinite(Number(change24h)) ? Number(change24h) : 0;
+  const reasons = [];
+
+  const c1h = signal?.change1hPct;
+  const dd4hAtr = signal?.drawdown4hAtr;
+  const pos24 = signal?.position24h;
+
+  const h1Thresh = s === 'BTC' ? -1.5 : -2.0;
+  const d24ExtremeThresh = s === 'BTC' ? -4.5 : -6.0;
+
+  if (Number.isFinite(c1h) && c1h <= h1Thresh) {
+    reasons.push(`1H 急殺 ${c1h.toFixed(2)}%（≤ ${h1Thresh}%）`);
+  } else if (Number.isFinite(dd4hAtr) && dd4hAtr >= 1.5) {
+    reasons.push(`4H 高點回撤達 ${dd4hAtr.toFixed(2)}×ATR`);
+  }
+
+  if (Number.isFinite(pos24) && pos24 < 0.20 && chg24 <= -2.5) {
+    reasons.push(`24H 貼底陰跌（區間位置 ${(pos24 * 100).toFixed(0)}% 且跌幅 ${chg24.toFixed(2)}%）`);
+  }
+
+  if (chg24 <= d24ExtremeThresh) {
+    reasons.push(`單日極端重挫 ${chg24.toFixed(2)}%（≤ ${d24ExtremeThresh}%）`);
+  }
+
+  return {
+    symbol: s,
+    triggered: reasons.length > 0,
+    contagionFromBtc: false,
+    reasons,
+  };
+}
+
+export function getOpenDualInvestSummary(openRecords = [], nowMs = Date.now()) {
+  const safeNow = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const list = Array.isArray(openRecords) ? openRecords.filter((r) => r && r.outcome === 'open') : [];
+  let openLockedUsd = 0;
+  const openPotentialQtyBySym = { BTC: 0, ETH: 0 };
+  const dueRecords = [];
+
+  for (const r of list) {
+    const p = Math.max(0, Number(r.principalUsd) || 0);
+    const sym = String(r.symbol || '').toUpperCase();
+    openLockedUsd += p;
+    if (sym === 'BTC' || sym === 'ETH') {
+      const qty =
+        Number(r.acquiredQty) > 0
+          ? Number(r.acquiredQty)
+          : r.targetPrice > 0
+          ? (p + Number(r.earnedInterestUsd || 0)) / Number(r.targetPrice)
+          : 0;
+      openPotentialQtyBySym[sym] += qty;
+    }
+
+    const settleMatch = /^(\d{4}-\d{2}-\d{2})\s+16:00\s+CST/.exec(String(r.settlementTime || ''));
+    if (settleMatch) {
+      const [y, m, d] = settleMatch[1].split('-').map(Number);
+      const settleMs = Date.UTC(y, m - 1, d, 16, 0, 0, 0) - CST_OFFSET_MS;
+      if (safeNow >= settleMs) {
+        dueRecords.push({ id: r.id, symbol: sym, settlementDate: settleMatch[1], settleMs });
+      }
+    }
+  }
+
+  return {
+    openCount: list.length,
+    openLockedUsd: round2(openLockedUsd),
+    openPotentialQtyBySym: {
+      BTC: Number(openPotentialQtyBySym.BTC.toFixed(8)),
+      ETH: Number(openPotentialQtyBySym.ETH.toFixed(8)),
+    },
+    dueRecords,
+    dueNowCount: dueRecords.length,
+  };
+}
+
+export function computeSellHighGuard({ sym, spot = 0, avgPrice = 0, lastExercisedEffectivePrice = 0 } = {}) {
+  const s = String(sym || 'BTC').toUpperCase();
+  const tick = getTickSize(s);
+  const avg = Math.max(0, Number(avgPrice) || 0);
+  const lastEx = Math.max(0, Number(lastExercisedEffectivePrice) || 0);
+  const costFloorPrice = Math.max(avg, lastEx);
+  const minSellHighStrike = costFloorPrice > 0 ? ceilToTick(costFloorPrice * 1.005, tick) : 0;
+  const curSpot = Math.max(0, Number(spot) || 0);
+  const belowFloorPct =
+    costFloorPrice > 0 && curSpot > 0 ? round2(((curSpot - costFloorPrice) / costFloorPrice) * 100) : 0;
+  const isUnlocked = costFloorPrice > 0 && curSpot >= costFloorPrice * 1.005;
+
+  return {
+    symbol: s,
+    costFloorPrice: roundPrice(s, costFloorPrice),
+    minSellHighStrike,
+    belowFloorPct,
+    isUnlocked,
+    reason:
+      costFloorPrice <= 0
+        ? '尚無持倉均價資料'
+        : isUnlocked
+        ? `現價已站上成本保護線 (${fmtUsdText(s, costFloorPrice)})，高賣最低安全檔位 ${fmtUsdText(s, minSellHighStrike)}`
+        : `現價低於持倉均價 ${Math.abs(belowFloorPct).toFixed(2)}%（高賣地板 ${fmtUsdText(s, minSellHighStrike)}），嚴禁虧本賣飛`,
+  };
+}
+
+export function getPostExerciseStatus(allRecords = [], sym, nowMs = Date.now(), portfolio = null) {
+  const s = String(sym || 'BTC').toUpperCase();
+  const safeNow = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const list = Array.isArray(allRecords) ? allRecords : [];
+  const exercised = list
+    .filter((r) => r && String(r.symbol || '').toUpperCase() === s && r.outcome === 'exercised')
+    .map((r) => {
+      const ts = Date.parse(r.settledAt || r.openedAt || '');
+      return {
+        ...r,
+        settledMs: Number.isFinite(ts) ? ts : 0,
+      };
+    })
+    .filter((r) => r.settledMs > 0)
+    .sort((a, b) => b.settledMs - a.settledMs);
+
+  const latest = exercised[0] || null;
+  const elapsedMs = latest ? Math.max(0, safeNow - latest.settledMs) : Infinity;
+  const inCooldown48h = Boolean(latest && elapsedMs < EXERCISE_COOLDOWN_MS);
+  const hoursRemainingCooldown = inCooldown48h
+    ? Number(((EXERCISE_COOLDOWN_MS - elapsedMs) / 3600000).toFixed(1))
+    : 0;
+  const avgPrice = Number(portfolio?.positions?.[s]?.avgPrice || 0);
+  const lastExercisedEffectivePrice = Number(latest?.effectiveEntryPrice || latest?.targetPrice || 0);
+
+  return {
+    symbol: s,
+    inCooldown48h,
+    hoursRemainingCooldown,
+    lastExercisedAt: latest?.settledAt || '',
+    lastExercisedTargetPrice: Number(latest?.targetPrice || 0),
+    lastExercisedEffectivePrice,
+    avgPrice,
+  };
+}
+
+export function computeUnfilledDeepWaterUsd(portfolio) {
+  const filledMap = portfolio?.realFilledOrderIds || {};
+  const orders = Array.isArray(portfolio?.deepWaterOrders) ? portfolio.deepWaterOrders : [];
+  let sum = 0;
+  for (const o of orders) {
+    if (!o) continue;
+    const sym = String(o.symbol || '').toUpperCase();
+    const exchange = String(o.exchange || (sym === 'BTC' || sym === 'ETH' || sym === 'ADA' ? 'binance' : 'okx')).toLowerCase();
+    if (exchange !== 'binance' || (sym !== 'BTC' && sym !== 'ETH')) continue;
+    if (filledMap[o.id]) continue;
+    sum += (Number(o.limitPrice) || 0) * (Number(o.qty) || 0);
+  }
+  return round2(sum);
+}
+
+/**
+ * Evaluates Binance settlement using 15:30–16:00 CST 30-min TWAP price vs strike.
+ */
+export function evaluateTwapSettlement(record, twapData) {
+  if (!record || !twapData || !twapData.ok || !Number.isFinite(Number(twapData.twapPrice))) {
+    return null;
+  }
+  const twapPrice = Number(twapData.twapPrice);
+  const strike = Number(record.targetPrice || 0);
+  const suggestedOutcome = twapPrice <= strike ? 'exercised' : 'interest';
+  const diffPct = strike > 0 ? round2(((twapPrice - strike) / strike) * 100) : 0;
+  return {
+    recordId: record.id,
+    symbol: record.symbol,
+    settlementDate: twapData.settlementDate,
+    twapPrice,
+    minPrice: Number(twapData.minPrice || twapPrice),
+    maxPrice: Number(twapData.maxPrice || twapPrice),
+    candleCount: Number(twapData.candleCount || 0),
+    provider: twapData.provider || 'Public',
+    suggestedOutcome,
+    diffPct,
+    label:
+      suggestedOutcome === 'exercised'
+        ? `15:30–16:00 均價 ${fmtUsdText(record.symbol, twapPrice)} ≤ 目標價（預判已行權接幣）`
+        : `15:30–16:00 均價 ${fmtUsdText(record.symbol, twapPrice)} > 目標價（預判未行權賺息）`,
   };
 }
 
@@ -364,6 +753,22 @@ function fmtUsdText(sym, val) {
   })}`;
 }
 
+function resolveWickAwareStrike({ spot, targetDiscountFrac, sym, low7d, deepLine }) {
+  const tick = getTickSize(sym);
+  let candidate = spot * (1 - targetDiscountFrac);
+  const anchors = [low7d, deepLine].filter((v) => Number.isFinite(v) && v > 0 && v < spot);
+  for (const anchor of anchors) {
+    // Avoid clustering right on or ≤1.5% above obvious liquidity sweep levels
+    if (candidate >= anchor * 0.995 && candidate <= anchor * 1.015) {
+      candidate = Math.min(candidate, anchor - tick);
+    }
+  }
+  return ensureBuyLowStrike(candidate, spot, tick, sym);
+}
+
+/**
+ * Precision 1-Day Dual Investment Decision Engine (BTC & ETH ONLY).
+ */
 export function computeDailyDualDecision({
   prices,
   portfolio,
@@ -371,6 +776,10 @@ export function computeDailyDualDecision({
   nowMs = Date.now(),
   ethUseDeepWater = false,
   customAprs = {},
+  marketSignals = {},
+  openRecords = [],
+  allRecords = [],
+  allowTier1DeepOverride = false,
 } = {}) {
   const safeNow = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
   const slot = getDailySettlementSlot(safeNow);
@@ -378,10 +787,8 @@ export function computeDailyDualDecision({
   const btcFallback = getFallbackCoinMeta('BTC');
   const ethFallback = getFallbackCoinMeta('ETH');
 
-  const btcSpot =
-    Number(prices?.BTC?.price) > 0 ? Number(prices.BTC.price) : btcFallback.price;
-  const ethSpot =
-    Number(prices?.ETH?.price) > 0 ? Number(prices.ETH.price) : ethFallback.price;
+  const btcSpot = Number(prices?.BTC?.price) > 0 ? Number(prices.BTC.price) : btcFallback.price;
+  const ethSpot = Number(prices?.ETH?.price) > 0 ? Number(prices.ETH.price) : ethFallback.price;
   const btcChange24h = Number.isFinite(Number(prices?.BTC?.change24h))
     ? Number(prices.BTC.change24h)
     : btcFallback.change24h;
@@ -398,231 +805,418 @@ export function computeDailyDualDecision({
       ? 'cached'
       : 'baseline';
 
+  const resolvedSignals = {
+    BTC:
+      marketSignals?.BTC && Number.isFinite(Number(marketSignals.BTC.sigmaEffPct))
+        ? marketSignals.BTC
+        : computeDualMarketSignals({}, prices?.BTC || { price: btcSpot, change24h: btcChange24h }, 'BTC'),
+    ETH:
+      marketSignals?.ETH && Number.isFinite(Number(marketSignals.ETH.sigmaEffPct))
+        ? marketSignals.ETH
+        : computeDualMarketSignals({}, prices?.ETH || { price: ethSpot, change24h: ethChange24h }, 'ETH'),
+  };
+
+  const mergedAllRecords = Array.isArray(allRecords) && allRecords.length > 0 ? allRecords : openRecords;
+  const resolvedOpenRecords =
+    Array.isArray(openRecords) && openRecords.length > 0
+      ? openRecords.filter((r) => r && r.outcome === 'open')
+      : (mergedAllRecords || []).filter((r) => r && r.outcome === 'open');
+
+  const openSummary = getOpenDualInvestSummary(resolvedOpenRecords, safeNow);
   const liveAvailableCash = Math.max(0, Number(portfolio?.binanceAvailableUsdt) || 0);
-  const deployableCashCap = Math.max(0, floor2(liveAvailableCash - DCA_RESERVE_USD));
+  const unfilledDeepWaterUsd = computeUnfilledDeepWaterUsd(portfolio);
+  const deepWaterReserveUsd = floor2(unfilledDeepWaterUsd * DEEP_WATER_RESERVE_RATIO);
+  const freeCashBeforeDeepWater = Math.max(
+    0,
+    floor2(liveAvailableCash - openSummary.openLockedUsd - DCA_RESERVE_USD)
+  );
+  const freeCashStandard = Math.max(0, floor2(freeCashBeforeDeepWater - deepWaterReserveUsd));
 
   const btcPos = portfolio?.positions?.BTC || {};
   const ethPos = portfolio?.positions?.ETH || {};
   const btcTargetQty = Number(btcPos.target) > 0 ? Number(btcPos.target) : 0;
   const ethTargetQty = Number(ethPos.target) > 0 ? Number(ethPos.target) : 0;
   const btcGapQty =
-    btcTargetQty > 0 ? Math.max(0, Number((btcTargetQty - Number(btcPos.held || 0)).toFixed(8))) : 0;
+    btcTargetQty > 0
+      ? Math.max(0, Number((btcTargetQty - Number(btcPos.held || 0) - openSummary.openPotentialQtyBySym.BTC).toFixed(8)))
+      : 0;
   const ethGapQty =
-    ethTargetQty > 0 ? Math.max(0, Number((ethTargetQty - Number(ethPos.held || 0)).toFixed(8))) : 0;
+    ethTargetQty > 0
+      ? Math.max(0, Number((ethTargetQty - Number(ethPos.held || 0) - openSummary.openPotentialQtyBySym.ETH).toFixed(8)))
+      : 0;
+  const btcLowGapGuard = btcTargetQty > 0 && btcGapQty / btcTargetQty < LOW_REMAINING_GAP_RATIO;
+  const ethLowGapGuard = ethTargetQty > 0 && ethGapQty / ethTargetQty < LOW_REMAINING_GAP_RATIO;
 
   const ethDeepTarget = resolveEthDeepWaterTarget(ethSpot, portfolio);
   const macroStatus = evaluateMacroLockWindow(radarEvents, slot, safeNow);
-  const currentMacroAlert = macroStatus.currentRoundAlert;
+  const currentTier1 = macroStatus.currentRoundTier1;
+  const currentTier2 = macroStatus.currentRoundTier2;
   const nextRoundMacroWarning = macroStatus.nextRoundWarning;
   const nextMacro = macroStatus.nextMacro;
 
-  const btcNearDeepWater = btcSpot > 0 && btcSpot <= BTC_DEEP_WATER_LINE * 1.05;
-  const ethNearDeepWater =
-    ethSpot > 0 && ethDeepTarget.line > 0 && ethSpot <= ethDeepTarget.line * 1.05;
-  const isOversoldDip =
-    btcChange24h <= -2.5 ||
-    ethChange24h <= -2.5 ||
-    btcNearDeepWater ||
-    ethNearDeepWater;
+  const btcKnifeRaw = evaluateFallingKnife({
+    sym: 'BTC',
+    change24h: btcChange24h,
+    signal: resolvedSignals.BTC,
+  });
+  const ethKnifeRaw = evaluateFallingKnife({
+    sym: 'ETH',
+    change24h: ethChange24h,
+    signal: resolvedSignals.ETH,
+  });
+  const knifeBySym = {
+    BTC: btcKnifeRaw,
+    ETH: btcKnifeRaw.triggered
+      ? {
+          symbol: 'ETH',
+          triggered: true,
+          contagionFromBtc: !ethKnifeRaw.triggered,
+          reasons: [
+            ...ethKnifeRaw.reasons,
+            'BTC 觸發急跌熔斷（單向連坐鎖定 ETH）',
+          ],
+        }
+      : ethKnifeRaw,
+  };
+
+  const postExercise = {
+    BTC: getPostExerciseStatus(mergedAllRecords, 'BTC', safeNow, portfolio),
+    ETH: getPostExerciseStatus(mergedAllRecords, 'ETH', safeNow, portfolio),
+  };
+  const sellHighGuards = {
+    BTC: computeSellHighGuard({
+      sym: 'BTC',
+      spot: btcSpot,
+      avgPrice: postExercise.BTC.avgPrice,
+      lastExercisedEffectivePrice: postExercise.BTC.lastExercisedEffectivePrice,
+    }),
+    ETH: computeSellHighGuard({
+      sym: 'ETH',
+      spot: ethSpot,
+      avgPrice: postExercise.ETH.avgPrice,
+      lastExercisedEffectivePrice: postExercise.ETH.lastExercisedEffectivePrice,
+    }),
+  };
 
   let regimeId;
   let regimeLabel;
   let regimeBadge;
   let deployRatio;
-  let btcStrike;
-  let ethStrike;
-  let ethSupportStrike = 0;
-  let canSwitchEthToDeepWater = false;
-  let btcIsDeepWater = false;
-  let ethIsDeepWater = false;
+  let kNear;
+  let kFar;
   let reasonText = '';
 
-  if (currentMacroAlert) {
-    regimeId = 'event_alert';
-    regimeLabel = '🚨 本輪跨重大數據警戒';
-    regimeBadge = '高波動鎖倉警戒';
-    deployRatio = 0.45; // 40%–50% range
+  const isBothKnifeLocked = knifeBySym.BTC.triggered && knifeBySym.ETH.triggered;
+  const isCautionMacro = Boolean(!currentTier1 && (currentTier2 || nextRoundMacroWarning));
 
-    const rawBtcAlert = floorToTick(btcSpot * 0.965, BTC_STRIKE_TICK);
-    if (btcSpot > BTC_DEEP_WATER_TICK) {
-      btcStrike = ensureBuyLowStrike(
-        Math.max(BTC_DEEP_WATER_TICK, rawBtcAlert),
-        btcSpot,
-        BTC_STRIKE_TICK,
-        'BTC'
-      );
-    } else {
-      btcStrike = ensureBuyLowStrike(btcSpot * 0.99, btcSpot, BTC_STRIKE_TICK, 'BTC');
-    }
-
-    const rawEthAlert = floorToTick(ethSpot * 0.96, ETH_STRIKE_TICK);
-    if (ethSpot > 1558 && !isEthDeepWaterLineFilled(1558, ethSpot, portfolio)) {
-      ethStrike = ensureBuyLowStrike(Math.min(rawEthAlert, 1555), ethSpot, ETH_STRIKE_TICK, 'ETH');
-    } else if (ethSpot > 1360 && !isEthDeepWaterLineFilled(1360, ethSpot, portfolio)) {
-      ethStrike = ensureBuyLowStrike(Math.min(rawEthAlert, 1360), ethSpot, ETH_STRIKE_TICK, 'ETH');
-    } else if (ethSpot > 1160 && !isEthDeepWaterLineFilled(1160, ethSpot, portfolio)) {
-      ethStrike = ensureBuyLowStrike(Math.min(rawEthAlert, 1160), ethSpot, ETH_STRIKE_TICK, 'ETH');
-    } else {
-      ethStrike = ensureBuyLowStrike(
-        Math.min(rawEthAlert, floorToTick(ethSpot * 0.99, ETH_STRIKE_TICK)),
-        ethSpot,
-        ETH_STRIKE_TICK,
-        'ETH'
-      );
-    }
-
-    btcIsDeepWater = btcStrike <= BTC_DEEP_WATER_TICK;
-    ethIsDeepWater = ETH_DEEP_WATER_TICKS.includes(ethStrike) || ethStrike <= 1555;
-
-    const evWhenText = currentMacroAlert.isActive
-      ? '正處公布後 2 小時高波動窗口'
-      : `將於 ${currentMacroAlert.twTime} CST 公布（落在本輪鎖倉區間 [now, ${slot.targetSettlementLabel} + 2H] 內）`;
-    reasonText = `🚨 本輪 1 天期鎖倉區間跨過「${currentMacroAlert.title}」（${evWhenText}）。為防範數據瞬間上下插針，強制退守幣安深水刻度檔位（BTC ${fmtUsdText('BTC', btcStrike)}、ETH ${fmtUsdText('ETH', ethStrike)}），並將倉位縮減至待補缺口資金的 45%。`;
-  } else if (isOversoldDip) {
-    regimeId = 'oversold_dip';
-    regimeLabel = '急跌超賣補倉';
-    regimeBadge = '急跌超賣區';
-    deployRatio = 1.0;
-
-    btcStrike = ensureBuyLowStrike(btcSpot * 0.99, btcSpot, BTC_STRIKE_TICK, 'BTC');
-    ethStrike = ensureBuyLowStrike(ethSpot * 0.988, ethSpot, ETH_STRIKE_TICK, 'ETH');
-
-    btcIsDeepWater = btcSpot <= BTC_DEEP_WATER_LINE * 1.05;
-    ethIsDeepWater = ethStrike <= ethDeepTarget.tick;
-
-    const triggers = [];
-    if (btcChange24h <= -2.5) triggers.push(`BTC 24H ${btcChange24h.toFixed(2)}%`);
-    if (ethChange24h <= -2.5) triggers.push(`ETH 24H ${ethChange24h.toFixed(2)}%`);
-    if (btcNearDeepWater) triggers.push(`BTC 現價逼近 $52,650 深水防線 5% 內`);
-    if (ethNearDeepWater) triggers.push(`ETH 現價逼近 ${fmtUsdText('ETH', ethDeepTarget.line)} 深水防線 5% 內`);
-
-    reasonText = `觸發急跌超賣條件：${triggers.join('、')}。急跌期間 1 天期隱含波動率（IV）飆高，點位貼近幣安盤口前兩檔（BTC -1.0% 取 $250 檔 ${fmtUsdText('BTC', btcStrike)}、ETH -1.2% 取 $5 檔 ${fmtUsdText('ETH', ethStrike)}），動用待補缺口資金的 100% 吃滿高息並準備接幣。`;
+  if (currentTier1) {
+    regimeId = 'tier1_macro_lock';
+    regimeLabel = allowTier1DeepOverride ? '🛡️ Tier-1 數據深水覆寫' : '⛔ Tier-1 重大數據禁單 (0%)';
+    regimeBadge = 'Tier-1 數據封鎖';
+    deployRatio = allowTier1DeepOverride ? CAUTION_DEPLOY_CAP_RATIO : 0;
+    kNear = 1.6;
+    kFar = 1.8;
+    reasonText = allowTier1DeepOverride
+      ? `鎖倉區間跨過一級數據「${currentTier1.title}」(${currentTier1.twTime} CST)，已啟用「深水線手動覆寫」模式：強制退守深水刻度（BTC ≤ $52,750 / ETH ≤ $1,555），上限縮至 15%。`
+      : `鎖倉區間 [now, ${slot.targetSettlementLabel} + 2H] 跨過一級數據「${currentTier1.title}」（${currentTier1.twTime} CST）。依熊市紀律預設 0% 空手觀望，保留現金與深水限價單；若確定只要深水極端接針可手動開啟深水覆寫。`;
+  } else if (isBothKnifeLocked) {
+    regimeId = 'knife_circuit_breaker';
+    regimeLabel = '🔴 急跌接飛刀熔斷 (NO-TRADE)';
+    regimeBadge = '接飛刀硬熔斷';
+    deployRatio = 0;
+    kNear = 1.35;
+    kFar = 1.65;
+    reasonText = `偵測到短線急跌或貼底陰跌動能（${[...knifeBySym.BTC.reasons, ...knifeBySym.ETH.reasons].slice(0, 2).join('；')}），徹底廢除貼價接刀，本輪強制 0% NO-TRADE 等 1H/4H 止穩。`;
+  } else if (isCautionMacro) {
+    regimeId = 'macro_caution';
+    regimeLabel = '⚠️ 數據降載謹慎模式 (15%)';
+    regimeBadge = '前夕 / Tier-2 預警';
+    deployRatio = CAUTION_DEPLOY_CAP_RATIO;
+    kNear = 1.05;
+    kFar = 1.55;
+    const macroDesc = currentTier2
+      ? `本輪跨 Tier-2 數據「${currentTier2.title}」（建議延至美盤 23:15 CST 消化後再開或跳過）`
+      : `下一輪將跨「${nextRoundMacroWarning.title}」（數據前夕易提前去風險）`;
+    reasonText = `${macroDesc}，單輪缺口上限收緊至 15% 並外推至 k=1.05/1.55 動態刻度，避免高位被洗成交。`;
   } else {
-    regimeId = 'range_yield';
-    regimeLabel = '震盪／反彈常態模式';
-    regimeBadge = '一般震盪／反彈區';
-    deployRatio = 0.8;
-
-    btcStrike = ensureBuyLowStrike(btcSpot * 0.982, btcSpot, BTC_STRIKE_TICK, 'BTC');
-    ethSupportStrike = ensureBuyLowStrike(ethSpot * 0.985, ethSpot, ETH_STRIKE_TICK, 'ETH');
-
-    canSwitchEthToDeepWater =
-      ethSupportStrike > 1555 && ethSpot > 1558 && !isEthDeepWaterLineFilled(1558, ethSpot, portfolio);
-    ethStrike = ethUseDeepWater && canSwitchEthToDeepWater ? 1555 : ethSupportStrike;
-    ethIsDeepWater = ethStrike === 1555;
-
-    const macroText = nextRoundMacroWarning
-      ? `本輪於 ${slot.targetSettlementLabel} 安全結算，在「${nextRoundMacroWarning.title}」（${nextRoundMacroWarning.twTime} CST）之前先落袋，不誤傷本輪`
-      : nextMacro
-      ? `本輪鎖倉至 ${slot.targetSettlementLabel} (+2H) 無重大總經數據衝擊（下個事件「${nextMacro.title}」於 ${nextMacro.twTime} CST）`
-      : '本輪鎖倉區間無 NFP / CPI / PCE / FOMC 重大數據衝擊';
-
-    reasonText = `${macroText}，且 BTC (${btcChange24h >= 0 ? '+' : ''}${btcChange24h.toFixed(2)}%)、ETH (${ethChange24h >= 0 ? '+' : ''}${ethChange24h.toFixed(2)}%) 走勢穩健。採幣安 1 天期貼近盤口刻度（BTC -1.8% 取 $250 檔 ${fmtUsdText('BTC', btcStrike)}、ETH ${ethIsDeepWater ? '已手動切換至 $1,555 深水檔' : `-1.5% 取 $5 檔 ${fmtUsdText('ETH', ethStrike)}`}），動用缺口資金的 80% 穩健賺息。`;
+    regimeId = 'normal_precision';
+    regimeLabel = knifeBySym.ETH.triggered
+      ? '⚡ ETH 單幣熔斷 · BTC 精確分層'
+      : '🎯 每日 16:00 動態精度模式';
+    regimeBadge = '動態 ATR 雙檔';
+    deployRatio = NORMAL_DEPLOY_CAP_RATIO;
+    kNear = 0.85;
+    kFar = 1.35;
+    reasonText = `以實時 σ_eff（BTC ${resolvedSignals.BTC.sigmaEffPct.toFixed(2)}% / ETH ${resolvedSignals.ETH.sigmaEffPct.toFixed(2)}%）搭配 √τ（${slot.entryWindow.hoursRemaining.toFixed(1)}H 承險）計算雙檔刻度，單輪缺口鎖在 25% 並拆為 40% 收息層 + 60% 深防層。`;
   }
 
-  if (nextRoundMacroWarning && !currentMacroAlert) {
-    reasonText += ` ⚠️ 下輪預警：下一輪（明日 16:00 起）將跨過「${nextRoundMacroWarning.title}」，屆時建議空手或退守深水線。`;
+  if (nextRoundMacroWarning && !currentTier1) {
+    reasonText += ` ${nextRoundMacroWarning.message}。`;
   }
 
-  const btcGapUsdAtStrike = btcGapQty > 0 && btcStrike > 0 ? btcGapQty * btcStrike : 0;
-  const ethGapUsdAtStrike = ethGapQty > 0 && ethStrike > 0 ? ethGapQty * ethStrike : 0;
-  const rawBtcAlloc = btcGapUsdAtStrike * deployRatio;
-  const rawEthAlloc = ethGapUsdAtStrike * deployRatio;
-  const rawTotalAlloc = rawBtcAlloc + rawEthAlloc;
+  const computeCoinStrikes = (sym) => {
+    const spot = sym === 'BTC' ? btcSpot : ethSpot;
+    const tick = getTickSize(sym);
+    const sig = resolvedSignals[sym];
+    const deepLine = sym === 'BTC' ? BTC_DEEP_WATER_LINE : ethDeepTarget.line;
+    const deepTick = sym === 'BTC' ? BTC_DEEP_WATER_TICK : ethDeepTarget.tick;
+    const dMin = sym === 'BTC' ? 0.022 : 0.032;
+    const dMax = 0.14;
+    const sigmaFrac = (sig.sigmaEffPct || (sym === 'BTC' ? 3.0 : 4.2)) / 100;
+    const sqrtTau = Math.sqrt(slot.tauDays);
 
-  let btcPrincipalUsd = 0;
-  let ethPrincipalUsd = 0;
-  let isCashCapped = false;
-
-  if (deployableCashCap > 0 && rawTotalAlloc > 0) {
-    if (rawTotalAlloc <= deployableCashCap) {
-      btcPrincipalUsd = floor2(rawBtcAlloc);
-      ethPrincipalUsd = floor2(rawEthAlloc);
-    } else {
-      const scale = deployableCashCap / rawTotalAlloc;
-      btcPrincipalUsd = floor2(rawBtcAlloc * scale);
-      ethPrincipalUsd = floor2(rawEthAlloc * scale);
-      isCashCapped = true;
+    if (currentTier1) {
+      // Fix: BTC uses Math.min (same defensive direction as ETH), never Math.max
+      const rawDeep = floorToTick(spot * (sym === 'BTC' ? 0.94 : 0.94), tick);
+      const alertStrike =
+        spot > deepTick
+          ? ensureBuyLowStrike(Math.min(deepTick, rawDeep), spot, tick, sym)
+          : ensureBuyLowStrike(spot * 0.985, spot, tick, sym);
+      return {
+        nearStrike: alertStrike,
+        farStrike: alertStrike,
+        isSingleStrike: true,
+        isDeepWater: true,
+        canSwitchEthDeep: false,
+        ethSupportStrike: alertStrike,
+      };
     }
-  } else if (rawTotalAlloc > 0 && deployableCashCap <= 0) {
-    isCashCapped = true;
-  }
 
-  const btcBelowMin = btcPrincipalUsd > 0 && btcPrincipalUsd < MIN_ORDER_USD;
-  const ethBelowMin = ethPrincipalUsd > 0 && ethPrincipalUsd < MIN_ORDER_USD;
-  const btcFinalPrincipal = btcBelowMin ? 0 : btcPrincipalUsd;
-  const ethFinalPrincipal = ethBelowMin ? 0 : ethPrincipalUsd;
+    const cooldownBoost = postExercise[sym].inCooldown48h ? 1.25 : 1;
+    const dNear = clamp(kNear * cooldownBoost * sigmaFrac * sqrtTau, dMin, dMax);
+    const dFar = clamp(Math.max(kFar * cooldownBoost * sigmaFrac * sqrtTau, dNear + 0.012), dMin, dMax);
 
-  const btcSkipReason =
-    btcGapQty <= 0
-      ? '目標顆數已補齊／本輪無待補缺口'
-      : btcFinalPrincipal <= 0
-      ? '現金保留給定投／本輪建議跳過'
-      : '';
-  const ethSkipReason =
-    ethGapQty <= 0
-      ? '目標顆數已補齊／本輪無待補缺口'
-      : ethFinalPrincipal <= 0
-      ? '現金保留給定投／本輪建議跳過'
-      : '';
-
-  const totalAllocatedUsd = round2(btcFinalPrincipal + ethFinalPrincipal);
-  const remainingCashAfterUsd = round2(Math.max(0, liveAvailableCash - totalAllocatedUsd));
-
-  if (deployableCashCap <= 0 && rawTotalAlloc > 0) {
-    reasonText += ' 注意：目前幣安可用現金未高於日常定投保留門檻，現金保留給定投，本輪建議跳過。';
-  } else if (btcBelowMin || ethBelowMin) {
-    reasonText += ' 最低門檻防呆生效：低於幣安最低申購額 $10 USDT 的幣種已自動跳過，現金保留給定投。';
-  } else if (isCashCapped) {
-    reasonText += ' 資金保護生效：已依幣安可用現金扣除定投保留金後的可動用上限等比例縮放配置。';
-  }
-
-  const btcDiscountPct = btcSpot > 0 && btcStrike > 0 ? round2(((btcSpot - btcStrike) / btcSpot) * 100) : 0;
-  const ethDiscountPct = ethSpot > 0 && ethStrike > 0 ? round2(((ethSpot - ethStrike) / ethSpot) * 100) : 0;
-
-  const buildCoinDecision = ({
-    sym,
-    spot,
-    change24h,
-    gapQty,
-    gapUsdAtStrike,
-    rawAlloc,
-    principalUsd,
-    strikePrice,
-    discountPct,
-    isDeepWater,
-    belowMinimum,
-    skipReason,
-  }) => {
-    const rawApr = Number(customAprs?.[sym]);
-    const aprPct = Number.isFinite(rawApr) && rawApr >= 0 ? rawApr : DEFAULT_REFERENCE_APR;
-    const estInterest1d = round2(principalUsd * (aprPct / 100) * (TENOR_DAYS / DAYS_PER_YEAR));
-    const flex1d = round2(principalUsd * (BINANCE_FLEX_APR / 100) * (TENOR_DAYS / DAYS_PER_YEAR));
-    const netExcessVsFlex1d = round2(estInterest1d - flex1d);
-    return {
-      symbol: sym,
-      tickSize: getTickSize(sym),
+    const nearStrike = resolveWickAwareStrike({
       spot,
-      change24h: round2(change24h),
-      gapQty,
-      gapUsdAtStrike: round2(gapUsdAtStrike),
-      rawTargetUsd: round2(rawAlloc),
-      principalUsd,
-      strikePrice,
-      discountPct,
-      isDeepWater,
-      belowMinimum,
-      isSkipped: principalUsd <= 0,
-      skipReason,
-      suggestedAprPct: aprPct,
-      estInterest1d,
-      flex1d,
-      netExcessVsFlex1d,
+      targetDiscountFrac: dNear,
+      sym,
+      low7d: sig.low7d,
+      deepLine,
+    });
+    let farStrike = resolveWickAwareStrike({
+      spot,
+      targetDiscountFrac: dFar,
+      sym,
+      low7d: sig.low7d,
+      deepLine,
+    });
+
+    const ethSupportStrike = nearStrike;
+    const canSwitchEthDeep =
+      sym === 'ETH' && !currentTier1 && ethSpot > ethDeepTarget.tick;
+
+    if (sym === 'ETH' && ethUseDeepWater && canSwitchEthDeep) {
+      farStrike = ensureBuyLowStrike(ethDeepTarget.tick, ethSpot, ETH_STRIKE_TICK, 'ETH');
+      return {
+        nearStrike: farStrike,
+        farStrike,
+        isSingleStrike: true,
+        isDeepWater: true,
+        canSwitchEthDeep,
+        ethSupportStrike,
+      };
+    }
+
+    if (farStrike >= nearStrike) {
+      farStrike = ensureBuyLowStrike(nearStrike - tick, spot, tick, sym);
+    }
+
+    const isDeepFar = sym === 'BTC' ? farStrike <= BTC_DEEP_WATER_TICK : farStrike <= ethDeepTarget.tick;
+    return {
+      nearStrike,
+      farStrike,
+      isSingleStrike: nearStrike <= farStrike,
+      isDeepWater: isDeepFar && nearStrike <= farStrike,
+      canSwitchEthDeep,
+      ethSupportStrike,
     };
   };
 
+  const btcStrikes = computeCoinStrikes('BTC');
+  const ethStrikes = computeCoinStrikes('ETH');
+
+  const isBlockedForCoin = (sym) => {
+    const gap = sym === 'BTC' ? btcGapQty : ethGapQty;
+    const lowGap = sym === 'BTC' ? btcLowGapGuard : ethLowGapGuard;
+    if (gap <= 0 || lowGap) return true;
+    if (currentTier1 && !allowTier1DeepOverride) return true;
+    if (knifeBySym[sym].triggered) return true;
+    if (deployRatio <= 0) return true;
+    return false;
+  };
+
+  const rawCoinBudget = (sym, gapQty, primaryStrike) => {
+    if (isBlockedForCoin(sym) || primaryStrike <= 0) return 0;
+    return floor2(gapQty * primaryStrike * deployRatio);
+  };
+
+  const btcRawBudget = rawCoinBudget('BTC', btcGapQty, btcStrikes.nearStrike);
+  const ethRawBudget = rawCoinBudget('ETH', ethGapQty, ethStrikes.nearStrike);
+
+  const btcUnlockDeep = btcStrikes.farStrike <= BTC_DEEP_WATER_TICK;
+  const ethUnlockDeep = ethStrikes.farStrike <= ethDeepTarget.tick;
+  const totalCashCap =
+    btcUnlockDeep || ethUnlockDeep ? freeCashBeforeDeepWater : freeCashStandard;
+
+  const rawTotal = btcRawBudget + ethRawBudget;
+  let btcFinalBudget = 0;
+  let ethFinalBudget = 0;
+  let isCashCapped = false;
+
+  if (rawTotal > 0) {
+    if (totalCashCap <= 0) {
+      isCashCapped = true;
+    } else if (rawTotal <= totalCashCap) {
+      btcFinalBudget = btcRawBudget;
+      ethFinalBudget = ethRawBudget;
+    } else {
+      const scale = totalCashCap / rawTotal;
+      btcFinalBudget = floor2(btcRawBudget * scale);
+      ethFinalBudget = floor2(ethRawBudget * scale);
+      isCashCapped = true;
+    }
+  }
+
+  const buildTranchesAndCoin = (sym, budgetUsd, strikes, gapQty, lowGapGuard, spot, change24h) => {
+    const sig = resolvedSignals[sym];
+    const knife = knifeBySym[sym];
+    const postEx = postExercise[sym];
+    const shGuard = sellHighGuards[sym];
+    const tick = getTickSize(sym);
+    const rawApr = Number(customAprs?.[sym]);
+    const aprPct = Number.isFinite(rawApr) && rawApr >= 0 ? rawApr : DEFAULT_REFERENCE_APR;
+
+    const belowMinimum = budgetUsd > 0 && budgetUsd < MIN_ORDER_USD;
+    const effectiveBudget = belowMinimum ? 0 : budgetUsd;
+
+    const makeTranche = (role, label, usd, strikePrice) => {
+      const discountPct = spot > 0 && strikePrice > 0 ? round2(((spot - strikePrice) / spot) * 100) : 0;
+      const fairMeta = computeMinFairApr({
+        spot,
+        strikePrice,
+        sigmaEffPct: sig.sigmaEffPct,
+        tauDays: slot.tauDays,
+      });
+      const estInterest1d = round2(usd * (aprPct / 100) * (TENOR_DAYS / DAYS_PER_YEAR));
+      const flex1d = round2(usd * (BINANCE_FLEX_APR / 100) * (TENOR_DAYS / DAYS_PER_YEAR));
+      const aprEvaluation = evaluateAprEdge({
+        aprPct,
+        principalUsd: usd,
+        minFairAprPct: fairMeta.minFairAprPct,
+        tenorDays: TENOR_DAYS,
+      });
+      return {
+        role,
+        label,
+        principalUsd: usd,
+        strikePrice,
+        discountPct,
+        isDeepWater: sym === 'BTC' ? strikePrice <= BTC_DEEP_WATER_TICK : strikePrice <= ethDeepTarget.tick,
+        minFairAprPct: fairMeta.minFairAprPct,
+        impliedExerciseProbPct: fairMeta.impliedExerciseProbPct,
+        estInterest1d,
+        flex1d,
+        netExcessVsFlex1d: round2(estInterest1d - flex1d),
+        aprEvaluation,
+      };
+    };
+
+    const tranches = [];
+    if (effectiveBudget >= MIN_ORDER_USD) {
+      if (strikes.isSingleStrike || effectiveBudget < MIN_SPLIT_COIN_USD) {
+        tranches.push(makeTranche('far', strikes.isDeepWater ? '深防單檔' : '精準單檔', effectiveBudget, strikes.farStrike));
+      } else {
+        const nearUsd = floor2(effectiveBudget * 0.4);
+        const farUsd = floor2(effectiveBudget - nearUsd);
+        if (nearUsd < MIN_ORDER_USD || farUsd < MIN_ORDER_USD) {
+          tranches.push(makeTranche('far', '遠檔集中', effectiveBudget, strikes.farStrike));
+        } else {
+          tranches.push(makeTranche('near', '近防收息層 (40%)', nearUsd, strikes.nearStrike));
+          tranches.push(makeTranche('far', '深防接針層 (60%)', farUsd, strikes.farStrike));
+        }
+      }
+    }
+
+    const totalCoinPrincipal = round2(tranches.reduce((s, t) => s + t.principalUsd, 0));
+    const primaryTranche = tranches[0] || makeTranche('reference', '觀望參考檔', 0, strikes.farStrike);
+    const totalEstInterest1d = round2(tranches.reduce((s, t) => s + t.estInterest1d, 0));
+    const totalFlex1d = round2(tranches.reduce((s, t) => s + t.flex1d, 0));
+
+    let skipReason = '';
+    if (gapQty <= 0) skipReason = '目標顆數已補齊（扣除在途進行中單據）／無待補缺口';
+    else if (lowGapGuard) skipReason = '剩餘缺口低於 15%，自動停止雙幣低買並保留給現貨深水單';
+    else if (currentTier1 && !allowTier1DeepOverride) skipReason = `Tier-1 數據封鎖（${currentTier1.title}）➔ 本輪 0% NO-TRADE`;
+    else if (knife.triggered) skipReason = `接飛刀熔斷觸發：${knife.reasons.join('；')}`;
+    else if (totalCoinPrincipal < MIN_ORDER_USD) skipReason = '現金保留給定投／深水保護／低於幣安最低申購額 $10';
+
+    return {
+      symbol: sym,
+      tickSize: tick,
+      spot,
+      change24h: round2(change24h),
+      gapQty,
+      targetQty: sym === 'BTC' ? btcTargetQty : ethTargetQty,
+      gapUsdAtStrike: round2(gapQty * primaryTranche.strikePrice),
+      rawTargetUsd: sym === 'BTC' ? btcRawBudget : btcRawBudget && ethRawBudget ? ethRawBudget : budgetUsd,
+      principalUsd: totalCoinPrincipal,
+      strikePrice: primaryTranche.strikePrice,
+      discountPct: primaryTranche.discountPct,
+      isDeepWater: strikes.isDeepWater,
+      lowGapGuard,
+      belowMinimum,
+      isSkipped: totalCoinPrincipal <= 0,
+      skipReason,
+      suggestedAprPct: aprPct,
+      minFairAprPct: primaryTranche.minFairAprPct,
+      impliedExerciseProbPct: primaryTranche.impliedExerciseProbPct,
+      aprEvaluation: primaryTranche.aprEvaluation,
+      estInterest1d: totalEstInterest1d,
+      flex1d: totalFlex1d,
+      netExcessVsFlex1d: round2(totalEstInterest1d - totalFlex1d),
+      sigmaEffPct: sig.sigmaEffPct,
+      signalQuality: sig.signalQuality,
+      marketSignal: sig,
+      knifeStatus: knife,
+      inCooldown48h: postEx.inCooldown48h,
+      hoursRemainingCooldown: postEx.hoursRemainingCooldown,
+      sellHighGuard: shGuard,
+      tranches,
+    };
+  };
+
+  const btcDecision = buildTranchesAndCoin(
+    'BTC',
+    btcFinalBudget,
+    btcStrikes,
+    btcGapQty,
+    btcLowGapGuard,
+    btcSpot,
+    btcChange24h
+  );
+  const ethDecision = buildTranchesAndCoin(
+    'ETH',
+    ethFinalBudget,
+    ethStrikes,
+    ethGapQty,
+    ethLowGapGuard,
+    ethSpot,
+    ethChange24h
+  );
+
+  const totalAllocatedUsd = round2(btcDecision.principalUsd + ethDecision.principalUsd);
+  const remainingFreeAfterUsd = round2(Math.max(0, freeCashBeforeDeepWater - totalAllocatedUsd));
+  const remainingCashAfterUsd = round2(
+    Math.max(0, liveAvailableCash - openSummary.openLockedUsd - totalAllocatedUsd)
+  );
+
+  if (totalCashCap <= 0 && rawTotal > 0) {
+    reasonText += ' 注意：扣除進行中鎖倉、50% 深水保護與 $600 定投預備金後無剩餘可用 USDT。';
+  } else if (isCashCapped) {
+    reasonText += ' 資金保護生效：已依扣除鎖倉＋定投＋深水保留金後之淨額等比例縮放。';
+  }
+
   return {
-    schemaVersion: 3,
+    schemaVersion: 4,
     evaluatedAt: new Date(safeNow).toISOString(),
     cycleDateKey: slot.cycleDateKey,
     settlementDateKey: slot.targetSettlementDateKey,
@@ -630,6 +1224,8 @@ export function computeDailyDualDecision({
     settlementLabel: slot.targetSettlementLabel,
     settlementDisplay: slot.targetSettlementDisplay,
     subscribableHint: slot.subscribableHint,
+    entryWindow: slot.entryWindow,
+    tauDays: slot.tauDays,
     tenorDays: TENOR_DAYS,
     lockWindowEndIso: new Date(slot.lockWindowEndMs).toISOString(),
     priceSource,
@@ -638,22 +1234,44 @@ export function computeDailyDualDecision({
     regimeBadge,
     deployRatioPct: Math.round(deployRatio * 100),
     liveAvailableCash: round2(liveAvailableCash),
+    openLockedUsd: openSummary.openLockedUsd,
+    openCount: openSummary.openCount,
+    dueNowCount: openSummary.dueNowCount,
+    unfilledDeepWaterUsd,
+    deepWaterReserveUsd,
     dcaReserveUsd: DCA_RESERVE_USD,
     minOrderUsd: MIN_ORDER_USD,
-    deployableCashCap,
+    deployableCashCap: freeCashStandard,
+    deployableCashWithDeepWater: freeCashBeforeDeepWater,
     totalAllocatedUsd,
+    remainingFreeAfterUsd,
     remainingCashAfterUsd,
     isCashCapped,
-    isCurrentRoundMacroAlert: Boolean(currentMacroAlert),
-    currentRoundMacroEvent: currentMacroAlert
+    allowTier1DeepOverride: Boolean(allowTier1DeepOverride),
+    isCurrentRoundMacroAlert: Boolean(currentTier1),
+    currentRoundMacroEvent: currentTier1
       ? {
-          id: currentMacroAlert.id,
-          title: currentMacroAlert.title,
-          level: currentMacroAlert.level,
-          hoursAway: round2(currentMacroAlert.hoursAway),
-          isActive: currentMacroAlert.isActive,
-          twTime: currentMacroAlert.twTime,
-          countdownText: currentMacroAlert.countdownText,
+          id: currentTier1.id,
+          title: currentTier1.title,
+          level: currentTier1.level,
+          tier: 1,
+          hoursAway: round2(currentTier1.hoursAway),
+          isActive: currentTier1.isActive,
+          twTime: currentTier1.twTime,
+          countdownText: currentTier1.countdownText,
+        }
+      : null,
+    currentRoundTier2Warning: currentTier2
+      ? {
+          id: currentTier2.id,
+          title: currentTier2.title,
+          level: currentTier2.level,
+          tier: 2,
+          hoursAway: round2(currentTier2.hoursAway),
+          isActive: currentTier2.isActive,
+          twTime: currentTier2.twTime,
+          countdownText: currentTier2.countdownText,
+          message: `⚠️ 本輪跨 Tier-2 數據「${currentTier2.title}」（${currentTier2.twTime} CST），已縮編至 15%，建議延至 23:15 CST 消化後再開或跳過`,
         }
       : null,
     nextRoundMacroWarning: nextRoundMacroWarning
@@ -661,10 +1279,11 @@ export function computeDailyDualDecision({
           id: nextRoundMacroWarning.id,
           title: nextRoundMacroWarning.title,
           level: nextRoundMacroWarning.level,
+          tier: nextRoundMacroWarning.tier,
           hoursAway: round2(nextRoundMacroWarning.hoursAway),
           twTime: nextRoundMacroWarning.twTime,
           nextRoundStartLabel: `${slot.targetSettlementLabel} 起`,
-          message: `⚠️ 預警：下一輪（明日 16:00 起）將跨過 ${nextRoundMacroWarning.title}，屆時建議空手或退守深水線`,
+          message: `⚠️ 預警：下一輪（明日 16:00 起）將跨過 ${nextRoundMacroWarning.title}，本輪已自動收緊倉位至 15% 並外推安全檔位`,
         }
       : null,
     nextMacro: nextMacro
@@ -672,45 +1291,20 @@ export function computeDailyDualDecision({
           id: nextMacro.id,
           title: nextMacro.title,
           level: nextMacro.level,
+          tier: nextMacro.tier,
           hoursAway: round2(nextMacro.hoursAway),
           isActive: nextMacro.isActive,
           twTime: nextMacro.twTime,
           countdownText: nextMacro.countdownText,
         }
       : null,
-    ethUseDeepWater: Boolean(ethUseDeepWater && canSwitchEthToDeepWater),
-    canSwitchEthToDeepWater,
-    ethSupportStrike,
+    ethUseDeepWater: Boolean(ethUseDeepWater && ethStrikes.canSwitchEthDeep),
+    canSwitchEthToDeepWater: ethStrikes.canSwitchEthDeep,
+    ethSupportStrike: ethStrikes.ethSupportStrike,
     reasonText,
     coins: {
-      BTC: buildCoinDecision({
-        sym: 'BTC',
-        spot: btcSpot,
-        change24h: btcChange24h,
-        gapQty: btcGapQty,
-        gapUsdAtStrike: btcGapUsdAtStrike,
-        rawAlloc: rawBtcAlloc,
-        principalUsd: btcFinalPrincipal,
-        strikePrice: btcStrike,
-        discountPct: btcDiscountPct,
-        isDeepWater: btcIsDeepWater,
-        belowMinimum: btcBelowMin,
-        skipReason: btcSkipReason,
-      }),
-      ETH: buildCoinDecision({
-        sym: 'ETH',
-        spot: ethSpot,
-        change24h: ethChange24h,
-        gapQty: ethGapQty,
-        gapUsdAtStrike: ethGapUsdAtStrike,
-        rawAlloc: rawEthAlloc,
-        principalUsd: ethFinalPrincipal,
-        strikePrice: ethStrike,
-        discountPct: ethDiscountPct,
-        isDeepWater: ethIsDeepWater,
-        belowMinimum: ethBelowMin,
-        skipReason: ethSkipReason,
-      }),
+      BTC: btcDecision,
+      ETH: ethDecision,
     },
   };
 }
@@ -731,6 +1325,7 @@ export function createDefaultAutoDecisionState() {
   return {
     notifyEnabled: true,
     ethUseDeepWater: false,
+    allowTier1DeepOverride: false,
     lastEvaluatedSettlementDate: '',
     lastEvaluatedAt: '',
     lastNotifiedPreDate: '',
@@ -841,6 +1436,7 @@ function normalizeDualInvestRecord(rec, isLegacySchema = false) {
   return {
     id: typeof rec.id === 'string' && rec.id ? rec.id : `di-${sym.toLowerCase()}-${Date.now()}`,
     symbol: sym,
+    trancheRole: typeof rec.trancheRole === 'string' ? rec.trancheRole : 'single',
     nodeLabel: nodeLabel || settlementTime,
     roundLabel: roundLabel || (isLegacy8h ? '8H 遷移' : '1 天期 (16:00 CST 結算)'),
     settlementTime,
@@ -868,7 +1464,7 @@ function normalizeAutoDecisionState(raw, isLegacySchema = false) {
 
   const rawRec =
     raw.recommendation && typeof raw.recommendation === 'object' ? raw.recommendation : null;
-  const isV3Rec = Boolean(
+  const isCurrentRec = Boolean(
     rawRec &&
       Number(rawRec.schemaVersion) >= 3 &&
       typeof rawRec.settlementDateKey === 'string' &&
@@ -877,20 +1473,22 @@ function normalizeAutoDecisionState(raw, isLegacySchema = false) {
   );
 
   const lastEvaluatedSettlementDate =
-    typeof raw.lastEvaluatedSettlementDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.lastEvaluatedSettlementDate)
+    typeof raw.lastEvaluatedSettlementDate === 'string' &&
+    /^\d{4}-\d{2}-\d{2}$/.test(raw.lastEvaluatedSettlementDate)
       ? raw.lastEvaluatedSettlementDate
       : '';
 
   return {
     notifyEnabled: raw.notifyEnabled !== false,
     ethUseDeepWater: Boolean(raw.ethUseDeepWater),
-    lastEvaluatedSettlementDate: isLegacySchema || !isV3Rec ? '' : lastEvaluatedSettlementDate,
-    lastEvaluatedAt: isV3Rec && typeof raw.lastEvaluatedAt === 'string' ? raw.lastEvaluatedAt : '',
+    allowTier1DeepOverride: Boolean(raw.allowTier1DeepOverride),
+    lastEvaluatedSettlementDate: isLegacySchema || !isCurrentRec ? '' : lastEvaluatedSettlementDate,
+    lastEvaluatedAt: isCurrentRec && typeof raw.lastEvaluatedAt === 'string' ? raw.lastEvaluatedAt : '',
     lastNotifiedPreDate:
       typeof raw.lastNotifiedPreDate === 'string' ? raw.lastNotifiedPreDate : '',
     lastNotifiedRolloverDate:
       typeof raw.lastNotifiedRolloverDate === 'string' ? raw.lastNotifiedRolloverDate : '',
-    recommendation: isV3Rec ? rawRec : null,
+    recommendation: isCurrentRec ? rawRec : null,
   };
 }
 
