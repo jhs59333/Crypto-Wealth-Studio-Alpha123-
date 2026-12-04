@@ -122,6 +122,15 @@ test('2. Macro Tier-1 / Tier-2 lock-window classification & BTC Math.min deep ov
   assert.equal(resTier1Locked.coins.ETH.principalUsd, 0);
   assert.equal(resTier1Locked.coins.BTC.isSkipped, true);
   assert.equal(resTier1Locked.coins.ETH.isSkipped, true);
+  // Even during 0% NO-TRADE pause, always populate valid < spot referenceStrikes (near + far)
+  assert.ok(resTier1Locked.coins.BTC.referenceStrikes.near.strikePrice < 60600);
+  assert.equal(resTier1Locked.coins.BTC.referenceStrikes.near.strikePrice % 250, 0);
+  assert.ok(resTier1Locked.coins.BTC.referenceStrikes.far.strikePrice <= 52750);
+  assert.equal(resTier1Locked.coins.BTC.referenceStrikes.far.strikePrice % 250, 0);
+  assert.ok(resTier1Locked.coins.ETH.referenceStrikes.near.strikePrice < 1686);
+  assert.equal(resTier1Locked.coins.ETH.referenceStrikes.near.strikePrice % 5, 0);
+  assert.ok(resTier1Locked.coins.ETH.referenceStrikes.far.strikePrice <= 1555);
+  assert.equal(resTier1Locked.coins.ETH.referenceStrikes.far.strikePrice % 5, 0);
 
   // Scenario A with explicit Tier-1 Deep-Water Override: BTC MUST retreat via Math.min to <= 52750, ETH <= 1555
   const resTier1Override = computeDailyDualDecision({
@@ -440,11 +449,34 @@ test('9. Vite SSR Verification: Consolidated Panel, OverviewTab, App & zero-leak
     );
     assert.ok(normalHtml.includes('每日 16:00 雙幣動態精度看板'));
     assert.ok(normalHtml.includes('黃金進場窗'));
+    assert.ok(normalHtml.includes('自動判斷點位'));
+    assert.ok(normalHtml.includes('近防收息點位'));
+    assert.ok(normalHtml.includes('深防接針點位'));
     assert.ok(normalHtml.includes('近防收息層'));
     assert.ok(normalHtml.includes('深防接針層'));
     assert.ok(normalHtml.includes('minFairApr'));
     assert.ok(normalHtml.includes('Sell-High'));
     assert.equal(normalHtml.includes('NaN'), false);
+
+    // Tier-1 NFP day (2026-12-04 10:45) 0% NO-TRADE must STILL display auto-judged near/far strike prices
+    const nfpPauseHtml = renderToStaticMarkup(
+      React.createElement(DualInvestmentPanel, {
+        prices,
+        portfolio,
+        pendingOrdersSummary: {},
+        privacyMode: false,
+        currencyPrefs,
+        radarEvents: RADAR_EVENTS,
+        nowMsOverride: Date.parse('2026-12-04T10:45:00+08:00'),
+      })
+    );
+    assert.ok(nfpPauseHtml.includes('Tier-1 重大數據禁單'));
+    assert.ok(nfpPauseHtml.includes('自動判斷點位'));
+    assert.ok(nfpPauseHtml.includes('近防收息點位'));
+    assert.ok(nfpPauseHtml.includes('深水防線點位'));
+    assert.ok(nfpPauseHtml.includes('$52,750'));
+    assert.ok(nfpPauseHtml.includes('$1,555.00'));
+    assert.equal(nfpPauseHtml.includes('NaN'), false);
 
     // Privacy Mode masks balances, principals, quantities, and health diagnosis
     const privacyHtml = renderToStaticMarkup(

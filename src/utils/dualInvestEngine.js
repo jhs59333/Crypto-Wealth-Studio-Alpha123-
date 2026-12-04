@@ -965,41 +965,47 @@ export function computeDailyDualDecision({
     const sigmaFrac = (sig.sigmaEffPct || (sym === 'BTC' ? 3.0 : 4.2)) / 100;
     const sqrtTau = Math.sqrt(slot.tauDays);
 
-    if (currentTier1) {
-      // Fix: BTC uses Math.min (same defensive direction as ETH), never Math.max
-      const rawDeep = floorToTick(spot * (sym === 'BTC' ? 0.94 : 0.94), tick);
-      const alertStrike =
-        spot > deepTick
-          ? ensureBuyLowStrike(Math.min(deepTick, rawDeep), spot, tick, sym)
-          : ensureBuyLowStrike(spot * 0.985, spot, tick, sym);
-      return {
-        nearStrike: alertStrike,
-        farStrike: alertStrike,
-        isSingleStrike: true,
-        isDeepWater: true,
-        canSwitchEthDeep: false,
-        ethSupportStrike: alertStrike,
-      };
-    }
-
+    const effectiveKNear = currentTier1 ? 1.05 : kNear;
+    const effectiveKFar = currentTier1 ? 1.6 : kFar;
     const cooldownBoost = postExercise[sym].inCooldown48h ? 1.25 : 1;
-    const dNear = clamp(kNear * cooldownBoost * sigmaFrac * sqrtTau, dMin, dMax);
-    const dFar = clamp(Math.max(kFar * cooldownBoost * sigmaFrac * sqrtTau, dNear + 0.012), dMin, dMax);
+    const dNear = clamp(effectiveKNear * cooldownBoost * sigmaFrac * sqrtTau, dMin, dMax);
+    const dFar = clamp(Math.max(effectiveKFar * cooldownBoost * sigmaFrac * sqrtTau, dNear + 0.012), dMin, dMax);
 
-    const nearStrike = resolveWickAwareStrike({
+    const dynamicNearStrike = resolveWickAwareStrike({
       spot,
       targetDiscountFrac: dNear,
       sym,
       low7d: sig.low7d,
       deepLine,
     });
-    let farStrike = resolveWickAwareStrike({
+    const dynamicFarStrike = resolveWickAwareStrike({
       spot,
       targetDiscountFrac: dFar,
       sym,
       low7d: sig.low7d,
       deepLine,
     });
+
+    if (currentTier1) {
+      // Fix: BTC uses Math.min (same defensive direction as ETH), never Math.max
+      const rawDeep = floorToTick(spot * 0.94, tick);
+      const alertStrike =
+        spot > deepTick
+          ? ensureBuyLowStrike(Math.min(deepTick, rawDeep), spot, tick, sym)
+          : ensureBuyLowStrike(spot * 0.985, spot, tick, sym);
+      return {
+        nearStrike: dynamicNearStrike,
+        farStrike: alertStrike,
+        alertStrike,
+        isSingleStrike: true,
+        isDeepWater: true,
+        canSwitchEthDeep: false,
+        ethSupportStrike: dynamicNearStrike,
+      };
+    }
+
+    const nearStrike = dynamicNearStrike;
+    let farStrike = dynamicFarStrike;
 
     const ethSupportStrike = nearStrike;
     const canSwitchEthDeep =
@@ -1008,8 +1014,9 @@ export function computeDailyDualDecision({
     if (sym === 'ETH' && ethUseDeepWater && canSwitchEthDeep) {
       farStrike = ensureBuyLowStrike(ethDeepTarget.tick, ethSpot, ETH_STRIKE_TICK, 'ETH');
       return {
-        nearStrike: farStrike,
+        nearStrike: dynamicNearStrike,
         farStrike,
+        alertStrike: farStrike,
         isSingleStrike: true,
         isDeepWater: true,
         canSwitchEthDeep,
@@ -1025,6 +1032,7 @@ export function computeDailyDualDecision({
     return {
       nearStrike,
       farStrike,
+      alertStrike: farStrike,
       isSingleStrike: nearStrike <= farStrike,
       isDeepWater: isDeepFar && nearStrike <= farStrike,
       canSwitchEthDeep,
@@ -1139,6 +1147,10 @@ export function computeDailyDualDecision({
 
     const totalCoinPrincipal = round2(tranches.reduce((s, t) => s + t.principalUsd, 0));
     const primaryTranche = tranches[0] || makeTranche('reference', '觀望參考檔', 0, strikes.farStrike);
+    const referenceStrikes = {
+      near: makeTranche('ref_near', '近防收息點位', 0, strikes.nearStrike),
+      far: makeTranche('ref_far', currentTier1 ? '深水防線點位' : '深防接針點位', 0, strikes.farStrike),
+    };
     const totalEstInterest1d = round2(tranches.reduce((s, t) => s + t.estInterest1d, 0));
     const totalFlex1d = round2(tranches.reduce((s, t) => s + t.flex1d, 0));
 
@@ -1180,6 +1192,7 @@ export function computeDailyDualDecision({
       inCooldown48h: postEx.inCooldown48h,
       hoursRemainingCooldown: postEx.hoursRemainingCooldown,
       sellHighGuard: shGuard,
+      referenceStrikes,
       tranches,
     };
   };

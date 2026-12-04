@@ -1718,12 +1718,65 @@ export default function DualInvestmentPanel({
                 )}
               </div>
 
+              {/* Always-Visible Auto-Judged Reference Strikes Readout */}
+              {(() => {
+                const refNear = rec.referenceStrikes?.near;
+                const refFar = rec.referenceStrikes?.far;
+                return (
+                  <div className="cws-elevated rounded-xl p-3 border text-xs space-y-2" style={{ borderColor: 'var(--border-subtle)' }}>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <span className="font-bold" style={{ color: 'var(--accent)' }}>
+                        🎯 自動判斷點位（對齊 ${rec.tickSize} 刻度）
+                      </span>
+                      <span className="font-num" style={{ color: 'var(--text-muted)' }}>
+                        剩餘缺口 {maskValue(privacyMode, `${formatQty(sym, rec.gapQty)} ${sym}`)}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2">
+                      <div>
+                        <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                          本輪建議申購
+                        </div>
+                        <div
+                          className="font-num font-bold text-sm sm:text-base mt-0.5"
+                          style={{ color: rec.isSkipped ? 'var(--warning)' : 'var(--accent)' }}
+                        >
+                          {rec.isSkipped ? maskValue(privacyMode, '⛔ 暫停 ($0)') : fmtMoney(rec.principalUsd)}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                          {refNear?.label || '近防收息點位'}
+                        </div>
+                        <div className="font-num font-bold text-sm sm:text-base mt-0.5">
+                          {formatPriceUsd(sym, refNear?.strikePrice ?? rec.strikePrice)}
+                        </div>
+                        <div className="font-num text-[11px]" style={{ color: 'var(--positive)' }}>
+                          -{(refNear?.discountPct ?? rec.discountPct).toFixed(2)}% · Fair {(refNear?.minFairAprPct ?? rec.minFairAprPct).toFixed(0)}%
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                          {refFar?.label || '深防接針點位'}
+                        </div>
+                        <div className="font-num font-bold text-sm sm:text-base mt-0.5">
+                          {formatPriceUsd(sym, refFar?.strikePrice ?? rec.strikePrice)}
+                        </div>
+                        <div className="font-num text-[11px]" style={{ color: 'var(--positive)' }}>
+                          -{(refFar?.discountPct ?? rec.discountPct).toFixed(2)}% · Fair {(refFar?.minFairAprPct ?? rec.minFairAprPct).toFixed(0)}%
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+
               {/* Active 40/60 Split Tranches OR Blocked / Skip Notice */}
               {rec.isSkipped ? (
-                <div className="rounded-xl p-3.5 bg-rose-500/10 border border-rose-500/35 space-y-1.5 text-xs">
+                <div className="rounded-xl p-3 bg-rose-500/10 border border-rose-500/35 space-y-1 text-xs">
                   <div className="font-bold text-rose-300">{rec.skipReason}</div>
                   <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                    保留防守參考刻度：{formatPriceUsd(sym, rec.strikePrice)}（距現價 -{rec.discountPct.toFixed(2)}% · minFairApr {rec.minFairAprPct.toFixed(1)}%）｜剩餘待補缺口：{maskValue(privacyMode, `${formatQty(sym, rec.gapQty)} ${sym}`)}
+                    上方點位為即時波動計算參考（本輪依風控暫停自動下單；若確定要手動微調或掛單，可點上方深水覆寫或展開下方手動區）。
                   </div>
                 </div>
               ) : (
