@@ -1,0 +1,46 @@
+name: Binance Alpha Airdrop Announcement Watch
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+    inputs:
+      send_test:
+        description: 'Send a test push notification instead of live polling'
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  check-alpha-airdrops:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Restore seen Alpha announcement state
+        uses: actions/cache@v4
+        with:
+          path: .alpha-airdrop-state.json
+          key: alpha-airdrop-state-${{ github.run_id }}
+          restore-keys: |
+            alpha-airdrop-state-
+
+      - name: Check Binance Alpha airdrop announcements & push alerts
+        env:
+          ALPHA_WEBHOOK_URL: ${{ secrets.ALPHA_WEBHOOK_URL }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          BARK_URL: ${{ secrets.BARK_URL }}
+        run: |
+          if [ "${{ inputs.send_test }}" = "true" ]; then
+            node scripts/watch-binance-alpha-airdrops.mjs --test
+          else
+            node scripts/watch-binance-alpha-airdrops.mjs --once
+          fi

@@ -88,6 +88,18 @@ export function collectLocalSyncPayload() {
     rawDualInvest && typeof rawDualInvest === 'object' && !Array.isArray(rawDualInvest)
       ? normalizeDualInvestState(rawDualInvest)
       : null;
+  const rawAlphaAnn = safeParseJson(localStorage.getItem('cws_v17_alpha_announcements'), null);
+  const alphaAnnSync =
+    rawAlphaAnn && typeof rawAlphaAnn === 'object' && !Array.isArray(rawAlphaAnn)
+      ? {
+          initialized: Boolean(rawAlphaAnn.initialized),
+          seenIds: Array.isArray(rawAlphaAnn.seenIds)
+            ? rawAlphaAnn.seenIds.filter((id) => typeof id === 'string' && id).slice(-300)
+            : [],
+          lastCheckedAt:
+            typeof rawAlphaAnn.lastCheckedAt === 'string' ? rawAlphaAnn.lastCheckedAt : '',
+        }
+      : null;
 
   const updatedAt = getLocalUpdatedAt() || new Date().toISOString();
   return {
@@ -104,6 +116,7 @@ export function collectLocalSyncPayload() {
       cws_v17_privacy_mode: privacyMode,
       cws_v17_currency_prefs: currencyPrefs,
       cws_v17_dual_invest: dualInvest,
+      cws_v17_alpha_announcements: alphaAnnSync,
     },
   };
 }
@@ -154,6 +167,31 @@ export function applyCloudSyncData(cloudPayload) {
       const migratedDual = normalizeDualInvestState(d.cws_v17_dual_invest);
       localStorage.setItem('cws_v17_dual_invest', JSON.stringify(migratedDual));
       emittedDetail = { ...d, cws_v17_dual_invest: migratedDual };
+    }
+    if (
+      d.cws_v17_alpha_announcements &&
+      typeof d.cws_v17_alpha_announcements === 'object' &&
+      !Array.isArray(d.cws_v17_alpha_announcements)
+    ) {
+      const existingAnn = safeParseJson(localStorage.getItem('cws_v17_alpha_announcements'), {}) || {};
+      const mergedSeen = [
+        ...new Set([
+          ...(Array.isArray(existingAnn.seenIds) ? existingAnn.seenIds : []),
+          ...(Array.isArray(d.cws_v17_alpha_announcements.seenIds)
+            ? d.cws_v17_alpha_announcements.seenIds
+            : []),
+        ].filter((id) => typeof id === 'string' && id)),
+      ].slice(-300);
+      localStorage.setItem(
+        'cws_v17_alpha_announcements',
+        JSON.stringify({
+          ...existingAnn,
+          initialized: Boolean(existingAnn.initialized || d.cws_v17_alpha_announcements.initialized),
+          seenIds: mergedSeen,
+          lastCheckedAt:
+            existingAnn.lastCheckedAt || d.cws_v17_alpha_announcements.lastCheckedAt || '',
+        })
+      );
     }
     if (parseTimestampMs(cloudPayload.updatedAt) > 0) {
       localStorage.setItem(LOCAL_UPDATED_AT_KEY, cloudPayload.updatedAt);

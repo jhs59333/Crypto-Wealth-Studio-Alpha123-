@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  BellRing,
   Calendar,
   Check,
   ChevronDown,
@@ -10,7 +11,12 @@ import {
   Coins,
   Download,
   Edit3,
+  ExternalLink,
+  Gift,
   Plus,
+  Radio,
+  RefreshCw,
+  Settings,
   Sparkles,
   Table,
   Target,
@@ -35,6 +41,13 @@ import {
   ALPHA_UPDATED_EVENT,
   getEntryAirdrops,
 } from '../utils/alphaStore';
+import {
+  ALPHA_ANN_UPDATED_EVENT,
+  markAlphaAnnouncementsRead,
+  pollAlphaAnnouncements,
+  readAlphaAnnState,
+  triggerTestAlphaAnnouncementAlert,
+} from '../utils/alphaAnnouncementMonitor';
 
 const POWER2_AMOUNTS = [4096, 8192, 16384, 32768, 65536, 131072, 262144];
 const WEEKDAY_LABELS = ['日', '一', '二', '三', '四', '五', '六'];
@@ -276,7 +289,15 @@ function buildDemoEntries(year, month1Based) {
   return entries;
 }
 
-export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal, currencyPrefs }) {
+export default function AlphaLedgerTab({
+  privacyMode,
+  syncState,
+  onOpenSyncModal,
+  currencyPrefs,
+  alertConfig,
+  onOpenAlertSettings,
+  onTriggerAlphaBanner,
+}) {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [useUtcCutoff, setUseUtcCutoff] = useState(() => {
     const saved = localStorage.getItem(ALPHA_UTC_CUTOFF_KEY);
@@ -334,6 +355,59 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
   const [assumedDailyInput, setAssumedDailyInput] = useState('');
   const [simulateClaimToday, setSimulateClaimToday] = useState(false);
   const [quickCheckin, setQuickCheckin] = useState(null); // { accId, actualVolume, multiplier, balancePts, wearCost }
+  const [alphaAnnState, setAlphaAnnState] = useState(readAlphaAnnState);
+  const [alphaRadarOpen, setAlphaRadarOpen] = useState(true);
+  const [alphaScanning, setAlphaScanning] = useState(false);
+  const [alphaScanNote, setAlphaScanNote] = useState('');
+
+  useEffect(() => {
+    const syncAlphaAnn = (evt) => {
+      setAlphaAnnState(evt?.detail || readAlphaAnnState());
+    };
+    window.addEventListener(ALPHA_ANN_UPDATED_EVENT, syncAlphaAnn);
+    window.addEventListener(CLOUD_APPLIED_EVENT, syncAlphaAnn);
+    return () => {
+      window.removeEventListener(ALPHA_ANN_UPDATED_EVENT, syncAlphaAnn);
+      window.removeEventListener(CLOUD_APPLIED_EVENT, syncAlphaAnn);
+    };
+  }, []);
+
+  const handleManualAlphaScan = async () => {
+    setAlphaScanning(true);
+    setAlphaScanNote('');
+    try {
+      const res = await pollAlphaAnnouncements({ force: true, alertConfig });
+      setAlphaAnnState(res.state);
+      if (res.newItems?.length > 0) {
+        onTriggerAlphaBanner?.({
+          id: `alpha-${res.newItems[0].id}`,
+          title: res.alertPayload?.title || res.newItems[0].title,
+          body: res.alertPayload?.body || '',
+          url: res.alertPayload?.url || res.newItems[0].url || '',
+          items: res.newItems,
+        });
+        setAlphaScanNote(`發現 ${res.newItems.length} 則新 Alpha 空投／上線公告並已推播！`);
+      } else if (res.ok) {
+        setAlphaScanNote(`掃描完成（共 ${res.state.items.length} 則相關公告，暫無未讀新增）`);
+      } else {
+        setAlphaScanNote('掃描連線逾時，請稍後再試');
+      }
+    } finally {
+      setAlphaScanning(false);
+    }
+  };
+
+  const handleTestAlphaRadarAlert = async () => {
+    const res = await triggerTestAlphaAnnouncementAlert(alertConfig);
+    onTriggerAlphaBanner?.({
+      id: `alpha-test-${Date.now()}`,
+      title: res.title,
+      body: res.body,
+      url: 'https://www.binance.com/en/support/announcement',
+      items: [],
+    });
+    setAlphaScanNote('已送出測試提醒（頂部橫幅＋音效＋桌面通知＋已設定的 Webhook）');
+  };
 
   const fileInputRef = useRef(null);
   const accountsMountedRef = useRef(false);
@@ -1172,6 +1246,171 @@ export default function AlphaLedgerTab({ privacyMode, syncState, onOpenSyncModal
             <Cloud className="w-3.5 h-3.5" /> {syncState?.label || '雲端同步'}
           </button>
         </div>
+      </div>
+
+      {/* Official Binance Alpha Airdrop Announcement Radar */}
+      <div className="cws-panel rounded-2xl p-4 space-y-3 border" style={{ borderColor: 'rgba(16, 185, 129, 0.35)' }}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => setAlphaRadarOpen((v) => !v)}
+            className="flex flex-wrap items-center gap-2 text-left"
+          >
+            <Gift className="w-4 h-4" style={{ color: 'var(--positive)' }} />
+            <span className="text-sm font-bold">
+              幣安 Alpha 官方空投公告即時監控（Binance CMS + 多源 RSS）
+            </span>
+            <span
+              className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full"
+              style={
+                alertConfig?.alphaAirdropEnabled !== false
+                  ? { backgroundColor: 'rgba(16, 185, 129, 0.14)', color: 'var(--positive)' }
+                  : { backgroundColor: 'var(--bg-elevated)', color: 'var(--text-muted)' }
+              }
+            >
+              <Radio className="w-3 h-3" />
+              {alertConfig?.alphaAirdropEnabled !== false
+                ? `監控中 · 每 ${alertConfig?.alphaPollMinutes || 3} 分鐘掃描`
+                : '提醒已暫停'}
+            </span>
+            {(alphaAnnState.unreadIds?.length || 0) > 0 && (
+              <span className="font-num text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300">
+                {alphaAnnState.unreadIds.length} 則新公告
+              </span>
+            )}
+            {alphaRadarOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+          </button>
+
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            <button
+              type="button"
+              onClick={handleManualAlphaScan}
+              disabled={alphaScanning}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl font-semibold hover:opacity-85 disabled:opacity-60"
+              style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${alphaScanning ? 'animate-spin' : ''}`} />
+              <span>{alphaScanning ? '掃描中...' : '立即掃描'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleTestAlphaRadarAlert}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl cws-elevated font-semibold hover:opacity-85"
+              style={{ color: 'var(--positive)' }}
+            >
+              <BellRing className="w-3.5 h-3.5" /> 模擬測試提醒
+            </button>
+            {onOpenAlertSettings && (
+              <button
+                type="button"
+                onClick={onOpenAlertSettings}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl cws-elevated hover:opacity-85"
+              >
+                <Settings className="w-3.5 h-3.5" /> 推播設定
+              </button>
+            )}
+          </div>
+        </div>
+
+        {alphaRadarOpen && (
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+              <span>
+                活躍來源：
+                {alphaAnnState.sources?.length > 0
+                  ? alphaAnnState.sources.join(' / ')
+                  : '待首次掃描（自動抓 Binance Catalog 48/128/93/49 + Google News + 動區 + 鏈新聞）'}
+              </span>
+              <span className="font-num">
+                {alphaAnnState.lastCheckedAt
+                  ? `最後檢查：${new Date(alphaAnnState.lastCheckedAt).toLocaleString('zh-TW', {
+                      timeZone: 'Asia/Taipei',
+                      month: '2-digit',
+                      day: '2-digit',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                      second: '2-digit',
+                      hour12: false,
+                    })} (UTC+8)`
+                  : '尚未掃描'}
+              </span>
+            </div>
+
+            {alphaScanNote && (
+              <div className="text-xs font-semibold" style={{ color: 'var(--accent)' }}>
+                {alphaScanNote}
+              </div>
+            )}
+
+            {(alphaAnnState.items || []).length === 0 ? (
+              <div className="cws-card rounded-xl px-3 py-2.5 text-xs" style={{ color: 'var(--text-muted)' }}>
+                目前清單尚無追蹤中的 Alpha 空投公告；點擊「立即掃描」或等待系統自動輪詢，偵測到未讀新公告將立刻響鈴＋彈窗＋Webhook 通知。
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                {alphaAnnState.items.slice(0, 8).map((item) => {
+                  const isUnread = (alphaAnnState.unreadIds || []).includes(item.id);
+                  return (
+                    <div
+                      key={item.id}
+                      className="cws-card rounded-xl px-3 py-2.5 flex items-start justify-between gap-2.5 text-xs"
+                      style={
+                        isUnread
+                          ? { borderColor: 'var(--positive)', backgroundColor: 'rgba(16, 185, 129, 0.08)' }
+                          : undefined
+                      }
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className="px-1.5 py-0.5 rounded text-[10px] font-bold"
+                            style={{
+                              backgroundColor: item.isAirdropConfirmed
+                                ? 'rgba(16, 185, 129, 0.16)'
+                                : 'var(--accent-soft)',
+                              color: item.isAirdropConfirmed ? 'var(--positive)' : 'var(--accent)',
+                            }}
+                          >
+                            {item.categoryLabel}
+                          </span>
+                          {item.tokenHint && (
+                            <span className="font-num px-1.5 py-0.5 rounded text-[10px] font-bold cws-elevated">
+                              ${item.tokenHint}
+                            </span>
+                          )}
+                          {isUnread && (
+                            <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-500/20 text-amber-300">
+                              NEW
+                            </span>
+                          )}
+                          <span className="font-num text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                            {item.publishedAt} · {item.source}
+                          </span>
+                        </div>
+                        <div className="font-semibold leading-snug line-clamp-2">
+                          {item.title}
+                        </div>
+                      </div>
+                      {item.url && (
+                        <a
+                          href={item.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          onClick={() => markAlphaAnnouncementsRead([item.id])}
+                          className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-lg cws-elevated hover:opacity-80 text-[11px]"
+                          style={{ color: 'var(--accent)' }}
+                        >
+                          <span>詳情</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* All-Account Overview Matrix + Quick Check-in + 3-Day Reachable */}

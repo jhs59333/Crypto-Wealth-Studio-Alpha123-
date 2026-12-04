@@ -11,6 +11,7 @@ import {
   CloudOff,
   Eye,
   EyeOff,
+  Gift,
   Loader2,
   Moon,
   Pause,
@@ -40,6 +41,7 @@ import {
   requestBrowserNotificationPermission,
   sendAlertNotification,
 } from '../utils/priceAlerts';
+import { triggerTestAlphaAnnouncementAlert } from '../utils/alphaAnnouncementMonitor';
 
 const THEME_OPTIONS = [
   { id: 'cyber', label: '深色', icon: Moon },
@@ -146,6 +148,7 @@ export default function HeaderAndRadar({
   onOpenSyncModal,
   alertConfig,
   onUpdateAlertConfig,
+  openAlertModalTick = 0,
   currencyPrefs,
   onUpdateCurrencyPrefs,
 }) {
@@ -203,6 +206,16 @@ export default function HeaderAndRadar({
     const timer = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    if (openAlertModalTick > 0) {
+      setAlertDraft(alertConfig || {});
+      setCorridorDraft(readPortfolioState().corridorThresholds || createDefaultCorridorThresholds());
+      setAlertHistory(readAlertHistory());
+      setTestAlertStatus('');
+      setIsAlertModalOpen(true);
+    }
+  }, [openAlertModalTick]);
 
   const btcPrice = prices.BTC?.price ?? COINS_CONFIG[0].fallbackPrice;
   const ethPrice = prices.ETH?.price ?? COINS_CONFIG[1].fallbackPrice;
@@ -698,7 +711,7 @@ export default function HeaderAndRadar({
                     : { backgroundColor: 'var(--bg-card)', color: 'var(--text-secondary)', border: '1px solid var(--border-subtle)' }
                 }
               >
-                <Icon className="w-4 h-4" />
+                {Icon && <Icon className="w-4 h-4" />}
                 <span>{tab.label}</span>
               </button>
             );
@@ -814,6 +827,84 @@ export default function HeaderAndRadar({
                     <option value={30}>30 分鐘</option>
                     <option value={60}>60 分鐘</option>
                   </select>
+                </div>
+              </div>
+
+              {/* Binance Alpha Airdrop Official Announcement Alerts */}
+              <div
+                className="cws-card rounded-xl p-3 space-y-2 border"
+                style={{ borderColor: 'rgba(16, 185, 129, 0.35)' }}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-bold flex items-center gap-1.5" style={{ color: 'var(--positive)' }}>
+                    <Gift className="w-4 h-4" />
+                    幣安 Alpha 空投公告即時提醒（自動多源監控）
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const res = await triggerTestAlphaAnnouncementAlert(alertDraft);
+                      setAlertHistory(readAlertHistory());
+                      if (res?.notifyRes?.webhookAttempted && !res.notifyRes.webhookOk) {
+                        setTestAlertStatus(
+                          `Alpha 測試已觸發，但 Webhook 推播失敗（${res.notifyRes.webhookError || '請檢查網址'}）`
+                        );
+                      } else {
+                        setTestAlertStatus('已發送 Alpha 空投測試提醒（音效 / 瀏覽器通知 / Webhook）');
+                      }
+                    }}
+                    className="px-2.5 py-1 rounded-lg text-[11px] font-semibold cws-elevated hover:opacity-85"
+                    style={{ color: 'var(--positive)' }}
+                  >
+                    測試 Alpha 空投推播
+                  </button>
+                </div>
+
+                <label className="inline-flex items-center gap-2 font-semibold cursor-pointer block">
+                  <input
+                    type="checkbox"
+                    checked={alertDraft.alphaAirdropEnabled !== false}
+                    onChange={(e) =>
+                      setAlertDraft((d) => ({ ...d, alphaAirdropEnabled: e.target.checked }))
+                    }
+                  />
+                  啟用幣安 Alpha 空投公告即時監控（獨立於價格警報，偵測新公告立即響鈴＋彈窗＋Webhook）
+                </label>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                  <label className="inline-flex items-center gap-2 cursor-pointer" style={{ color: 'var(--text-secondary)' }}>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(alertDraft.alphaOnlyConfirmedAirdrops)}
+                      onChange={(e) =>
+                        setAlertDraft((d) => ({ ...d, alphaOnlyConfirmedAirdrops: e.target.checked }))
+                      }
+                    />
+                    <span>僅通知明確空投／Alpha 積分／TGE（略過一般 Alpha 上線預告）</span>
+                  </label>
+
+                  <label className="inline-flex items-center gap-1.5" style={{ color: 'var(--text-secondary)' }}>
+                    <span>掃描間隔</span>
+                    <select
+                      value={alertDraft.alphaPollMinutes || 3}
+                      onChange={(e) =>
+                        setAlertDraft((d) => ({
+                          ...d,
+                          alphaPollMinutes: Number(e.target.value) || 3,
+                        }))
+                      }
+                      className="cws-input rounded-lg px-2 py-1 font-num"
+                    >
+                      <option value={1}>1 分鐘</option>
+                      <option value={3}>3 分鐘（建議）</option>
+                      <option value={5}>5 分鐘</option>
+                      <option value={10}>10 分鐘</option>
+                    </select>
+                  </label>
+                </div>
+
+                <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  關掉網頁也要收通知？專案已內建 24/7 GitHub Actions（<code className="font-num">.github/workflows/alpha-airdrop-watch.yml</code>）與本機背景守護腳本，綁定上方 Webhook / Telegram / Bark 即全天候推播。
                 </div>
               </div>
 

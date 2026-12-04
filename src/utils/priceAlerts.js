@@ -31,6 +31,9 @@ export function createDefaultAlertConfig() {
     useProxy: true,
     cooldownMinutes: 15,
     customRules: [],
+    alphaAirdropEnabled: true,
+    alphaOnlyConfirmedAirdrops: false,
+    alphaPollMinutes: 3,
   };
 }
 
@@ -61,6 +64,7 @@ export function readAlertConfig() {
     const raw = localStorage.getItem(ALERT_CONFIG_KEY);
     if (!raw) return defaults;
     const parsed = JSON.parse(raw);
+    const pollMins = Number(parsed.alphaPollMinutes);
     return {
       enabled: Boolean(parsed.enabled),
       browserNotify: parsed.browserNotify !== false,
@@ -72,6 +76,12 @@ export function readAlertConfig() {
           ? Number(parsed.cooldownMinutes)
           : defaults.cooldownMinutes,
       customRules: normalizeCustomRules(parsed.customRules),
+      alphaAirdropEnabled: parsed.alphaAirdropEnabled !== false,
+      alphaOnlyConfirmedAirdrops: Boolean(parsed.alphaOnlyConfirmedAirdrops),
+      alphaPollMinutes:
+        Number.isFinite(pollMins) && pollMins >= 1
+          ? Math.min(30, Math.round(pollMins))
+          : defaults.alphaPollMinutes,
     };
   } catch {
     return defaults;
@@ -79,6 +89,7 @@ export function readAlertConfig() {
 }
 
 export function saveAlertConfig(next) {
+  const pollMins = Number(next?.alphaPollMinutes);
   const normalized = {
     enabled: Boolean(next?.enabled),
     browserNotify: next?.browserNotify !== false,
@@ -90,6 +101,10 @@ export function saveAlertConfig(next) {
         ? Number(next.cooldownMinutes)
         : 15,
     customRules: normalizeCustomRules(next?.customRules),
+    alphaAirdropEnabled: next?.alphaAirdropEnabled !== false,
+    alphaOnlyConfirmedAirdrops: Boolean(next?.alphaOnlyConfirmedAirdrops),
+    alphaPollMinutes:
+      Number.isFinite(pollMins) && pollMins >= 1 ? Math.min(30, Math.round(pollMins)) : 3,
   };
   localStorage.setItem(ALERT_CONFIG_KEY, JSON.stringify(normalized));
   return normalized;
@@ -181,7 +196,7 @@ export function playAlertBeep() {
   }
 }
 
-async function postWebhookMessage(webhookUrl, title, body, useProxy = true) {
+export async function postWebhookMessage(webhookUrl, title, body, useProxy = true) {
   if (!webhookUrl || !/^https?:\/\//i.test(webhookUrl)) {
     return { webhookAttempted: false, webhookOk: true, webhookStatus: null, webhookError: '' };
   }

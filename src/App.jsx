@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { BellRing, Coins, LayoutDashboard, LineChart, Wallet, Waves, X } from 'lucide-react';
+import { BellRing, Coins, ExternalLink, Gift, LayoutDashboard, LineChart, Wallet, Waves, X } from 'lucide-react';
 import HeaderAndRadar from './components/HeaderAndRadar';
 import OverviewTab from './components/OverviewTab';
 import WealthLedgerTab from './components/WealthLedgerTab';
@@ -46,6 +46,10 @@ import {
   readCurrencyPrefs,
   saveCurrencyPrefs,
 } from './utils/currencyStore';
+import {
+  markAlphaAnnouncementsRead,
+  pollAlphaAnnouncements,
+} from './utils/alphaAnnouncementMonitor';
 
 const TABS = [
   { id: 'overview', label: '總覽 × 掛單', icon: LayoutDashboard },
@@ -196,6 +200,8 @@ export default function App() {
   const [currencyPrefs, setCurrencyPrefs] = useState(readCurrencyPrefs);
   const [dualInvestBanner, setDualInvestBanner] = useState(null);
   const [dualJumpTick, setDualJumpTick] = useState(0);
+  const [alphaAlertBanner, setAlphaAlertBanner] = useState(null);
+  const [openAlertModalTick, setOpenAlertModalTick] = useState(0);
   const [syncState, setSyncState] = useState(() => {
     const cfg = readGistConfig();
     if (!cfg.token || !cfg.gistId) {
@@ -734,6 +740,56 @@ export default function App() {
     return saved;
   }, []);
 
+  const alertConfigRef = useRef(alertConfig);
+  alertConfigRef.current = alertConfig;
+  const lastAlphaPollMsRef = useRef(0);
+
+  const runAlphaAnnPoll = useCallback(async (force = false) => {
+    const cfg = alertConfigRef.current;
+    if (!force && cfg?.alphaAirdropEnabled === false) return;
+    lastAlphaPollMsRef.current = Date.now();
+    try {
+      const res = await pollAlphaAnnouncements({ force, alertConfig: cfg });
+      if (res?.newItems?.length > 0 && cfg?.alphaAirdropEnabled !== false) {
+        const first = res.newItems[0];
+        setAlphaAlertBanner({
+          id: `alpha-${first.id}`,
+          title: res.alertPayload?.title || `🪂 幣安 Alpha 新空投公告：${first.title}`,
+          body:
+            res.alertPayload?.body ||
+            `發布時間：${first.publishedAt} (UTC+8)｜來源：${first.source}`,
+          url: res.alertPayload?.url || first.url || '',
+          items: res.newItems,
+        });
+      }
+    } catch {
+      // swallow background poll errors
+    }
+  }, []);
+
+  useEffect(() => {
+    runAlphaAnnPoll(false);
+    const pollMs = Math.max(1, Number(alertConfig?.alphaPollMinutes || 3)) * 60 * 1000;
+    const timer = setInterval(() => {
+      if (alertConfigRef.current?.alphaAirdropEnabled !== false) {
+        runAlphaAnnPoll(false);
+      }
+    }, pollMs);
+    const onVisibility = () => {
+      if (
+        document.visibilityState === 'visible' &&
+        Date.now() - lastAlphaPollMsRef.current >= 60 * 1000
+      ) {
+        runAlphaAnnPoll(false);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [alertConfig?.alphaPollMinutes, alertConfig?.alphaAirdropEnabled, runAlphaAnnPoll]);
+
   useEffect(() => {
     evaluatePriceAlerts(prices, alertConfig);
   }, [prices, alertConfig]);
@@ -940,11 +996,75 @@ export default function App() {
         onOpenSyncModal={() => setIsSyncModalOpen(true)}
         alertConfig={alertConfig}
         onUpdateAlertConfig={handleUpdateAlertConfig}
+        openAlertModalTick={openAlertModalTick}
         currencyPrefs={currencyPrefs}
         onUpdateCurrencyPrefs={handleUpdateCurrencyPrefs}
       />
 
       <main className="flex-1 max-w-[1440px] w-full mx-auto px-3 sm:px-5 py-5">
+        {alphaAlertBanner && (
+          <div
+            className="mb-4 rounded-2xl px-4 py-3.5 border flex flex-wrap items-center justify-between gap-3 text-xs shadow-md"
+            style={{
+              backgroundColor: 'rgba(16, 185, 129, 0.14)',
+              borderColor: 'rgba(16, 185, 129, 0.55)',
+            }}
+          >
+            <div className="flex items-start gap-2.5 min-w-0">
+              <Gift
+                className="w-4 h-4 shrink-0 mt-0.5 animate-pulse"
+                style={{ color: 'var(--positive)' }}
+              />
+              <div className="space-y-0.5 min-w-0">
+                <div className="font-bold text-sm" style={{ color: 'var(--positive)' }}>
+                  {alphaAlertBanner.title}
+                </div>
+                <div className="whitespace-pre-line break-words" style={{ color: 'var(--text-secondary)' }}>
+                  {alphaAlertBanner.body}
+                </div>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {alphaAlertBanner.url && (
+                <a
+                  href={alphaAlertBanner.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  onClick={() => markAlphaAnnouncementsRead()}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl font-bold transition hover:opacity-90"
+                  style={{ backgroundColor: 'var(--positive)', color: '#052e16' }}
+                >
+                  <span>開啟官方公告</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('alpha');
+                  markAlphaAnnouncementsRead();
+                  setAlphaAlertBanner(null);
+                }}
+                className="px-3 py-1.5 rounded-xl font-bold cws-elevated transition hover:opacity-90"
+                style={{ color: 'var(--accent)' }}
+              >
+                前往 Alpha 監控
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  markAlphaAnnouncementsRead();
+                  setAlphaAlertBanner(null);
+                }}
+                title="關閉提醒"
+                className="p-1.5 rounded-lg hover:opacity-75"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
         {dualInvestBanner && (
           <div
             className="mb-4 rounded-2xl px-4 py-3 border flex flex-wrap items-center justify-between gap-3 text-xs shadow-sm"
@@ -1034,6 +1154,9 @@ export default function App() {
               syncState={syncState}
               onOpenSyncModal={() => setIsSyncModalOpen(true)}
               currencyPrefs={currencyPrefs}
+              alertConfig={alertConfig}
+              onOpenAlertSettings={() => setOpenAlertModalTick((t) => t + 1)}
+              onTriggerAlphaBanner={setAlphaAlertBanner}
             />
           )}
           {activeTab === 'wolfy' && (

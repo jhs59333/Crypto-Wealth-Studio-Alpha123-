@@ -6,3 +6,4 @@ dist/
 .env
 .env.*
 antigravity-context-viewer-main/
+.alpha-airdrop-state.json

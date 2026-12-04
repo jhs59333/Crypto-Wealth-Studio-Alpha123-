@@ -8,7 +8,9 @@
     "build": "vite build",
     "preview": "vite preview",
     "validate": "node scripts/validate-snapshot.mjs",
-    "archive:export": "node scripts/export-archives.mjs"
+    "archive:export": "node scripts/export-archives.mjs",
+    "check:alpha": "node scripts/watch-binance-alpha-airdrops.mjs --once",
+    "watch:alpha": "node scripts/watch-binance-alpha-airdrops.mjs --watch --win-notify"
   },
   "dependencies": {
     "lucide-react": "^0.511.0",
