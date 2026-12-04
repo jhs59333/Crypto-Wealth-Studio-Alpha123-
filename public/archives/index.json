@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-03T01:00:00.000Z",
+  "updatedAt": "2026-12-04T01:00:00.000Z",
   "inlineDates": [
     "2026-11-29",
     "2026-11-28",
@@ -10,6 +10,11 @@
     "2026-11"
   ],
   "dates": [
+    {
+      "date": "2026-12-04",
+      "month": "2026-12",
+      "headline": "後量子加密恐慌引爆逾 $1.8B 爆倉、BTC 插針 $50.9k–$52.2k 觸及深水防線，初領創 57 年新低且 DXY 破 105"
+    },
     {
       "date": "2026-12-03",
       "month": "2026-12",
@@ -172,6 +177,17 @@
       "hawkDims": 3,
       "doveDims": 1,
       "neutralDims": 2
+    },
+    {
+      "date": "2026-12-04",
+      "month": "2026-12",
+      "headline": "後量子加密恐慌引爆逾 $1.8B 爆倉、BTC 插針 $50.9k–$52.2k 觸及深水防線，初領創 57 年新低且 DXY 破 105",
+      "doveConf": 48,
+      "hawkConf": 89,
+      "neutralConf": 90,
+      "hawkDims": 4,
+      "doveDims": 1,
+      "neutralDims": 1
     }
   ]
 }
