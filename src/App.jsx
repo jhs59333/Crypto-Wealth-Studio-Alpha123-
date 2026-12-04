@@ -21,6 +21,7 @@ import {
   getDailySettlementSlot,
   isLivePriceSource,
   readDualInvestState,
+  reconcileSettledSeedDualRecords,
   saveDualInvestState,
   triggerDailyRolloverNotification,
 } from './utils/dualInvestEngine';
@@ -237,6 +238,23 @@ export default function App() {
     localStorage.setItem('cws_v17_active_tab', activeTab);
   }, [activeTab]);
 
+  const syncSettledSeedRecords = useCallback(() => {
+    const p = readPortfolioState();
+    const d = readDualInvestState();
+    const res = reconcileSettledSeedDualRecords(p, d);
+    if (res.changed) {
+      savePortfolioState(res.portfolio);
+      saveDualInvestState(res.dualState, { origin: 'app-seed-reconcile' });
+      if (!isApplyingRemote()) {
+        notifyLocalDataChanged();
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    syncSettledSeedRecords();
+  }, [syncSettledSeedRecords]);
+
   // Listen to cloud sync pulls and update App-level settings
   useEffect(() => {
     const onCloudApplied = (evt) => {
@@ -253,6 +271,7 @@ export default function App() {
       if (d.cws_v17_currency_prefs && typeof d.cws_v17_currency_prefs === 'object') {
         setCurrencyPrefs(saveCurrencyPrefs(d.cws_v17_currency_prefs));
       }
+      syncSettledSeedRecords();
     };
     const onCurrencyChanged = (evt) => {
       if (evt?.detail) {
@@ -273,7 +292,7 @@ export default function App() {
       window.removeEventListener(CURRENCY_UPDATED_EVENT, onCurrencyChanged);
       window.removeEventListener(SYNC_STATUS_EVENT, onSyncConfigChange);
     };
-  }, []);
+  }, [syncSettledSeedRecords]);
 
   useEffect(() => {
     if (currencyPrefs?.autoRate !== false) {

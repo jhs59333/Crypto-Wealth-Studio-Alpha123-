@@ -1,5 +1,10 @@
-import { COINS_CONFIG, CORRIDOR_THRESHOLDS, RADAR_EVENTS } from '../data/marketSnapshot.js';
-import { recordCashFlow } from './portfolioStore.js';
+import {
+  COINS_CONFIG,
+  CORRIDOR_THRESHOLDS,
+  RADAR_EVENTS,
+  SETTLED_DUAL_SEED_RECORDS,
+} from '../data/marketSnapshot.js';
+import { createDefaultDeepWaterOrders, recordCashFlow } from './portfolioStore.js';
 import { computeDualMarketSignals } from './taMetrics.js';
 
 export const DUAL_INVEST_STORAGE_KEY = 'cws_v17_dual_invest';
@@ -1348,11 +1353,14 @@ export function createDefaultAutoDecisionState() {
 }
 
 export function createDefaultDualInvestState() {
+  const seedRecords = (Array.isArray(SETTLED_DUAL_SEED_RECORDS) ? SETTLED_DUAL_SEED_RECORDS : [])
+    .map((r) => normalizeDualInvestRecord(r, false))
+    .filter(Boolean);
   return {
     schemaVersion: 3,
     btc: createDefaultCoinConfig('BTC'),
     eth: createDefaultCoinConfig('ETH'),
-    records: [],
+    records: seedRecords,
     autoDecision: createDefaultAutoDecisionState(),
   };
 }
@@ -1446,6 +1454,10 @@ function normalizeDualInvestRecord(rec, isLegacySchema = false) {
   const effectiveEntryPrice =
     Number.isFinite(rawEffEntry) && rawEffEntry >= 0 ? rawEffEntry : 0;
 
+  const rawSettlementPrice = Number(rec.settlementPrice);
+  const settlementPrice =
+    Number.isFinite(rawSettlementPrice) && rawSettlementPrice > 0 ? rawSettlementPrice : null;
+
   return {
     id: typeof rec.id === 'string' && rec.id ? rec.id : `di-${sym.toLowerCase()}-${Date.now()}`,
     symbol: sym,
@@ -1461,6 +1473,7 @@ function normalizeDualInvestRecord(rec, isLegacySchema = false) {
     outcome,
     principalUsd: round2(principalUsd),
     targetPrice,
+    ...(settlementPrice !== null ? { settlementPrice } : {}),
     aprPct,
     earnedInterestUsd,
     acquiredQty,
@@ -1659,6 +1672,169 @@ export function applyDualSettlementToPortfolio(prevPortfolio, record, fallbackDa
   }
 
   return prevPortfolio;
+}
+
+/**
+ * Idempotently reconciles verified settled Dual Investment seeds (e.g. 2026-12-04 16:00 CST)
+ * into existing browser / Gist portfolio & Dual Investment state without double-counting.
+ */
+export function reconcileSettledSeedDualRecords(portfolio, dualState) {
+  const seeds = Array.isArray(SETTLED_DUAL_SEED_RECORDS) ? SETTLED_DUAL_SEED_RECORDS : [];
+  if (seeds.length === 0 || !portfolio || typeof portfolio !== 'object' || !dualState || typeof dualState !== 'object') {
+    return { portfolio, dualState, changed: false };
+  }
+
+  let nextPortfolio = {
+    ...portfolio,
+    appliedSeedSettlementIds:
+      portfolio.appliedSeedSettlementIds &&
+      typeof portfolio.appliedSeedSettlementIds === 'object' &&
+      !Array.isArray(portfolio.appliedSeedSettlementIds)
+        ? { ...portfolio.appliedSeedSettlementIds }
+        : {},
+  };
+  let nextRecords = Array.isArray(dualState.records) ? [...dualState.records] : [];
+  let changed = false;
+  let appliedAnyHoldingToPortfolio = false;
+
+  for (const seed of seeds) {
+    if (!seed?.id) continue;
+    const sym = String(seed.symbol || '').toUpperCase();
+    const alreadyInAppliedMap = nextPortfolio.appliedSeedSettlementIds[seed.id] === true;
+    const alreadyInTradeHistory =
+      Array.isArray(nextPortfolio.tradeHistory) &&
+      nextPortfolio.tradeHistory.some((t) => t && t.dualInvestRecordId === seed.id);
+
+    if (alreadyInAppliedMap || alreadyInTradeHistory) {
+      if (!alreadyInAppliedMap) {
+        nextPortfolio.appliedSeedSettlementIds[seed.id] = true;
+        changed = true;
+      }
+      continue;
+    }
+
+    const preThreshold = sym === 'BTC' ? 0.0185 : 1.0;
+    const currentHeld = Number(nextPortfolio.positions?.[sym]?.held || 0);
+
+    // 1) Check if an already-settled matching record exists
+    const settledMatch = nextRecords.find(
+      (r) =>
+        r &&
+        r.outcome === 'exercised' &&
+        String(r.symbol || '').toUpperCase() === sym &&
+        String(r.dateKey || '').replace(/\//g, '-') === seed.dateKey &&
+        Math.abs(Number(r.principalUsd || 0) - seed.principalUsd) <= 1
+    );
+
+    if (settledMatch) {
+      nextPortfolio.appliedSeedSettlementIds[seed.id] = true;
+      changed = true;
+      continue;
+    }
+
+    // 2) Check if an open matching record exists (upgrade in-place)
+    const openMatchIdx = nextRecords.findIndex(
+      (r) =>
+        r &&
+        r.outcome === 'open' &&
+        String(r.symbol || '').toUpperCase() === sym &&
+        Math.abs(Number(r.principalUsd || 0) - seed.principalUsd) <= 1 &&
+        Math.abs(Number(r.targetPrice || 0) - seed.targetPrice) <= 5
+    );
+
+    if (openMatchIdx >= 0) {
+      const existingOpen = nextRecords[openMatchIdx];
+      const upgraded = normalizeDualInvestRecord(
+        {
+          ...existingOpen,
+          outcome: 'exercised',
+          settlementTime: seed.settlementTime,
+          settledAt: seed.settledAt,
+          dateKey: seed.dateKey,
+          settlementPrice: seed.settlementPrice,
+          aprPct: seed.aprPct,
+          earnedInterestUsd: seed.earnedInterestUsd,
+          acquiredQty: seed.acquiredQty,
+          effectiveEntryPrice: seed.effectiveEntryPrice,
+          syncedToPortfolio: true,
+          note: seed.note,
+        },
+        false
+      );
+      if (upgraded) {
+        nextRecords[openMatchIdx] = upgraded;
+        if (currentHeld < preThreshold) {
+          const updatedPortfolio = applyDualSettlementToPortfolio(
+            nextPortfolio,
+            upgraded,
+            seed.dateKey
+          );
+          if (updatedPortfolio !== nextPortfolio) {
+            nextPortfolio = {
+              ...updatedPortfolio,
+              appliedSeedSettlementIds: { ...nextPortfolio.appliedSeedSettlementIds },
+            };
+            appliedAnyHoldingToPortfolio = true;
+          }
+        }
+      }
+      nextPortfolio.appliedSeedSettlementIds[seed.id] = true;
+      changed = true;
+      continue;
+    }
+
+    // 3) No matching record: prepend seed record, and apply holding delta only if pre-settlement
+    const normalizedSeed = normalizeDualInvestRecord(seed, false);
+    if (normalizedSeed) {
+      nextRecords = [normalizedSeed, ...nextRecords].slice(0, RECORDS_CAP);
+      if (currentHeld < preThreshold) {
+        const updatedPortfolio = applyDualSettlementToPortfolio(
+          nextPortfolio,
+          normalizedSeed,
+          seed.dateKey
+        );
+        if (updatedPortfolio !== nextPortfolio) {
+          nextPortfolio = {
+            ...updatedPortfolio,
+            appliedSeedSettlementIds: { ...nextPortfolio.appliedSeedSettlementIds },
+          };
+          appliedAnyHoldingToPortfolio = true;
+        }
+      }
+    }
+    nextPortfolio.appliedSeedSettlementIds[seed.id] = true;
+    changed = true;
+  }
+
+  if (appliedAnyHoldingToPortfolio) {
+    const orders = Array.isArray(nextPortfolio.deepWaterOrders) ? nextPortfolio.deepWaterOrders : [];
+    const hasNoRealFills = Object.keys(nextPortfolio.realFilledOrderIds || {}).length === 0;
+    const isLegacyPre1204Orders = orders.some(
+      (o) =>
+        o &&
+        ((o.id === 'btc-deep-1' && Math.abs(Number(o.qty) - 0.00491) < 1e-6) ||
+          (o.id === 'eth-deep-1' && Math.abs(Number(o.qty) - 0.2) < 1e-6))
+    );
+    if (hasNoRealFills && isLegacyPre1204Orders) {
+      nextPortfolio = {
+        ...nextPortfolio,
+        deepWaterOrders: createDefaultDeepWaterOrders(),
+      };
+    }
+  }
+
+  if (!changed) {
+    return { portfolio, dualState, changed: false };
+  }
+
+  return {
+    portfolio: nextPortfolio,
+    dualState: {
+      ...dualState,
+      records: nextRecords,
+    },
+    changed: true,
+  };
 }
 
 export function readDualInvestState() {

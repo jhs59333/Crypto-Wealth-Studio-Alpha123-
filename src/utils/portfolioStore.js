@@ -1,4 +1,9 @@
-import { COINS_CONFIG, CORRIDOR_THRESHOLDS, PORTFOLIO_BASELINE } from '../data/marketSnapshot.js';
+import {
+  COINS_CONFIG,
+  CORRIDOR_THRESHOLDS,
+  PORTFOLIO_BASELINE,
+  SETTLED_DUAL_SEED_RECORDS,
+} from '../data/marketSnapshot.js';
 
 export const PORTFOLIO_STORAGE_KEY = 'cws_v17_portfolio_state';
 export const PORTFOLIO_UPDATED_EVENT = 'cws-portfolio-updated';
@@ -168,8 +173,40 @@ function normalizeTargetAllocation(rawAlloc) {
   return out;
 }
 
+function buildSeedSettlementDefaults() {
+  const seeds = Array.isArray(SETTLED_DUAL_SEED_RECORDS) ? SETTLED_DUAL_SEED_RECORDS : [];
+  const appliedSeedSettlementIds = {};
+  const seedTradeHistory = [];
+
+  for (const seed of seeds) {
+    if (!seed?.id) continue;
+    appliedSeedSettlementIds[seed.id] = true;
+    seedTradeHistory.push({
+      id: `dual-fill-${seed.id}`,
+      dualInvestRecordId: seed.id,
+      type: 'order-fill',
+      timestamp: seed.settledAt || new Date().toISOString(),
+      dateKey: seed.dateKey || '2026-12-04',
+      exchange: 'binance',
+      totalCostUsd: Number(seed.principalUsd || 0),
+      items: [
+        {
+          symbol: seed.symbol,
+          qty: Number(seed.acquiredQty || 0),
+          price: Number(seed.effectiveEntryPrice || seed.targetPrice || 0),
+          cost: Number(seed.principalUsd || 0),
+        },
+      ],
+      note: seed.note || `每日 16:00 雙幣低買行權接幣：${seed.symbol}`,
+    });
+  }
+
+  return { appliedSeedSettlementIds, seedTradeHistory };
+}
+
 export function createDefaultPortfolioState() {
   const basePos = PORTFOLIO_BASELINE?.positions || {};
+  const { appliedSeedSettlementIds, seedTradeHistory } = buildSeedSettlementDefaults();
   return {
     asOf: PORTFOLIO_BASELINE?.asOf || new Date().toISOString().slice(0, 10).replace(/-/g, '/'),
     binanceAvailableUsdt: Number(PORTFOLIO_BASELINE?.binanceAvailableUsdt ?? 0),
@@ -185,13 +222,14 @@ export function createDefaultPortfolioState() {
       LINK: { ...DEFAULT_RWA_POSITIONS.LINK, ...(basePos.LINK || {}) },
     },
     realFilledOrderIds: {},
+    appliedSeedSettlementIds,
     deepWaterOrders: createDefaultDeepWaterOrders(),
     corridorThresholds: createDefaultCorridorThresholds(),
     dcaWeights: createDefaultDcaWeights(),
     takeProfitPlans: {},
     targetAllocation: { ...DEFAULT_TARGET_ALLOCATION },
     realizedPnlTotal: 0,
-    tradeHistory: [],
+    tradeHistory: seedTradeHistory,
     netWorthHistory: [],
   };
 }
@@ -230,6 +268,12 @@ export function normalizePortfolioState(raw) {
     realFilledOrderIds:
       raw.realFilledOrderIds && typeof raw.realFilledOrderIds === 'object' && !Array.isArray(raw.realFilledOrderIds)
         ? raw.realFilledOrderIds
+        : {},
+    appliedSeedSettlementIds:
+      raw.appliedSeedSettlementIds &&
+      typeof raw.appliedSeedSettlementIds === 'object' &&
+      !Array.isArray(raw.appliedSeedSettlementIds)
+        ? raw.appliedSeedSettlementIds
         : {},
     deepWaterOrders: normalizeOrders(raw.deepWaterOrders, defaults.deepWaterOrders),
     corridorThresholds: normalizeCorridorThresholds(raw.corridorThresholds, defaults.corridorThresholds),
