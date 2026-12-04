@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { BellRing, Coins, LayoutDashboard, LineChart, Wallet, X } from 'lucide-react';
+import { BellRing, Coins, LayoutDashboard, LineChart, Wallet, Waves, X } from 'lucide-react';
 import HeaderAndRadar from './components/HeaderAndRadar';
 import OverviewTab from './components/OverviewTab';
 import WealthLedgerTab from './components/WealthLedgerTab';
 import MarketStructureTab from './components/MarketStructureTab';
 import AlphaLedgerTab from './components/AlphaLedgerTab';
+import WolfyWaveTab from './components/WolfyWaveTab';
 import CloudSyncModal from './components/CloudSyncModal';
 import { COINS_CONFIG, RADAR_EVENTS } from './data/marketSnapshot';
 import {
@@ -50,6 +51,7 @@ const TABS = [
   { id: 'wealth', label: '資產 × 止盈流水', icon: Wallet },
   { id: 'alpha', label: 'Alpha 記帳', icon: Coins },
   { id: 'market', label: '技術結構 × 即時總經', icon: LineChart },
+  { id: 'wolfy', label: '狼波週期 (WWI)', icon: Waves },
 ];
 
 const VALID_TAB_IDS = new Set(TABS.map((t) => t.id));
@@ -1012,6 +1014,13 @@ export default function App() {
               privacyMode={privacyMode}
               syncState={syncState}
               onOpenSyncModal={() => setIsSyncModalOpen(true)}
+              currencyPrefs={currencyPrefs}
+            />
+          )}
+          {activeTab === 'wolfy' && (
+            <WolfyWaveTab
+              prices={prices}
+              privacyMode={privacyMode}
               currencyPrefs={currencyPrefs}
             />
           )}
