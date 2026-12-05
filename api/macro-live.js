@@ -11,7 +11,8 @@ const YAHOO_ANCHORS = [
   { id: 'ndx', ticker: '^NDX', kind: 'index' },
   { id: 'us10y', ticker: '^TNX', kind: 'yield' },
   { id: 'dxy', ticker: 'DX-Y.NYB', kind: 'index' },
-  { id: 'brent', ticker: 'BZ=F', kind: 'oil' },
+  { id: 'vix', ticker: '^VIX', kind: 'index' },
+  { id: 'gold', ticker: 'GC=F', kind: 'commodity' },
 ];
 
 export function toBillions(val) {
@@ -147,8 +148,11 @@ async function fetchYahooAnchor({ id, ticker, kind }) {
     let valueStr;
     if (kind === 'yield') {
       valueStr = `${price.toFixed(2)}%`;
-    } else if (kind === 'oil') {
-      valueStr = `$${price.toFixed(2)}`;
+    } else if (kind === 'oil' || kind === 'commodity') {
+      valueStr = `$${price.toLocaleString('en-US', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      })}`;
     } else {
       valueStr = price.toLocaleString('en-US', {
         minimumFractionDigits: 2,
@@ -166,7 +170,7 @@ async function fetchYahooAnchor({ id, ticker, kind }) {
         : '即時報價';
 
     const positive =
-      kind === 'yield' || id === 'dxy' || kind === 'oil'
+      kind === 'yield' || id === 'dxy' || id === 'vix' || kind === 'oil'
         ? pctChange !== null && pctChange <= 0
         : pctChange !== null && pctChange >= 0;
 

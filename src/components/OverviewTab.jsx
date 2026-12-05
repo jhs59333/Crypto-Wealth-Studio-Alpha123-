@@ -12,6 +12,7 @@ import {
   Pin,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Shield,
   Trash2,
@@ -34,6 +35,7 @@ import {
   notifyLocalDataChanged,
 } from '../utils/gistSync';
 import {
+  PORTFOLIO_UPDATED_EVENT,
   createDefaultCorridorThresholds,
   createDefaultDcaWeights,
   createDefaultDeepWaterOrders,
@@ -41,8 +43,8 @@ import {
   normalizePortfolioState,
   readPortfolioState,
   resetPortfolioState,
+  savePortfolioState,
 } from '../utils/portfolioStore';
-import { savePortfolioState } from '../utils/portfolioStore';
 import {
   DUAL_INVEST_UPDATED_EVENT,
   getOpenDualInvestSummary,
@@ -144,6 +146,8 @@ export default function OverviewTab({
   );
 
   const portfolioMountedRef = useRef(false);
+  const skipNextPortfolioSaveRef = useRef(false);
+  const emittingPortfolioSaveRef = useRef(false);
   const dualSectionRef = useRef(null);
 
   useEffect(() => {
@@ -156,11 +160,22 @@ export default function OverviewTab({
   const fmtUsdOrTwd = (usd, opts) => maskValue(privacyMode, formatMoney(usd, currencyPrefs, opts));
 
   useEffect(() => {
-    savePortfolioState(portfolio);
-    if (portfolioMountedRef.current && !isApplyingRemote()) {
-      notifyLocalDataChanged();
-    } else {
+    if (skipNextPortfolioSaveRef.current) {
+      skipNextPortfolioSaveRef.current = false;
+      return;
+    }
+    if (!portfolioMountedRef.current) {
       portfolioMountedRef.current = true;
+      return;
+    }
+    emittingPortfolioSaveRef.current = true;
+    try {
+      savePortfolioState(portfolio);
+    } finally {
+      emittingPortfolioSaveRef.current = false;
+    }
+    if (!isApplyingRemote()) {
+      notifyLocalDataChanged();
     }
   }, [portfolio]);
 
@@ -173,9 +188,16 @@ export default function OverviewTab({
   }, [pinnedIds]);
 
   useEffect(() => {
+    const onPortfolioUpdated = (evt) => {
+      if (emittingPortfolioSaveRef.current) return;
+      const next = evt?.detail && typeof evt.detail === 'object' ? evt.detail : readPortfolioState();
+      skipNextPortfolioSaveRef.current = true;
+      setPortfolio(normalizePortfolioState(next));
+    };
     const onCloudApplied = (evt) => {
       const d = evt.detail || {};
       if (d.cws_v17_portfolio_state && typeof d.cws_v17_portfolio_state === 'object') {
+        skipNextPortfolioSaveRef.current = true;
         setPortfolio(normalizePortfolioState(d.cws_v17_portfolio_state));
       }
       setDualOpenSummary(getOpenDualInvestSummary(readDualInvestState().records));
@@ -184,9 +206,11 @@ export default function OverviewTab({
       const recs = evt?.detail?.state?.records || readDualInvestState().records;
       setDualOpenSummary(getOpenDualInvestSummary(recs));
     };
+    window.addEventListener(PORTFOLIO_UPDATED_EVENT, onPortfolioUpdated);
     window.addEventListener(CLOUD_APPLIED_EVENT, onCloudApplied);
     window.addEventListener(DUAL_INVEST_UPDATED_EVENT, onDualUpdated);
     return () => {
+      window.removeEventListener(PORTFOLIO_UPDATED_EVENT, onPortfolioUpdated);
       window.removeEventListener(CLOUD_APPLIED_EVENT, onCloudApplied);
       window.removeEventListener(DUAL_INVEST_UPDATED_EVENT, onDualUpdated);
     };
@@ -557,10 +581,11 @@ export default function OverviewTab({
   };
 
   const handleResetOrders = () => {
-    if (!window.confirm('確定將掛單列表還原為預設 4 筆 BTC/ETH 深水限價單嗎？')) return;
+    const defOrders = createDefaultDeepWaterOrders();
+    if (!window.confirm(`確定將掛單列表還原為預設 ${defOrders.length} 筆深水限價單嗎？`)) return;
     setPortfolio((prev) => ({
       ...prev,
-      deepWaterOrders: createDefaultDeepWaterOrders(),
+      deepWaterOrders: defOrders,
     }));
   };
 
@@ -1045,7 +1070,9 @@ export default function OverviewTab({
               </span>
             </div>
             <div className="flex items-center justify-between">
-              <span style={{ color: 'var(--text-muted)' }}>4 筆滿血後預備金 / 續航</span>
+              <span style={{ color: 'var(--text-muted)' }}>
+                {orderCalculations.orders.filter((o) => !o.isRealFilled).length} 筆滿血後預備金 / 續航
+              </span>
               <span className="font-num font-bold" style={{ color: 'var(--positive)' }}>
                 {maskValue(privacyMode, `${formatMoney(orderCalculations.excessAfterAllOrders, currencyPrefs, { decimals: 0 })} · ${Math.round(orderCalculations.runwayDaysFullLoad)}天`)}
               </span>
@@ -1231,7 +1258,7 @@ export default function OverviewTab({
                   預計投入金額 (USDT)
                 </label>
                 <input
-                  type="number"
+                  type={privacyMode ? 'password' : 'number'}
                   step="any"
                   min="0"
                   value={calcDraft.budgetUsd}
@@ -1259,14 +1286,17 @@ export default function OverviewTab({
               <div className="cws-elevated rounded-xl px-3 py-2">
                 <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>新增 / 累計總顆數</div>
                 <div className="font-num font-bold mt-0.5">
-                  +{calcPreview.addQty.toFixed(5)} ➔ {calcPreview.nextHeld.toFixed(5)}
+                  {maskValue(privacyMode, `+${calcPreview.addQty.toFixed(5)} ➔ ${calcPreview.nextHeld.toFixed(5)}`)}
                 </div>
               </div>
               <div className="cws-elevated rounded-xl px-3 py-2">
                 <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>試算後新均價</div>
                 <div className="font-num font-bold mt-0.5" style={{ color: 'var(--accent)' }}>
-                  ${calcPreview.nextAvg.toLocaleString('en-US', { maximumFractionDigits: 4 })}
-                  {calcPreview.nextBreakeven && (
+                  {maskValue(
+                    privacyMode,
+                    `$${calcPreview.nextAvg.toLocaleString('en-US', { maximumFractionDigits: 4 })}`
+                  )}
+                  {calcPreview.nextBreakeven && !privacyMode && (
                     <span className="ml-1 text-[10px]" style={{ color: 'var(--warning)' }}>
                       ({calcPreview.nextBreakeven})
                     </span>
@@ -1276,7 +1306,9 @@ export default function OverviewTab({
               <div className="cws-elevated rounded-xl px-3 py-2">
                 <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>目標達成率</div>
                 <div className="font-num font-bold mt-0.5">
-                  {calcPreview.nextTargetPct !== null ? `${calcPreview.nextTargetPct.toFixed(2)}%` : '無設定目標'}
+                  {calcPreview.nextTargetPct !== null
+                    ? maskValue(privacyMode, `${calcPreview.nextTargetPct.toFixed(2)}%`)
+                    : '無設定目標'}
                 </div>
               </div>
               <div className="cws-elevated rounded-xl px-3 py-2">
@@ -1284,7 +1316,10 @@ export default function OverviewTab({
                   {calcPreview.ex === 'okx' ? 'OKX' : '幣安'}剩餘現金 / 續航
                 </div>
                 <div className="font-num font-bold mt-0.5" style={{ color: 'var(--positive)' }}>
-                  {fmtUsdOrTwd(calcPreview.remCash, { decimals: 0 })} · {calcPreview.remRunway}天
+                  {maskValue(
+                    privacyMode,
+                    `${formatMoney(calcPreview.remCash, currencyPrefs, { decimals: 0 })} · ${calcPreview.remRunway}天`
+                  )}
                 </div>
               </div>
             </div>
@@ -1614,7 +1649,7 @@ export default function OverviewTab({
               className="inline-flex items-center gap-1 text-xs underline"
               style={{ color: 'var(--text-muted)' }}
             >
-              還原預設 4 單
+              還原預設掛單
             </button>
           </div>
         </div>
@@ -1771,7 +1806,7 @@ export default function OverviewTab({
                   幣安可用 USDT
                 </label>
                 <input
-                  type="number"
+                  type={privacyMode ? 'password' : 'number'}
                   step="any"
                   min="0"
                   value={portfolioDraft.binanceAvailableUsdt}
@@ -1786,7 +1821,7 @@ export default function OverviewTab({
                   幣安日定投 (U)
                 </label>
                 <input
-                  type="number"
+                  type={privacyMode ? 'password' : 'number'}
                   step="any"
                   min="0"
                   value={portfolioDraft.binanceDailyDca}
@@ -1801,7 +1836,7 @@ export default function OverviewTab({
                   OKX 可用 USDT
                 </label>
                 <input
-                  type="number"
+                  type={privacyMode ? 'password' : 'number'}
                   step="any"
                   min="0"
                   value={portfolioDraft.okxAvailableUsdt}
@@ -1816,7 +1851,7 @@ export default function OverviewTab({
                   OKX 日定投 (U)
                 </label>
                 <input
-                  type="number"
+                  type={privacyMode ? 'password' : 'number'}
                   step="any"
                   min="0"
                   value={portfolioDraft.okxDailyDca}
@@ -1846,7 +1881,7 @@ export default function OverviewTab({
                         <td className="py-2 px-2 font-bold">{sym}</td>
                         <td className="py-2 px-2">
                           <input
-                            type="number"
+                            type={privacyMode ? 'password' : 'number'}
                             step="any"
                             min="0"
                             value={pos.held}
@@ -1867,7 +1902,7 @@ export default function OverviewTab({
                         </td>
                         <td className="py-2 px-2">
                           <input
-                            type="number"
+                            type={privacyMode ? 'password' : 'number'}
                             step="any"
                             min="0"
                             value={pos.avgPrice}
@@ -1888,7 +1923,7 @@ export default function OverviewTab({
                         </td>
                         <td className="py-2 px-2">
                           <input
-                            type="number"
+                            type={privacyMode ? 'password' : 'number'}
                             step="any"
                             min="0"
                             value={pos.target ?? ''}

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   ArrowDownRight,
@@ -694,6 +694,8 @@ export default function WealthLedgerTab({ prices, privacyMode, currencyPrefs }) 
   // Take-Profit Ladder state (collapsed by default)
   const [tpOpen, setTpOpen] = useState(false);
   const [tpSymbol, setTpSymbol] = useState('BTC');
+  const tpSymbolRef = useRef(tpSymbol);
+  tpSymbolRef.current = tpSymbol;
   const [tpDraft, setTpDraft] = useState(() => {
     const p = readPortfolioState();
     const list = p.takeProfitPlans?.BTC;
@@ -706,6 +708,9 @@ export default function WealthLedgerTab({ prices, privacyMode, currencyPrefs }) 
     const p = readPortfolioState();
     return { ...DEFAULT_TARGET_ALLOCATION, ...(p.targetAllocation || {}) };
   });
+  const lastAllocJsonRef = useRef(
+    JSON.stringify({ ...DEFAULT_TARGET_ALLOCATION, ...(portfolio.targetAllocation || {}) })
+  );
   const [allocNotice, setAllocNotice] = useState('');
 
   // Ledger filters
@@ -740,7 +745,12 @@ export default function WealthLedgerTab({ prices, privacyMode, currencyPrefs }) 
       const next =
         evt?.detail && typeof evt.detail === 'object' ? evt.detail : readPortfolioState();
       setPortfolio(next);
-      setAllocDraft({ ...DEFAULT_TARGET_ALLOCATION, ...(next.targetAllocation || {}) });
+      const nextAlloc = { ...DEFAULT_TARGET_ALLOCATION, ...(next.targetAllocation || {}) };
+      const nextAllocJson = JSON.stringify(nextAlloc);
+      if (nextAllocJson !== lastAllocJsonRef.current) {
+        lastAllocJsonRef.current = nextAllocJson;
+        setAllocDraft(nextAlloc);
+      }
     };
     const syncAlpha = () => {
       setAlphaAccounts(readAlphaAccounts());
@@ -748,7 +758,11 @@ export default function WealthLedgerTab({ prices, privacyMode, currencyPrefs }) 
     const syncCloud = () => {
       const nextP = readPortfolioState();
       setPortfolio(nextP);
-      setAllocDraft({ ...DEFAULT_TARGET_ALLOCATION, ...(nextP.targetAllocation || {}) });
+      const nextAlloc = { ...DEFAULT_TARGET_ALLOCATION, ...(nextP.targetAllocation || {}) };
+      lastAllocJsonRef.current = JSON.stringify(nextAlloc);
+      setAllocDraft(nextAlloc);
+      const nextTp = nextP.takeProfitPlans?.[tpSymbolRef.current];
+      setTpDraft(Array.isArray(nextTp) ? nextTp : []);
       setAlphaAccounts(readAlphaAccounts());
     };
 
@@ -877,11 +891,11 @@ export default function WealthLedgerTab({ prices, privacyMode, currencyPrefs }) 
   };
 
   useEffect(() => {
-    const raw = portfolio.takeProfitPlans?.[tpSymbol];
+    const raw = readPortfolioState().takeProfitPlans?.[tpSymbol];
     setTpDraft(Array.isArray(raw) ? raw : []);
-  }, [tpSymbol, portfolio.takeProfitPlans]);
+  }, [tpSymbol]);
 
-  const persistTpTranches = (nextList, showNotice = false) => {
+  const persistTpTranches = (nextList, showNotice = false, syncDraftFromSaved = false) => {
     const saved = commitPortfolio((prev) => {
       const nextPlans = { ...(prev.takeProfitPlans || {}) };
       const valid = nextList.filter(
@@ -897,8 +911,10 @@ export default function WealthLedgerTab({ prices, privacyMode, currencyPrefs }) 
         takeProfitPlans: nextPlans,
       };
     });
-    const syncedList = saved.takeProfitPlans?.[tpSymbol];
-    setTpDraft(Array.isArray(syncedList) ? syncedList : []);
+    if (syncDraftFromSaved) {
+      const syncedList = saved.takeProfitPlans?.[tpSymbol];
+      setTpDraft(Array.isArray(syncedList) ? syncedList : []);
+    }
     if (showNotice) {
       setTpSavedNotice('止盈階梯已儲存');
       setTimeout(() => setTpSavedNotice(''), 2000);
@@ -909,7 +925,7 @@ export default function WealthLedgerTab({ prices, privacyMode, currencyPrefs }) 
     const base = tpCoinInfo.avgPrice > 0 ? tpCoinInfo.avgPrice : tpCoinInfo.price;
     const generated = buildLadderPreset(presetKey, tpSymbol, base, tpCoinInfo.decimals || 2);
     setTpDraft(generated);
-    persistTpTranches(generated, true);
+    persistTpTranches(generated, true, true);
   };
 
   const handleAddTpTranche = () => {
@@ -925,21 +941,25 @@ export default function WealthLedgerTab({ prices, privacyMode, currencyPrefs }) 
       },
     ];
     setTpDraft(nextList);
-    persistTpTranches(nextList);
+    persistTpTranches(nextList, false, false);
   };
 
   const handleEditTpTranche = (id, patch) => {
     setTpDraft((prev) => prev.map((row) => (row.id === id ? { ...row, ...patch } : row)));
   };
 
+  const handleBlurTpTranche = () => {
+    persistTpTranches(tpDraft, false, false);
+  };
+
   const handleCommitTpDraft = () => {
-    persistTpTranches(tpDraft, true);
+    persistTpTranches(tpDraft, true, true);
   };
 
   const handleRemoveTpTranche = (id) => {
     const nextList = tpDraft.filter((row) => row.id !== id);
     setTpDraft(nextList);
-    persistTpTranches(nextList);
+    persistTpTranches(nextList, false, false);
   };
 
   const tpSummary = useMemo(() => {
@@ -1499,7 +1519,9 @@ export default function WealthLedgerTab({ prices, privacyMode, currencyPrefs }) 
               </h3>
               <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
                 設定分批目標價與比例，計算零成本翻滾價 (Free Roll Price) 與保留 Moonbag（{tpSymbol} 已設 {tpSummary.rows.length} 階
-                {tpSummary.freeRollPrice !== null ? ` · Free Roll ${formatPrice(tpSummary.freeRollPrice, tpCoinInfo.decimals)}` : ''}）
+                {tpSummary.freeRollPrice > 0
+                  ? ` · Free Roll ${maskText(privacyMode, formatPrice(tpSummary.freeRollPrice, tpCoinInfo.decimals))}`
+                  : ''}）
               </p>
             </div>
           </button>
@@ -1551,7 +1573,7 @@ export default function WealthLedgerTab({ prices, privacyMode, currencyPrefs }) 
               <span style={{ color: 'var(--text-muted)' }}>持倉均價：</span>
               <span className="font-num font-bold" style={{ color: 'var(--text-primary)' }}>
                 {tpCoinInfo.avgPrice > 0
-                  ? formatPrice(tpCoinInfo.avgPrice, tpCoinInfo.decimals)
+                  ? maskText(privacyMode, formatPrice(tpCoinInfo.avgPrice, tpCoinInfo.decimals))
                   : '尚未設定'}
               </span>
             </div>
@@ -1632,7 +1654,7 @@ export default function WealthLedgerTab({ prices, privacyMode, currencyPrefs }) 
                       type="text"
                       value={tr.label ?? ''}
                       onChange={(e) => handleEditTpTranche(tr.id, { label: e.target.value })}
-                      onBlur={handleCommitTpDraft}
+                      onBlur={handleBlurTpTranche}
                       className="cws-input w-full rounded-lg px-2.5 py-1.5 text-xs"
                       placeholder="例如：第一階梯出本"
                     />
@@ -1650,7 +1672,7 @@ export default function WealthLedgerTab({ prices, privacyMode, currencyPrefs }) 
                         onChange={(e) =>
                           handleEditTpTranche(tr.id, { targetPrice: e.target.value })
                         }
-                        onBlur={handleCommitTpDraft}
+                        onBlur={handleBlurTpTranche}
                         className="cws-input font-num w-full rounded-lg px-2.5 py-1.5 text-xs"
                       />
                     </div>
@@ -1667,7 +1689,7 @@ export default function WealthLedgerTab({ prices, privacyMode, currencyPrefs }) 
                         onChange={(e) =>
                           handleEditTpTranche(tr.id, { sellPct: e.target.value })
                         }
-                        onBlur={handleCommitTpDraft}
+                        onBlur={handleBlurTpTranche}
                         className="cws-input font-num w-full rounded-lg px-2.5 py-1.5 text-xs"
                       />
                     </div>
@@ -1762,7 +1784,7 @@ export default function WealthLedgerTab({ prices, privacyMode, currencyPrefs }) 
             </div>
             <div className="text-[11px] font-num" style={{ color: 'var(--text-muted)' }}>
               {tpSummary.totalCostBasis > 0
-                ? `回收成本 ${tpSummary.costRecoveryPct.toFixed(0)}%`
+                ? maskText(privacyMode, `回收成本 ${tpSummary.costRecoveryPct.toFixed(0)}%`)
                 : '≈ ' + maskText(privacyMode, formatSecondaryCurrency(tpSummary.totalCashOutUsd, currencyPrefs))}
             </div>
           </div>
@@ -1771,7 +1793,7 @@ export default function WealthLedgerTab({ prices, privacyMode, currencyPrefs }) 
             <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>零成本 Free Roll 均價</div>
             <div className="text-base font-bold font-num mt-0.5" style={{ color: 'var(--accent)' }}>
               {tpSummary.freeRollPrice > 0
-                ? formatPrice(tpSummary.freeRollPrice, tpCoinInfo.decimals)
+                ? maskText(privacyMode, formatPrice(tpSummary.freeRollPrice, tpCoinInfo.decimals))
                 : '—'}
             </div>
             <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
@@ -2074,7 +2096,7 @@ export default function WealthLedgerTab({ prices, privacyMode, currencyPrefs }) 
                   </div>
                 </div>
                 <input
-                  type="number"
+                  type={privacyMode ? 'password' : 'number'}
                   step="any"
                   min="0"
                   placeholder="0.00"
@@ -2115,7 +2137,7 @@ export default function WealthLedgerTab({ prices, privacyMode, currencyPrefs }) 
               <div>
                 <label className="text-[10px] block mb-1" style={{ color: 'var(--text-muted)' }}>手續費 (USD)</label>
                 <input
-                  type="number"
+                  type={privacyMode ? 'password' : 'number'}
                   step="any"
                   min="0"
                   value={sellForm.feeUsd}
@@ -2233,7 +2255,7 @@ export default function WealthLedgerTab({ prices, privacyMode, currencyPrefs }) 
                 <div>
                   <label className="text-[10px] block mb-1" style={{ color: 'var(--text-muted)' }}>金額 (USD)</label>
                   <input
-                    type="number"
+                    type={privacyMode ? 'password' : 'number'}
                     step="any"
                     min="0"
                     placeholder="100.00"

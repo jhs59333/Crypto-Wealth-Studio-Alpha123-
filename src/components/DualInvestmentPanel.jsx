@@ -12,6 +12,7 @@ import {
   ChevronUp,
   Clock,
   Coins,
+  Copy,
   Download,
   Lock,
   PlusCircle,
@@ -1599,6 +1600,80 @@ export default function DualInvestmentPanel({
         </div>
       )}
 
+      {/* 1.5 Actionable Auto-Recommended Buy-Low & Sell-High Summary Strip */}
+      <div className="cws-card rounded-2xl p-4 space-y-2.5 border" style={{ borderColor: 'var(--border-strong)' }}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="text-xs sm:text-sm font-bold flex items-center gap-1.5" style={{ color: 'var(--accent)' }}>
+            <Sparkles className="w-4 h-4 shrink-0" />
+            <span>今日自動買低／高賣推薦點位（對齊 Binance 刻度 · 16:00 CST 結算）</span>
+          </div>
+          <span className="text-[11px] font-num" style={{ color: 'var(--text-muted)' }}>
+            現價即時推算 · 點擊「帶入試算」可直接填入手動單
+          </span>
+        </div>
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5 text-xs">
+          {DUAL_SYMBOLS.map((sym) => {
+            const rec = activeDecision.coins[sym];
+            const refNear = rec.referenceStrikes?.near;
+            const refFar = rec.referenceStrikes?.far;
+            const refDeep = rec.referenceStrikes?.deep;
+            const sh = rec.sellHighGuard;
+            const hasActiveOrder = !rec.isSkipped && rec.principalUsd >= MIN_ORDER_USD;
+            const statusText = hasActiveOrder
+              ? `建議拆單申購 ${fmtMoney(rec.principalUsd)}（近 ${formatPriceUsd(sym, refNear?.strikePrice)} / 深 ${formatPriceUsd(sym, refFar?.strikePrice)}）`
+              : rec.gapQty <= 0
+              ? '目標倉位已達標：建議停開自動低買，改守高賣地板或僅在深防點位手動賺息'
+              : rec.lowGapGuard
+              ? '剩餘缺口 < 15%：保留給現貨深水掛單，若要雙幣收息建議選深防／極端深水點位'
+              : rec.skipReason;
+
+            return (
+              <div key={`summary-${sym}`} className="cws-elevated rounded-xl p-3 space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <span className="font-bold">
+                    {sym} 適合點位建議
+                  </span>
+                  <span
+                    className="px-2 py-0.5 rounded-full text-[10px] font-bold border"
+                    style={
+                      hasActiveOrder
+                        ? { backgroundColor: 'rgba(16, 185, 129, 0.14)', borderColor: 'rgba(16, 185, 129, 0.4)', color: 'var(--positive)' }
+                        : { backgroundColor: 'rgba(245, 158, 11, 0.14)', borderColor: 'rgba(245, 158, 11, 0.4)', color: 'var(--warning)' }
+                    }
+                  >
+                    {hasActiveOrder ? '可開雙幣低買' : rec.gapQty <= 0 ? '目標已補齊 · 轉防守/生息' : '低缺口／風控觀望'}
+                  </span>
+                </div>
+                <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                  {statusText}
+                </div>
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-num text-[11px]">
+                  <span>
+                    買低收息：<strong style={{ color: 'var(--positive)' }}>{formatPriceUsd(sym, refNear?.strikePrice)}</strong> (-{refNear?.discountPct?.toFixed(2)}%)
+                  </span>
+                  <span>
+                    買低深防：<strong style={{ color: 'var(--accent)' }}>{formatPriceUsd(sym, refFar?.strikePrice)}</strong> (-{refFar?.discountPct?.toFixed(2)}%)
+                  </span>
+                  {refDeep && refDeep.strikePrice < refFar?.strikePrice && (
+                    <span>
+                      極端針：<strong>{formatPriceUsd(sym, refDeep.strikePrice)}</strong> (-{refDeep.discountPct.toFixed(2)}%)
+                    </span>
+                  )}
+                  <span>
+                    高賣安全線：
+                    <strong style={{ color: sh.isUnlocked ? 'var(--positive)' : 'var(--warning)' }}>
+                      {sh.isUnlocked
+                        ? `${formatPriceUsd(sym, sh.suggestedNearStrike)} 起`
+                        : `${formatPriceUsd(sym, sh.minSellHighStrike)}↑ (鎖定)`}
+                    </strong>
+                  </span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
       {/* 2. Consolidated BTC & ETH Precision Cards (No duplicate conflicting calculators) */}
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
         {DUAL_SYMBOLS.map((sym) => {
@@ -1722,17 +1797,32 @@ export default function DualInvestmentPanel({
               {(() => {
                 const refNear = rec.referenceStrikes?.near;
                 const refFar = rec.referenceStrikes?.far;
+                const refDeep = rec.referenceStrikes?.deep;
+                const applyStrikeToManual = (strikeVal, tierLabel) => {
+                  updateCoinConfig(sym, {
+                    tier: 'custom',
+                    targetPrice: strikeVal,
+                  });
+                  setManualOpenMap((p) => ({ ...p, [sym]: true }));
+                  showToast(`已將 ${sym} ${tierLabel} (${formatPriceUsd(sym, strikeVal)}) 帶入下方試算區`);
+                };
+                const copyStrike = (strikeVal) => {
+                  const text = sym === 'BTC' ? String(Math.round(strikeVal)) : String(strikeVal);
+                  navigator.clipboard?.writeText(text)?.catch(() => {});
+                  showToast(`已複製 ${sym} 點位 $${text}`);
+                };
+
                 return (
-                  <div className="cws-elevated rounded-xl p-3 border text-xs space-y-2" style={{ borderColor: 'var(--border-subtle)' }}>
+                  <div className="cws-elevated rounded-xl p-3 border text-xs space-y-2.5" style={{ borderColor: 'var(--border-subtle)' }}>
                     <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                       <span className="font-bold" style={{ color: 'var(--accent)' }}>
-                        🎯 自動判斷點位（對齊 ${rec.tickSize} 刻度）
+                        🎯 自動判斷點位（買低參考 · 對齊 ${rec.tickSize} 刻度）
                       </span>
                       <span className="font-num" style={{ color: 'var(--text-muted)' }}>
                         剩餘缺口 {maskValue(privacyMode, `${formatQty(sym, rec.gapQty)} ${sym}`)}
                       </span>
                     </div>
-                    <div className="grid grid-cols-3 gap-2">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                       <div>
                         <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
                           本輪建議申購
@@ -1744,28 +1834,47 @@ export default function DualInvestmentPanel({
                           {rec.isSkipped ? maskValue(privacyMode, '⛔ 暫停 ($0)') : fmtMoney(rec.principalUsd)}
                         </div>
                       </div>
-                      <div>
-                        <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                          {refNear?.label || '近防收息點位'}
-                        </div>
-                        <div className="font-num font-bold text-sm sm:text-base mt-0.5">
-                          {formatPriceUsd(sym, refNear?.strikePrice ?? rec.strikePrice)}
-                        </div>
-                        <div className="font-num text-[11px]" style={{ color: 'var(--positive)' }}>
-                          -{(refNear?.discountPct ?? rec.discountPct).toFixed(2)}% · Fair {(refNear?.minFairAprPct ?? rec.minFairAprPct).toFixed(0)}%
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                          {refFar?.label || '深防接針點位'}
-                        </div>
-                        <div className="font-num font-bold text-sm sm:text-base mt-0.5">
-                          {formatPriceUsd(sym, refFar?.strikePrice ?? rec.strikePrice)}
-                        </div>
-                        <div className="font-num text-[11px]" style={{ color: 'var(--positive)' }}>
-                          -{(refFar?.discountPct ?? rec.discountPct).toFixed(2)}% · Fair {(refFar?.minFairAprPct ?? rec.minFairAprPct).toFixed(0)}%
-                        </div>
-                      </div>
+                      {[
+                        { item: refNear, fallbackTitle: '近防收息點位', tone: 'var(--positive)' },
+                        { item: refFar, fallbackTitle: '深防接針點位', tone: 'var(--accent)' },
+                        { item: refDeep, fallbackTitle: '極端深水線', tone: 'var(--text-primary)' },
+                      ].map(({ item, fallbackTitle, tone }, idx) => {
+                        const strikeVal = item?.strikePrice ?? rec.strikePrice;
+                        const disc = item?.discountPct ?? rec.discountPct;
+                        const fair = item?.minFairAprPct ?? rec.minFairAprPct;
+                        const title = item?.label || fallbackTitle;
+                        return (
+                          <div key={`${sym}-ref-${idx}`} className="space-y-1">
+                            <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                              {title}
+                            </div>
+                            <div className="font-num font-bold text-sm sm:text-base" style={{ color: tone }}>
+                              {formatPriceUsd(sym, strikeVal)}
+                            </div>
+                            <div className="font-num text-[10px]" style={{ color: 'var(--positive)' }}>
+                              -{disc.toFixed(2)}% · Fair {fair.toFixed(0)}%
+                            </div>
+                            <div className="flex items-center gap-1 pt-0.5">
+                              <button
+                                type="button"
+                                onClick={() => copyStrike(strikeVal)}
+                                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] cws-card hover:opacity-85"
+                                title="複製此點位價格"
+                              >
+                                <Copy className="w-2.5 h-2.5" /> 複製
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => applyStrikeToManual(strikeVal, title)}
+                                className="px-1.5 py-0.5 rounded text-[10px] font-semibold hover:opacity-85"
+                                style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+                              >
+                                帶入試算
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
                 );
@@ -1773,10 +1882,14 @@ export default function DualInvestmentPanel({
 
               {/* Active 40/60 Split Tranches OR Blocked / Skip Notice */}
               {rec.isSkipped ? (
-                <div className="rounded-xl p-3 bg-rose-500/10 border border-rose-500/35 space-y-1 text-xs">
-                  <div className="font-bold text-rose-300">{rec.skipReason}</div>
-                  <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                    上方點位為即時波動計算參考（本輪依風控暫停自動下單；若確定要手動微調或掛單，可點上方深水覆寫或展開下方手動區）。
+                <div className="rounded-xl p-3 bg-amber-500/10 border border-amber-500/35 space-y-1.5 text-xs">
+                  <div className="font-bold text-amber-300">{rec.skipReason}</div>
+                  <div className="text-[11px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                    {rec.gapQty <= 0
+                      ? `✅ ${sym} 已達成目標顆數，依紀律不重複開自動低買。上方「近防／深防／極端」點位為即時波動算出之安全接針參考（可直接點「帶入試算」或「複製」手動加碼／掛現貨單），主倉則靜待反彈至高賣安全線以上再開高賣賺息。`
+                      : rec.lowGapGuard
+                      ? `💡 剩餘缺口低於 15%，建議優先保留給現貨深水限價單接極端插針；若幣安實盤 APR 高於門檻 ${rec.minFairAprPct.toFixed(0)}% 且希望以雙幣接最後缺口，可點擊上方「帶入試算」於下方手動申購。`
+                      : '上方點位為即時波動計算參考（本輪依風控暫停自動下單；若確定要手動微調或掛單，可點上方深水覆寫或展開下方手動區）。'}
                   </div>
                 </div>
               ) : (
@@ -1844,24 +1957,38 @@ export default function DualInvestmentPanel({
                 </div>
               )}
 
-              {/* Sell-High Cost Floor Strip (Collapsible) */}
-              <div className="cws-elevated rounded-xl px-3 py-2 text-[11px]">
+              {/* Sell-High Cost Floor & Actionable Target Strip */}
+              <div className="cws-elevated rounded-xl px-3 py-2.5 text-[11px] space-y-1.5">
                 <button
                   type="button"
                   onClick={() => setSellHighOpenMap((p) => ({ ...p, [sym]: !p[sym] }))}
-                  className="w-full flex items-center justify-between gap-2 text-left"
+                  className="w-full flex flex-wrap items-center justify-between gap-2 text-left"
                 >
                   <span className="flex items-center gap-1.5 font-semibold" style={{ color: rec.sellHighGuard.isUnlocked ? 'var(--positive)' : 'var(--warning)' }}>
                     <Lock className="w-3.5 h-3.5 shrink-0" />
-                    高賣 (Sell-High) 防虧本賣飛鎖：{rec.sellHighGuard.isUnlocked ? '已達均價上緣，允許高賣' : '現價低於成本底線，禁止高賣'}
+                    高賣 (Sell-High) 防虧本賣飛鎖：{rec.sellHighGuard.isUnlocked ? '已達均價上緣，可開高賣' : '現價低於成本線，禁止低價高賣'}
                   </span>
-                  {sellHighOpenMap[sym] ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                  <span className="inline-flex items-center gap-1.5 font-num" style={{ color: 'var(--text-secondary)' }}>
+                    <span>
+                      安全線 {formatPriceUsd(sym, rec.sellHighGuard.minSellHighStrike)}
+                      {rec.sellHighGuard.suggestedNearStrike > 0
+                        ? ` · 建議 ${formatPriceUsd(sym, rec.sellHighGuard.suggestedNearStrike)}`
+                        : ''}
+                    </span>
+                    {sellHighOpenMap[sym] ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                  </span>
                 </button>
                 {sellHighOpenMap[sym] && (
-                  <div className="mt-1.5 pt-1.5 border-t space-y-1 font-num" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}>
-                    <div>{rec.sellHighGuard.reason}</div>
+                  <div className="pt-1.5 border-t space-y-1 font-num" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}>
                     <div>
-                      持倉均價：{maskValue(privacyMode, formatPriceUsd(sym, rec.sellHighGuard.costFloorPrice))} ｜ 雙幣高賣最低安全刻度：<strong>{formatPriceUsd(sym, rec.sellHighGuard.minSellHighStrike)}</strong>
+                      {privacyMode
+                        ? rec.sellHighGuard.isUnlocked
+                          ? `現價已站上成本保護線，高賣最低安全檔位 ${formatPriceUsd(sym, rec.sellHighGuard.minSellHighStrike)}`
+                          : `現價低於持倉均價 ${Math.abs(rec.sellHighGuard.belowFloorPct).toFixed(2)}%（高賣地板 ${formatPriceUsd(sym, rec.sellHighGuard.minSellHighStrike)}），嚴禁虧本賣飛`
+                        : rec.sellHighGuard.reason}
+                    </div>
+                    <div>
+                      持倉成本地板：{maskValue(privacyMode, formatPriceUsd(sym, rec.sellHighGuard.costFloorPrice))} ｜ 最低安全高賣：<strong>{formatPriceUsd(sym, rec.sellHighGuard.minSellHighStrike)}</strong> ｜ 建議波段高賣：<strong>{formatPriceUsd(sym, rec.sellHighGuard.suggestedNearStrike)}</strong> / {formatPriceUsd(sym, rec.sellHighGuard.suggestedFarStrike)}
                     </div>
                   </div>
                 )}
@@ -1892,7 +2019,11 @@ export default function DualInvestmentPanel({
                           onClick={() => {
                             let nextTarget = manual.effTarget;
                             if (t.id === 'deepwater') {
-                              nextTarget = ensureBuyLowStrike(manual.corridorLow || manual.lowestPending, manual.spot, manual.tickSize, sym);
+                              const deepCand =
+                                rec.referenceStrikes?.deep?.strikePrice ||
+                                rec.referenceStrikes?.far?.strikePrice ||
+                                manual.spot * (sym === 'BTC' ? 0.92 : 0.90);
+                              nextTarget = ensureBuyLowStrike(deepCand, manual.spot, manual.tickSize, sym);
                             } else if (manual.spot > 0 && t.discountRate) {
                               nextTarget = ensureBuyLowStrike(manual.spot * (1 - t.discountRate), manual.spot, manual.tickSize, sym);
                             }
@@ -1950,13 +2081,26 @@ export default function DualInvestmentPanel({
                           type="number"
                           min="0"
                           step={manual.tickSize}
-                          value={manual.effTarget || ''}
+                          value={
+                            manual.cfg.targetPrice === ''
+                              ? ''
+                              : manual.cfg.tier === 'custom' && Number(manual.cfg.targetPrice) > 0
+                              ? manual.cfg.targetPrice
+                              : manual.effTarget || ''
+                          }
                           onChange={(e) =>
                             updateCoinConfig(sym, {
                               tier: 'custom',
                               targetPrice: e.target.value,
                             })
                           }
+                          onBlur={() => {
+                            if (manual.cfg.targetPrice === '') {
+                              updateCoinConfig(sym, {
+                                targetPrice: rec.strikePrice || manual.effTarget || 0,
+                              });
+                            }
+                          }}
                           className="w-full rounded-lg px-2.5 py-1.5 text-xs font-num cws-input"
                         />
                       </div>
@@ -2078,7 +2222,7 @@ export default function DualInvestmentPanel({
             </div>
             <div className="font-num font-bold text-base mt-0.5">
               {maskValue(privacyMode, `${ledgerStats.settledCount} 輪已結算 / ${ledgerStats.openCount} 進行中`)}
-              {ledgerStats.interestWinRatePct !== null && (
+              {ledgerStats.interestWinRatePct !== null && !privacyMode && (
                 <span className="ml-1.5 text-xs" style={{ color: 'var(--positive)' }}>
                   (勝率 {ledgerStats.interestWinRatePct}%)
                 </span>

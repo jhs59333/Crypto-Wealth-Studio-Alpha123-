@@ -3,6 +3,7 @@ import {
   CORRIDOR_THRESHOLDS,
   PORTFOLIO_BASELINE,
   SETTLED_DUAL_SEED_RECORDS,
+  SPOT_FILL_SEED_RECORDS,
 } from '../data/marketSnapshot.js';
 
 export const PORTFOLIO_STORAGE_KEY = 'cws_v17_portfolio_state';
@@ -175,8 +176,32 @@ function normalizeTargetAllocation(rawAlloc) {
 
 function buildSeedSettlementDefaults() {
   const seeds = Array.isArray(SETTLED_DUAL_SEED_RECORDS) ? SETTLED_DUAL_SEED_RECORDS : [];
+  const spotSeeds = Array.isArray(SPOT_FILL_SEED_RECORDS) ? SPOT_FILL_SEED_RECORDS : [];
   const appliedSeedSettlementIds = {};
   const seedTradeHistory = [];
+
+  for (const seed of spotSeeds) {
+    if (!seed?.id) continue;
+    appliedSeedSettlementIds[seed.id] = true;
+    seedTradeHistory.push({
+      id: `spot-fill-${seed.id}`,
+      seedFillId: seed.id,
+      type: 'order-fill',
+      timestamp: seed.filledAt || new Date().toISOString(),
+      dateKey: seed.dateKey || '2026-12-06',
+      exchange: seed.exchange || 'binance',
+      totalCostUsd: Number(seed.costUsd || 0),
+      items: [
+        {
+          symbol: seed.symbol,
+          qty: Number(seed.qty || 0),
+          price: Number(seed.price || 0),
+          cost: Number(seed.costUsd || 0),
+        },
+      ],
+      note: seed.note || `現貨成交：${seed.symbol}`,
+    });
+  }
 
   for (const seed of seeds) {
     if (!seed?.id) continue;
@@ -202,6 +227,130 @@ function buildSeedSettlementDefaults() {
   }
 
   return { appliedSeedSettlementIds, seedTradeHistory };
+}
+
+export function reconcileSpotFillSeeds(portfolio) {
+  const spotSeeds = Array.isArray(SPOT_FILL_SEED_RECORDS) ? SPOT_FILL_SEED_RECORDS : [];
+  if (spotSeeds.length === 0 || !portfolio || typeof portfolio !== 'object') {
+    return { portfolio, changed: false };
+  }
+
+  let nextPortfolio = {
+    ...portfolio,
+    appliedSeedSettlementIds:
+      portfolio.appliedSeedSettlementIds &&
+      typeof portfolio.appliedSeedSettlementIds === 'object' &&
+      !Array.isArray(portfolio.appliedSeedSettlementIds)
+        ? { ...portfolio.appliedSeedSettlementIds }
+        : {},
+  };
+  let changed = false;
+
+  for (const seed of spotSeeds) {
+    if (!seed?.id) continue;
+    const sym = String(seed.symbol || '').toUpperCase();
+    const alreadyInAppliedMap = nextPortfolio.appliedSeedSettlementIds[seed.id] === true;
+    const alreadyInTradeHistory =
+      Array.isArray(nextPortfolio.tradeHistory) &&
+      nextPortfolio.tradeHistory.some(
+        (t) => t && (t.seedFillId === seed.id || (seed.orderIdToRemove && t.orderId === seed.orderIdToRemove))
+      );
+
+    if (alreadyInAppliedMap || alreadyInTradeHistory) {
+      if (!alreadyInAppliedMap) {
+        nextPortfolio.appliedSeedSettlementIds[seed.id] = true;
+        changed = true;
+      }
+      continue;
+    }
+
+    const skipThreshold = sym === 'BTC' ? 0.0195 : Infinity;
+    const prevPos = nextPortfolio.positions?.[sym] || { held: 0, avgPrice: 0, target: null, note: '' };
+    const prevHeld = Math.max(0, Number(prevPos.held || 0));
+    const prevAvg = Math.max(0, Number(prevPos.avgPrice || 0));
+    const alreadyOrderFilled = Boolean(
+      seed.orderIdToRemove && nextPortfolio.realFilledOrderIds?.[seed.orderIdToRemove]
+    );
+
+    if (prevHeld >= skipThreshold || alreadyOrderFilled) {
+      nextPortfolio.appliedSeedSettlementIds[seed.id] = true;
+      if (
+        seed.orderIdToRemove &&
+        !alreadyOrderFilled &&
+        Array.isArray(nextPortfolio.deepWaterOrders) &&
+        nextPortfolio.deepWaterOrders.some((o) => o && o.id === seed.orderIdToRemove)
+      ) {
+        nextPortfolio.deepWaterOrders = nextPortfolio.deepWaterOrders.filter(
+          (o) => o && o.id !== seed.orderIdToRemove
+        );
+      }
+      changed = true;
+      continue;
+    }
+
+    const ex = seed.exchange === 'okx' ? 'okx' : 'binance';
+    const cashField = ex === 'okx' ? 'okxAvailableUsdt' : 'binanceAvailableUsdt';
+    const prevCash = Math.max(0, Number(nextPortfolio[cashField] || 0));
+    const costUsd = Math.max(0, Number(seed.costUsd || 0));
+    const exactCostUsd = Math.max(0, Number(seed.exactCostUsd || costUsd));
+    const addQty = Math.max(0, Number(seed.qty || 0));
+    const nextCash = Math.max(0, Number((prevCash - costUsd).toFixed(2)));
+    const nextHeld = Number((prevHeld + addQty).toFixed(8));
+    const nextAvg = nextHeld > 0 ? Number(((prevHeld * prevAvg + exactCostUsd) / nextHeld).toFixed(2)) : Number(seed.price || 0);
+
+    const historyItem = {
+      id: `spot-fill-${seed.id}`,
+      seedFillId: seed.id,
+      type: 'order-fill',
+      timestamp: seed.filledAt || new Date().toISOString(),
+      dateKey: seed.dateKey || '2026-12-06',
+      exchange: ex,
+      totalCostUsd: Number(costUsd.toFixed(2)),
+      prevCash,
+      items: [
+        {
+          symbol: sym,
+          qty: addQty,
+          price: Number(seed.price || 0),
+          cost: Number(costUsd.toFixed(2)),
+          prevHeld,
+          prevAvgPrice: prevAvg,
+        },
+      ],
+      note: seed.note || `現貨成交：${sym}`,
+    };
+
+    const seedAsOf = String(seed.dateKey || '2026-12-06').replace(/-/g, '/');
+    const curAsOfNorm = String(nextPortfolio.asOf || '').replace(/\//g, '-');
+    const nextAsOf = curAsOfNorm < String(seed.dateKey || '') ? seedAsOf : nextPortfolio.asOf;
+
+    nextPortfolio = {
+      ...nextPortfolio,
+      asOf: nextAsOf,
+      [cashField]: nextCash,
+      positions: {
+        ...(nextPortfolio.positions || {}),
+        [sym]: {
+          ...prevPos,
+          held: nextHeld,
+          avgPrice: nextAvg,
+        },
+      },
+      deepWaterOrders: seed.orderIdToRemove
+        ? (Array.isArray(nextPortfolio.deepWaterOrders) ? nextPortfolio.deepWaterOrders : []).filter(
+            (o) => o && o.id !== seed.orderIdToRemove
+          )
+        : nextPortfolio.deepWaterOrders,
+      tradeHistory: [
+        historyItem,
+        ...(Array.isArray(nextPortfolio.tradeHistory) ? nextPortfolio.tradeHistory : []),
+      ].slice(0, TRADE_HISTORY_CAP),
+    };
+    nextPortfolio.appliedSeedSettlementIds[seed.id] = true;
+    changed = true;
+  }
+
+  return changed ? { portfolio: nextPortfolio, changed: true } : { portfolio, changed: false };
 }
 
 export function createDefaultPortfolioState() {

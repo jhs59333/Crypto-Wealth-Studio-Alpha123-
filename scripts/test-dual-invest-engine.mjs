@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createServer as createViteServer } from 'vite';
-import { RADAR_EVENTS, SETTLED_DUAL_SEED_RECORDS } from '../src/data/marketSnapshot.js';
-import { createDefaultPortfolioState, normalizePortfolioState } from '../src/utils/portfolioStore.js';
+import { RADAR_EVENTS, SETTLED_DUAL_SEED_RECORDS, SPOT_FILL_SEED_RECORDS } from '../src/data/marketSnapshot.js';
+import { createDefaultPortfolioState, normalizePortfolioState, reconcileSpotFillSeeds } from '../src/utils/portfolioStore.js';
 import { computeDualMarketSignals } from '../src/utils/taMetrics.js';
 import {
   DAYS_PER_YEAR,
@@ -365,8 +365,49 @@ test('6. Accounting locks (open cash, 50% deep reserve, effGapQty, <15% gap lock
   const shLocked = computeSellHighGuard({ sym: 'BTC', spot: 58600, avgPrice: 63000 });
   assert.equal(shLocked.isUnlocked, false);
   assert.ok(shLocked.minSellHighStrike > 63000);
+  assert.ok(shLocked.suggestedNearStrike >= shLocked.minSellHighStrike);
+  assert.ok(shLocked.suggestedFarStrike > shLocked.suggestedNearStrike);
   const shUnlocked = computeSellHighGuard({ sym: 'BTC', spot: 64000, avgPrice: 63000 });
   assert.equal(shUnlocked.isUnlocked, true);
+  assert.ok(shUnlocked.suggestedNearStrike >= shUnlocked.minSellHighStrike);
+
+  // Spot below deep-water ticks ($41,600 BTC / $1,391 ETH) during Tier-1 lock must still obey min discounts
+  const lowSpotTier1 = computeDailyDualDecision({
+    prices: {
+      BTC: { price: 41600, change24h: -2.0, high24h: 43000, low24h: 41200, source: 'ws' },
+      ETH: { price: 1391, change24h: -1.5, high24h: 1440, low24h: 1380, source: 'ws' },
+    },
+    portfolio,
+    radarEvents: RADAR_EVENTS,
+    nowMs: Date.parse('2026-12-04T16:05:00+08:00'),
+    allowTier1DeepOverride: true,
+  });
+  assert.ok(lowSpotTier1.coins.BTC.referenceStrikes.far.discountPct >= 2.2);
+  assert.ok(lowSpotTier1.coins.ETH.referenceStrikes.far.discountPct >= 3.2);
+  assert.ok(lowSpotTier1.coins.BTC.referenceStrikes.far.strikePrice <= lowSpotTier1.coins.BTC.referenceStrikes.near.strikePrice);
+  assert.ok(lowSpotTier1.coins.ETH.referenceStrikes.far.strikePrice <= lowSpotTier1.coins.ETH.referenceStrikes.near.strikePrice);
+  assert.ok(lowSpotTier1.coins.BTC.referenceStrikes.deep.strikePrice < 41600);
+  assert.ok(lowSpotTier1.coins.ETH.referenceStrikes.deep.strikePrice < 1391);
+  assert.ok(lowSpotTier1.coins.BTC.referenceStrikes.deep.strikePrice <= lowSpotTier1.coins.BTC.referenceStrikes.far.strikePrice);
+  assert.ok(lowSpotTier1.coins.ETH.referenceStrikes.deep.strikePrice <= lowSpotTier1.coins.ETH.referenceStrikes.far.strikePrice);
+
+  // Spot just above deep-water ticks ($53,500 BTC / $1,560 ETH) must keep deep <= far < near < spot and guard ETH deep switch
+  const nearDeepSpot = computeDailyDualDecision({
+    prices: {
+      BTC: { price: 53500, change24h: 0.2, high24h: 54000, low24h: 52800, source: 'ws' },
+      ETH: { price: 1580, change24h: 0.2, high24h: 1600, low24h: 1550, source: 'ws' },
+    },
+    portfolio,
+    radarEvents: quietEvents,
+    nowMs,
+    ethUseDeepWater: true,
+  });
+  assert.equal(nearDeepSpot.canSwitchEthToDeepWater, false, 'ETH deep switch must disable when $1,555 < 3.2% discount');
+  assert.ok(nearDeepSpot.coins.ETH.referenceStrikes.far.discountPct >= 3.2);
+  assert.ok(nearDeepSpot.coins.ETH.referenceStrikes.deep.strikePrice <= nearDeepSpot.coins.ETH.referenceStrikes.far.strikePrice);
+  assert.ok(nearDeepSpot.coins.BTC.referenceStrikes.deep.strikePrice <= nearDeepSpot.coins.BTC.referenceStrikes.far.strikePrice);
+  assert.ok(nearDeepSpot.coins.BTC.referenceStrikes.far.strikePrice < nearDeepSpot.coins.BTC.referenceStrikes.near.strikePrice);
+  assert.ok(nearDeepSpot.coins.ETH.referenceStrikes.far.strikePrice < nearDeepSpot.coins.ETH.referenceStrikes.near.strikePrice);
 });
 
 test('7. 15:30–16:00 CST 30m TWAP settlement evaluator determines exercised vs interest', () => {
@@ -520,6 +561,8 @@ test('9. Vite SSR Verification: Consolidated Panel, OverviewTab, App & zero-leak
     assert.equal(privacyHtml.includes('$600'), false);
 
     const overviewMod = await vite.ssrLoadModule('/src/components/OverviewTab.jsx');
+    const wealthMod = await vite.ssrLoadModule('/src/components/WealthLedgerTab.jsx');
+    const marketMod = await vite.ssrLoadModule('/src/components/MarketStructureTab.jsx');
     const appMod = await vite.ssrLoadModule('/src/App.jsx');
 
     const memStore = new Map();
@@ -606,6 +649,65 @@ test('9. Vite SSR Verification: Consolidated Panel, OverviewTab, App & zero-leak
 
       const appHtml = renderToStaticMarkup(React.createElement(appMod.default));
       assert.ok(appHtml.includes('Crypto Wealth Studio'));
+
+      // Filled BTC / low-gap ETH baseline still displays actionable Dual Investment recommendations
+      const defPortfolio = createDefaultPortfolioState();
+      const filledDualHtml = renderToStaticMarkup(
+        React.createElement(DualInvestmentPanel, {
+          prices: {
+            BTC: { price: 41600, change24h: -2.0, high24h: 43000, low24h: 41200, source: 'ws' },
+            ETH: { price: 1391, change24h: -1.5, high24h: 1440, low24h: 1380, source: 'ws' },
+          },
+          portfolio: defPortfolio,
+          pendingOrdersSummary: {},
+          privacyMode: false,
+          currencyPrefs,
+          radarEvents: [RADAR_EVENTS.find((e) => e.id === 'fomc-dec9')],
+          nowMsOverride: Date.parse('2026-12-06T22:45:00+08:00'),
+        })
+      );
+      assert.ok(filledDualHtml.includes('今日自動買低／高賣推薦點位'));
+      assert.ok(filledDualHtml.includes('目標已補齊'));
+      assert.ok(filledDualHtml.includes('極端深水線'));
+      assert.ok(filledDualHtml.includes('安全線'));
+      assert.equal(filledDualHtml.includes('NaN'), false);
+
+      // OverviewTab shows actual pending order count (2) rather than hardcoded "4 筆"
+      assert.equal(overviewNormalHtml.includes('4 筆滿血後預備金'), false);
+
+      // Privacy Mode masks win rate in DualInvestmentPanel and avgPrice in WealthLedgerTab
+      assert.equal(privacyHtml.includes('(勝率'), false);
+
+      // WealthLedgerTab: no bogus "Free Roll $0.00" when take-profit ladder is empty, and Privacy Mode masks avgPrice
+      const wealthHtml = renderToStaticMarkup(
+        React.createElement(wealthMod.default, {
+          prices,
+          privacyMode: false,
+          currencyPrefs,
+        })
+      );
+      assert.equal(wealthHtml.includes('Free Roll $0.00'), false);
+
+      const wealthPrivacyHtml = renderToStaticMarkup(
+        React.createElement(wealthMod.default, {
+          prices,
+          privacyMode: true,
+          currencyPrefs,
+        })
+      );
+      assert.equal(wealthPrivacyHtml.includes('60,800.99'), false);
+      assert.equal(wealthPrivacyHtml.includes('1,399.06'), false);
+
+      // MarketStructureTab: Privacy Mode hides personal avgPrice & deepWaterOrders
+      const marketPrivacyHtml = renderToStaticMarkup(
+        React.createElement(marketMod.default, {
+          prices,
+          privacyMode: true,
+        })
+      );
+      assert.equal(marketPrivacyHtml.includes('持有均價'), false);
+      assert.equal(marketPrivacyHtml.includes('ETH 深水第 1 槍'), false);
+      assert.ok(marketPrivacyHtml.includes('•••••'));
     } finally {
       globalThis.localStorage = prevStorage;
     }
@@ -625,20 +727,25 @@ test('10. Live price source & notification slot helpers remain intact', () => {
   assert.equal(claimNotificationSlot('rollover:2026-12-03'), false);
 });
 
-test('11. 2026-12-04 16:00 CST Dual Investment settlement baseline, gap update & idempotent reconciler', () => {
+test('11. 2026-12-04 16:00 CST Dual Investment + 2026-12-06 BTC $41,600 spot fill baseline & idempotent reconciler', () => {
   assert.equal(SETTLED_DUAL_SEED_RECORDS.length, 2);
+  assert.equal(SPOT_FILL_SEED_RECORDS.length, 1);
 
-  // Default state reflects settled #18775999 (BTC) & #18776008 (ETH)
+  // Default state reflects settled #18775999 (BTC) & #18776008 (ETH) + 2026-12-06 BTC $41,600 fill
   const defPortfolio = createDefaultPortfolioState();
-  assert.equal(defPortfolio.binanceAvailableUsdt, 1439);
-  assert.equal(defPortfolio.positions.BTC.held, 0.01862908);
-  assert.equal(defPortfolio.positions.BTC.avgPrice, 61790.49);
-  assert.ok(Math.abs((defPortfolio.positions.BTC.target - defPortfolio.positions.BTC.held) - 0.00096092) < 1e-8);
+  assert.equal(defPortfolio.asOf, '2026/12/06');
+  assert.equal(defPortfolio.binanceAvailableUsdt, 1399.06);
+  assert.equal(defPortfolio.positions.BTC.held, 0.01958908);
+  assert.equal(defPortfolio.positions.BTC.avgPrice, 60800.99);
+  assert.ok(Math.abs((defPortfolio.positions.BTC.target - defPortfolio.positions.BTC.held) - 0.00000092) < 1e-8);
   assert.equal(defPortfolio.positions.ETH.held, 1.01640876);
   assert.equal(defPortfolio.positions.ETH.avgPrice, 1731.63);
   assert.ok(Math.abs((defPortfolio.positions.ETH.target - defPortfolio.positions.ETH.held) - 0.09389124) < 1e-8);
+  assert.equal(defPortfolio.deepWaterOrders.length, 2);
+  assert.equal(defPortfolio.deepWaterOrders.some((o) => o.id === 'btc-deep-1'), false);
   assert.equal(defPortfolio.appliedSeedSettlementIds['binance-di-18775999'], true);
   assert.equal(defPortfolio.appliedSeedSettlementIds['binance-di-18776008'], true);
+  assert.equal(defPortfolio.appliedSeedSettlementIds['btc-spot-fill-2026-12-06-41600'], true);
 
   const defDual = createDefaultDualInvestState();
   assert.ok(defDual.records.some((r) => r.id === 'binance-di-18775999' && r.outcome === 'exercised'));
@@ -664,15 +771,42 @@ test('11. 2026-12-04 16:00 CST Dual Investment settlement baseline, gap update &
   const noopRes = reconcileSettledSeedDualRecords(defPortfolio, defDual);
   assert.equal(noopRes.changed, false);
 
+  // Reconciling a 2026-12-04 portfolio (post-DI, pre-BTC-41600-fill) applies ONLY the BTC spot fill once
+  const dec04Portfolio = normalizePortfolioState({
+    ...defPortfolio,
+    asOf: '2026/12/04',
+    binanceAvailableUsdt: 1439.0,
+    positions: {
+      ...defPortfolio.positions,
+      BTC: { held: 0.01862908, avgPrice: 61790.49, target: 0.01959 },
+    },
+    deepWaterOrders: [
+      { id: 'btc-deep-1', symbol: 'BTC', exchange: 'binance', label: 'BTC 深水接針補缺口', limitPrice: 52650, qty: 0.00096 },
+      ...defPortfolio.deepWaterOrders,
+    ],
+    appliedSeedSettlementIds: {
+      'binance-di-18775999': true,
+      'binance-di-18776008': true,
+    },
+    tradeHistory: defPortfolio.tradeHistory.filter((t) => t.seedFillId !== 'btc-spot-fill-2026-12-06-41600'),
+  });
+  const recDec04 = reconcileSpotFillSeeds(dec04Portfolio);
+  assert.equal(recDec04.changed, true);
+  assert.equal(recDec04.portfolio.binanceAvailableUsdt, 1399.06);
+  assert.equal(recDec04.portfolio.positions.BTC.held, 0.01958908);
+  assert.equal(recDec04.portfolio.deepWaterOrders.length, 2);
+  assert.equal(recDec04.portfolio.appliedSeedSettlementIds['btc-spot-fill-2026-12-06-41600'], true);
+  assert.equal(reconcileSpotFillSeeds(recDec04.portfolio).changed, false);
+
   // Reconciling legacy pre-settlement 12/03 portfolio upgrades holdings, cash, and trimmed orders once
   const legacyPortfolio = makeOpenGapPortfolio();
   const legacyDual = { ...createDefaultDualInvestState(), records: [] };
   const recLegacy = reconcileSettledSeedDualRecords(legacyPortfolio, legacyDual);
   assert.equal(recLegacy.changed, true);
-  assert.equal(recLegacy.portfolio.binanceAvailableUsdt, 1439);
-  assert.equal(recLegacy.portfolio.positions.BTC.held, 0.01862908);
+  assert.equal(recLegacy.portfolio.binanceAvailableUsdt, 1399.06);
+  assert.equal(recLegacy.portfolio.positions.BTC.held, 0.01958908);
   assert.equal(recLegacy.portfolio.positions.ETH.held, 1.01640876);
-  assert.equal(recLegacy.portfolio.deepWaterOrders.length, 3);
+  assert.equal(recLegacy.portfolio.deepWaterOrders.length, 2);
   assert.equal(recLegacy.dualState.records.length, 2);
   // 2nd run is idempotent no-op
   assert.equal(reconcileSettledSeedDualRecords(recLegacy.portfolio, recLegacy.dualState).changed, false);
@@ -712,20 +846,20 @@ test('11. 2026-12-04 16:00 CST Dual Investment settlement baseline, gap update &
   assert.equal(recOpen.dualState.records[0].acquiredQty, 0.00392908);
   assert.equal(recOpen.dualState.records[1].outcome, 'exercised');
   assert.equal(recOpen.dualState.records[1].acquiredQty, 0.38590876);
-  assert.equal(recOpen.portfolio.binanceAvailableUsdt, 1439);
+  assert.equal(recOpen.portfolio.binanceAvailableUsdt, 1399.06);
 
   // Already manually updated holdings (>= threshold) do NOT double-add coins or double-deduct USDT
   const manualUpdatedPortfolio = makeOpenGapPortfolio({
-    binanceAvailableUsdt: 1439,
+    binanceAvailableUsdt: 1399.06,
     positions: {
       ...defPortfolio.positions,
-      BTC: { ...defPortfolio.positions.BTC, held: 0.019, avgPrice: 61700, target: 0.01959 },
+      BTC: { ...defPortfolio.positions.BTC, held: 0.0196, avgPrice: 60800, target: 0.01959 },
       ETH: { ...defPortfolio.positions.ETH, held: 1.02, avgPrice: 1730, target: 1.1103 },
     },
   });
   const recManual = reconcileSettledSeedDualRecords(manualUpdatedPortfolio, legacyDual);
   assert.equal(recManual.changed, true);
-  assert.equal(recManual.portfolio.positions.BTC.held, 0.019);
+  assert.equal(recManual.portfolio.positions.BTC.held, 0.0196);
   assert.equal(recManual.portfolio.positions.ETH.held, 1.02);
-  assert.equal(recManual.portfolio.binanceAvailableUsdt, 1439);
+  assert.equal(recManual.portfolio.binanceAvailableUsdt, 1399.06);
 });

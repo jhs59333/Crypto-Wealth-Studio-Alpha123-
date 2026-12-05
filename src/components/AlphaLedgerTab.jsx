@@ -1504,10 +1504,10 @@ export default function AlphaLedgerTab({
                             className="inline-flex items-center gap-1"
                           >
                             <span className="font-num text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                              ${Number(quickCheckin.actualVolume).toLocaleString('en-US')}×{quickCheckin.multiplier}x 磨
+                              {mask(`$${Number(quickCheckin.actualVolume).toLocaleString('en-US')}×${quickCheckin.multiplier}x`)} 磨
                             </span>
                             <input
-                              type="number"
+                              type={privacyMode ? 'password' : 'number'}
                               step="any"
                               min="0"
                               autoFocus
@@ -2325,7 +2325,7 @@ export default function AlphaLedgerTab({
                   實刷金額 (USDT)
                 </label>
                 <input
-                  type="number"
+                  type={privacyMode ? 'password' : 'number'}
                   min="0"
                   step="any"
                   value={modalDraft.actualVolume}
@@ -2336,7 +2336,7 @@ export default function AlphaLedgerTab({
               <div className="cws-elevated rounded-xl p-2.5 flex flex-col justify-center">
                 <span style={{ color: 'var(--text-muted)' }}>有效刷量 & 交易分</span>
                 <span className="font-num font-bold text-sm mt-0.5" style={{ color: 'var(--accent)' }}>
-                  ${((Number(modalDraft.actualVolume) || 0) * (Number(modalDraft.multiplier) || 1)).toLocaleString('en-US')} ➔{' '}
+                  {mask(`$${((Number(modalDraft.actualVolume) || 0) * (Number(modalDraft.multiplier) || 1)).toLocaleString('en-US')}`)} ➔{' '}
                   {calcTradePts((Number(modalDraft.actualVolume) || 0) * (Number(modalDraft.multiplier) || 1))} 分
                 </span>
               </div>
@@ -2383,7 +2383,7 @@ export default function AlphaLedgerTab({
                   當日磨損 (U) · 即時 {modalWearBps.toFixed(2)} ‱
                 </label>
                 <input
-                  type="number"
+                  type={privacyMode ? 'password' : 'number'}
                   min="0"
                   step="any"
                   value={modalDraft.wearCost}
@@ -2452,7 +2452,7 @@ export default function AlphaLedgerTab({
                     className="cws-input rounded-xl px-2.5 py-1.5"
                   />
                   <input
-                    type="number"
+                    type={privacyMode ? 'password' : 'number'}
                     min="0"
                     step="any"
                     value={modalDraft.airdropIncome}
@@ -2478,7 +2478,7 @@ export default function AlphaLedgerTab({
                         className="cws-input rounded-lg px-2.5 py-1.5 flex-1"
                       />
                       <input
-                        type="number"
+                        type={privacyMode ? 'password' : 'number'}
                         step="any"
                         min="0"
                         placeholder="金額 U"

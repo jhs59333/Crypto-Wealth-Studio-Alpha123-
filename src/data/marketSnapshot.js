@@ -5,9 +5,9 @@
 
 export const SNAPSHOT_META = {
   version: 'v17.0',
-  updatedAt: '2026-12-05 09:05 (UTC+8)',
-  baselineDate: '2026/12/05',
-  bearMarketDay: 425,
+  updatedAt: '2026-12-06 02:20 (UTC+8)',
+  baselineDate: '2026/12/06',
+  bearMarketDay: 426,
 };
 
 export const BINANCE_ALPHA_UPCOMING = {
@@ -25,7 +25,7 @@ export const COINS_CONFIG = [
     exchange: 'Binance',
     group: '主流定投組',
     decimals: 2,
-    fallbackPrice: 43987.11,
+    fallbackPrice: 41600,
     fallbackChange24h: -17.08,
   },
   {
@@ -192,18 +192,34 @@ export const SETTLED_DUAL_SEED_RECORDS = [
   },
 ];
 
+export const SPOT_FILL_SEED_RECORDS = [
+  {
+    id: 'btc-spot-fill-2026-12-06-41600',
+    symbol: 'BTC',
+    exchange: 'binance',
+    dateKey: '2026-12-06',
+    filledAt: '2026-12-06T02:00:00+08:00',
+    qty: 0.00096,
+    price: 41600,
+    costUsd: 39.94,
+    exactCostUsd: 39.936,
+    orderIdToRemove: 'btc-deep-1',
+    note: '現貨買入成交 +0.00096 BTC @ $41,600（補齊 BTC 目標倉位，移除 btc-deep-1 掛單）',
+  },
+];
+
 export const PORTFOLIO_BASELINE = {
-  asOf: '2026/12/04',
-  binanceAvailableUsdt: 1439.0,
+  asOf: '2026/12/06',
+  binanceAvailableUsdt: 1399.06,
   binanceDailyDca: 6.07,
   okxDailyDca: 6.07,
   positions: {
     BTC: {
-      held: 0.01862908,
-      avgPrice: 61790.49,
+      held: 0.01958908,
+      avgPrice: 60800.99,
       target: 0.01959,
-      progressPct: 95.09,
-      note: '幣安主流底倉（含 12/04 雙幣行權 +0.00392908 BTC）',
+      progressPct: 100.0,
+      note: '幣安主流底倉（含 12/04 雙幣行權 +0.00392908 & 12/06 $41,600 現貨成交 +0.00096 BTC）',
     },
     ETH: {
       held: 1.01640876,
@@ -221,14 +237,6 @@ export const PORTFOLIO_BASELINE = {
     },
   },
   deepWaterOrders: [
-    {
-      id: 'btc-deep-1',
-      symbol: 'BTC',
-      label: 'BTC 深水接針補缺口',
-      limitPrice: 52650,
-      qty: 0.00096,
-      note: '剩餘缺口補齊至 0.01959 顆（已扣 12/04 雙幣 #18775999 行權）',
-    },
     {
       id: 'eth-deep-1',
       symbol: 'ETH',
@@ -367,6 +375,6 @@ export const ETF_AND_ONCHAIN = {
   fearGreedIndex: 9,
   fearGreedLabel: '極度恐慌 (Extreme Fear)',
   usdtSupply: '$172.35B',
-  bearMarketDay: 425,
+  bearMarketDay: 426,
   bearCycleTotalAvgDays: 450,
 };

@@ -207,6 +207,7 @@ function writeKlinesCacheEntry(bar, entry) {
 
 export default function MarketStructureTab({
   prices,
+  privacyMode = false,
   onJumpToOverview,
 }) {
   const [portfolio, setPortfolio] = useState(readPortfolioState);
@@ -234,6 +235,7 @@ export default function MarketStructureTab({
   pricesRef.current = prices;
   const klinesByBarRef = useRef(klinesByBar);
   klinesByBarRef.current = klinesByBar;
+  const klinesInflightRef = useRef(0);
 
   // Sync portfolio & cloud events
   useEffect(() => {
@@ -256,24 +258,104 @@ export default function MarketStructureTab({
       }
     }
 
+    klinesInflightRef.current += 1;
     setKlinesLoading(true);
     setKlinesError('');
     try {
-      const url = `/api/klines-live?bar=${encodeURIComponent(targetBar)}&limit=90${force ? '&force=1' : ''}`;
-      const res = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(7000) });
-      const ct = res.headers.get('content-type') || '';
-      if (!res.ok || !ct.includes('application/json')) {
-        throw new Error(`HTTP ${res.status}`);
+      let rawCoins = null;
+      let fetchedAt = new Date().toISOString();
+
+      try {
+        const url = `/api/klines-live?bar=${encodeURIComponent(targetBar)}&limit=90${force ? '&force=1' : ''}`;
+        const res = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(7000) });
+        const ct = res.headers.get('content-type') || '';
+        if (res.ok && ct.includes('application/json')) {
+          const json = await res.json();
+          const btcCandles = normalizeCandleList(json?.coins?.BTC?.candles);
+          if (json && json.ok !== false && btcCandles.length >= 5) {
+            rawCoins = json.coins;
+            fetchedAt = json.fetchedAt || fetchedAt;
+          }
+        }
+      } catch {
+        // fallback directly to public exchange REST endpoints (e.g., local Vite dev)
       }
-      const json = await res.json();
-      const btcCandles = normalizeCandleList(json?.coins?.BTC?.candles);
-      if (!json || json.ok === false || btcCandles.length < 5) {
+
+      if (!rawCoins) {
+        const okxBar = targetBar === '4H' ? '4H' : '1D';
+        const binInterval = targetBar === '4H' ? '4h' : '1d';
+        const directCoins = {};
+        await Promise.all(
+          COINS_CONFIG.map(async (c) => {
+            try {
+              const okxRes = await fetch(
+                `https://www.okx.com/api/v5/market/candles?instId=${c.symbol}-USDT&bar=${okxBar}&limit=90`,
+                { signal: AbortSignal.timeout(5000) }
+              );
+              if (okxRes.ok) {
+                const oj = await okxRes.json();
+                if (oj?.code === '0' && Array.isArray(oj.data) && oj.data.length > 0) {
+                  const candles = oj.data
+                    .map((r) => ({
+                      ts: Number(r[0]),
+                      open: Number(r[1]),
+                      high: Number(r[2]),
+                      low: Number(r[3]),
+                      close: Number(r[4]),
+                      volume: Number(r[5]) || 0,
+                    }))
+                    .filter((x) => Number.isFinite(x.ts) && x.close > 0)
+                    .sort((a, b) => a.ts - b.ts);
+                  if (candles.length > 0) {
+                    directCoins[c.symbol] = { symbol: c.symbol, provider: 'OKX Direct', candles };
+                    return;
+                  }
+                }
+              }
+            } catch {
+              // fallback to Binance
+            }
+            try {
+              const binRes = await fetch(
+                `https://api.binance.com/api/v3/klines?symbol=${c.symbol}USDT&interval=${binInterval}&limit=90`,
+                { signal: AbortSignal.timeout(5000) }
+              );
+              if (binRes.ok) {
+                const rows = await binRes.json();
+                if (Array.isArray(rows) && rows.length > 0) {
+                  const candles = rows
+                    .map((r) => ({
+                      ts: Number(r[0]),
+                      open: Number(r[1]),
+                      high: Number(r[2]),
+                      low: Number(r[3]),
+                      close: Number(r[4]),
+                      volume: Number(r[5]) || 0,
+                    }))
+                    .filter((x) => Number.isFinite(x.ts) && x.close > 0)
+                    .sort((a, b) => a.ts - b.ts);
+                  if (candles.length > 0) {
+                    directCoins[c.symbol] = { symbol: c.symbol, provider: 'Binance Direct', candles };
+                  }
+                }
+              }
+            } catch {
+              // ignore coin failure
+            }
+          })
+        );
+        if (normalizeCandleList(directCoins.BTC?.candles).length >= 5) {
+          rawCoins = directCoins;
+        }
+      }
+
+      if (!rawCoins) {
         throw new Error('暫無法取得完整即時 K 線資料');
       }
 
       const mergedCoins = {};
       for (const c of COINS_CONFIG) {
-        const item = json.coins?.[c.symbol];
+        const item = rawCoins?.[c.symbol];
         const candles = normalizeCandleList(item?.candles);
         mergedCoins[c.symbol] = {
           symbol: c.symbol,
@@ -284,7 +366,7 @@ export default function MarketStructureTab({
 
       const entry = {
         fetchedAtMs: Date.now(),
-        fetchedAt: json.fetchedAt || new Date().toISOString(),
+        fetchedAt,
         coins: mergedCoins,
       };
       writeKlinesCacheEntry(targetBar, entry);
@@ -294,7 +376,10 @@ export default function MarketStructureTab({
       setKlinesError('暫無即時 K 線數據（請確認網路連線或稍後重試）');
       return null;
     } finally {
-      setKlinesLoading(false);
+      klinesInflightRef.current = Math.max(0, klinesInflightRef.current - 1);
+      if (klinesInflightRef.current === 0) {
+        setKlinesLoading(false);
+      }
     }
   }, []);
 
@@ -435,13 +520,76 @@ export default function MarketStructureTab({
 
     setDerivMeta((prev) => ({ ...prev, status: 'loading' }));
     try {
-      const url = `/api/derivatives-live?scope=all${force ? '&force=1' : ''}`;
-      const res = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(7000) });
-      const ct = res.headers.get('content-type') || '';
-      if (!res.ok || !ct.includes('application/json')) {
-        throw new Error(`HTTP ${res.status}`);
+      let json = null;
+      try {
+        const url = `/api/derivatives-live?scope=all${force ? '&force=1' : ''}`;
+        const res = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(7000) });
+        const ct = res.headers.get('content-type') || '';
+        if (res.ok && ct.includes('application/json')) {
+          const parsed = await res.json();
+          if (parsed?.coins && Object.keys(parsed.coins).length > 0) {
+            json = parsed;
+          }
+        }
+      } catch {
+        // fallback directly to public OKX derivatives endpoints (e.g., local Vite dev)
       }
-      const json = await res.json();
+
+      if (!json) {
+        const coins = {};
+        const classifyFr = (frPct) => {
+          if (!Number.isFinite(frPct)) return { level: 'unknown', label: '數據不足', tone: 'muted' };
+          if (frPct >= 0.03) return { level: 'overheated', label: '過熱防插針', tone: 'negative' };
+          if (frPct < 0) return { level: 'squeeze', label: '空頭擁擠・接針高勝率', tone: 'positive' };
+          return { level: 'neutral', label: '中性槓桿', tone: 'info' };
+        };
+        await Promise.all(
+          COINS_CONFIG.map(async (c) => {
+            const instId = `${c.symbol}-USDT-SWAP`;
+            try {
+              const [frRes, oiRes] = await Promise.allSettled([
+                fetch(`https://www.okx.com/api/v5/public/funding-rate?instId=${instId}`, { signal: AbortSignal.timeout(4500) }),
+                fetch(`https://www.okx.com/api/v5/public/open-interest?instType=SWAP&instId=${instId}`, { signal: AbortSignal.timeout(4500) }),
+              ]);
+              let fundingRatePct = null;
+              let openInterestUsd = null;
+              if (frRes.status === 'fulfilled' && frRes.value.ok) {
+                const fj = await frRes.value.json();
+                const r = Number(fj?.data?.[0]?.fundingRate);
+                if (Number.isFinite(r)) fundingRatePct = r * 100;
+              }
+              if (oiRes.status === 'fulfilled' && oiRes.value.ok) {
+                const oj = await oiRes.value.json();
+                const oi = Number(oj?.data?.[0]?.oiUsd);
+                if (Number.isFinite(oi) && oi > 0) openInterestUsd = oi;
+              }
+              if (fundingRatePct !== null || openInterestUsd !== null) {
+                coins[c.symbol] = {
+                  symbol: c.symbol,
+                  provider: 'OKX Public Direct',
+                  fundingRatePct,
+                  annualizedPct: fundingRatePct !== null ? fundingRatePct * 3 * 365 : null,
+                  openInterestUsd,
+                  longShortRatio: null,
+                  risk: classifyFr(fundingRatePct),
+                };
+              }
+            } catch {
+              // ignore coin failure
+            }
+          })
+        );
+        if (Object.keys(coins).length > 0) {
+          json = {
+            ok: true,
+            scope: 'all',
+            fetchedAt: new Date().toISOString(),
+            sources: ['OKX Public Direct'],
+            coins,
+          };
+        }
+      }
+
       if (!json?.coins || Object.keys(json.coins).length === 0) {
         throw new Error('Empty derivatives payload');
       }
@@ -517,30 +665,32 @@ export default function MarketStructureTab({
   // Tactical horizontal overlay lines for selected coin
   const tacticalLines = useMemo(() => {
     const lines = [];
-    const avgPrice = Number(portfolio?.positions?.[selectedSymbol]?.avgPrice || 0);
-    if (avgPrice > 0) {
-      lines.push({
-        id: 'avg-price',
-        kind: 'avg',
-        price: avgPrice,
-        label: `持有均價 ${fmtPrice(avgPrice, COIN_MAP[selectedSymbol]?.decimals || 2)}`,
-        color: 'var(--info)',
-        dash: '6 3',
-      });
-    }
-
-    const orders = Array.isArray(portfolio?.deepWaterOrders) ? portfolio.deepWaterOrders : [];
-    const filledMap = portfolio?.realFilledOrderIds || {};
-    for (const o of orders) {
-      if (o.symbol === selectedSymbol && !filledMap[o.id] && Number(o.limitPrice) > 0) {
+    if (!privacyMode) {
+      const avgPrice = Number(portfolio?.positions?.[selectedSymbol]?.avgPrice || 0);
+      if (avgPrice > 0) {
         lines.push({
-          id: `order-${o.id}`,
-          kind: 'order',
-          price: Number(o.limitPrice),
-          label: `${o.label} ${fmtPrice(o.limitPrice, COIN_MAP[selectedSymbol]?.decimals || 2)}`,
-          color: 'var(--positive)',
-          dash: '4 3',
+          id: 'avg-price',
+          kind: 'avg',
+          price: avgPrice,
+          label: `持有均價 ${fmtPrice(avgPrice, COIN_MAP[selectedSymbol]?.decimals || 2)}`,
+          color: 'var(--info)',
+          dash: '6 3',
         });
+      }
+
+      const orders = Array.isArray(portfolio?.deepWaterOrders) ? portfolio.deepWaterOrders : [];
+      const filledMap = portfolio?.realFilledOrderIds || {};
+      for (const o of orders) {
+        if (o.symbol === selectedSymbol && !filledMap[o.id] && Number(o.limitPrice) > 0) {
+          lines.push({
+            id: `order-${o.id}`,
+            kind: 'order',
+            price: Number(o.limitPrice),
+            label: `${o.label} ${fmtPrice(o.limitPrice, COIN_MAP[selectedSymbol]?.decimals || 2)}`,
+            color: 'var(--positive)',
+            dash: '4 3',
+          });
+        }
       }
     }
 
@@ -568,7 +718,7 @@ export default function MarketStructureTab({
       }
     }
     return lines;
-  }, [portfolio, selectedSymbol]);
+  }, [portfolio, selectedSymbol, privacyMode]);
 
   // SVG Chart geometry for Section 1
   const chartGeom = useMemo(() => {
@@ -703,7 +853,7 @@ export default function MarketStructureTab({
 
   const selectedAvgPrice = Number(portfolio?.positions?.[selectedSymbol]?.avgPrice || 0);
   const hoverDistFromAvgPct =
-    activeHoverCandle && selectedAvgPrice > 0
+    !privacyMode && activeHoverCandle && selectedAvgPrice > 0
       ? ((activeHoverCandle.candle.close - selectedAvgPrice) / selectedAvgPrice) * 100
       : null;
 
@@ -905,19 +1055,25 @@ export default function MarketStructureTab({
             <div
               className="font-num text-lg font-bold"
               style={{
-                color: selectedMatrixRow?.nearestOrder
+                color: privacyMode
+                  ? 'var(--text-muted)'
+                  : selectedMatrixRow?.nearestOrder
                   ? selectedMatrixRow.nearestDistPct <= 0
                     ? 'var(--positive)'
                     : 'var(--warning)'
                   : 'var(--text-muted)',
               }}
             >
-              {selectedMatrixRow?.nearestOrder
+              {privacyMode
+                ? '•••••'
+                : selectedMatrixRow?.nearestOrder
                 ? `${selectedMatrixRow.nearestDistPct >= 0 ? '+' : ''}${selectedMatrixRow.nearestDistPct.toFixed(1)}%`
                 : '無掛單'}
             </div>
             <div className="text-[11px] font-num truncate" style={{ color: 'var(--text-secondary)' }}>
-              {selectedMatrixRow?.nearestOrder
+              {privacyMode
+                ? '隱私遮罩中'
+                : selectedMatrixRow?.nearestOrder
                 ? `${selectedMatrixRow.nearestOrder.label} (${fmtPrice(selectedMatrixRow.nearestOrder.limitPrice, coinDecimals)})`
                 : '可於總覽建立限價接針單'}
             </div>
@@ -1479,7 +1635,9 @@ export default function MarketStructureTab({
                       {Number.isFinite(struct?.atrPct) ? `${struct.atrPct.toFixed(2)}%` : '—'}
                     </td>
                     <td className="py-2.5 text-right font-num">
-                      {nearestOrder ? (
+                      {privacyMode ? (
+                        <span style={{ color: 'var(--text-muted)' }}>•••••</span>
+                      ) : nearestOrder ? (
                         <div>
                           <span style={{ color: nearestDistPct <= 0 ? 'var(--positive)' : 'var(--warning)' }}>
                             {nearestDistPct >= 0 ? '+' : ''}{nearestDistPct.toFixed(1)}%
@@ -1536,7 +1694,7 @@ export default function MarketStructureTab({
                       : '—'}
                   </div>
                   <div className="col-span-2">
-                    最近深水單：{nearestOrder ? `${nearestDistPct >= 0 ? '+' : ''}${nearestDistPct.toFixed(1)}% (${fmtPrice(nearestOrder.limitPrice, cfg.decimals)})` : '無掛單'}
+                    最近深水單：{privacyMode ? '•••••' : nearestOrder ? `${nearestDistPct >= 0 ? '+' : ''}${nearestDistPct.toFixed(1)}% (${fmtPrice(nearestOrder.limitPrice, cfg.decimals)})` : '無掛單'}
                   </div>
                 </div>
               </div>

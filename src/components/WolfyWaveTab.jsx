@@ -12,7 +12,9 @@ import {
   Waves,
 } from 'lucide-react';
 import { COINS_CONFIG } from '../data/marketSnapshot';
-import { readPortfolioState } from '../utils/portfolioStore';
+import { CLOUD_APPLIED_EVENT } from '../utils/gistSync';
+import { isLivePriceSource } from '../utils/dualInvestEngine';
+import { PORTFOLIO_UPDATED_EVENT, readPortfolioState } from '../utils/portfolioStore';
 import {
   BLOCK_BUCKETS,
   BEAR_BLOCKS,
@@ -332,11 +334,20 @@ export default function WolfyWaveTab({ prices, privacyMode }) {
     []
   );
   const verifiedLiveBtcSpot =
-    Number(prices?.BTC?.price) > 0 && prices?.BTC?.source !== 'fallback'
+    Number(prices?.BTC?.price) > 0 && isLivePriceSource(prices?.BTC?.source) && prices?.BTC?.source !== 'fallback'
       ? Number(prices.BTC.price)
       : null;
 
-  const portfolio = useMemo(() => readPortfolioState(), []);
+  const [portfolio, setPortfolio] = useState(readPortfolioState);
+  useEffect(() => {
+    const syncPortfolio = () => setPortfolio(readPortfolioState());
+    window.addEventListener(PORTFOLIO_UPDATED_EVENT, syncPortfolio);
+    window.addEventListener(CLOUD_APPLIED_EVENT, syncPortfolio);
+    return () => {
+      window.removeEventListener(PORTFOLIO_UPDATED_EVENT, syncPortfolio);
+      window.removeEventListener(CLOUD_APPLIED_EVENT, syncPortfolio);
+    };
+  }, []);
   const btcAvgCost = Number(portfolio?.positions?.BTC?.avgPrice || 0);
 
   const refreshLive = useCallback(async (force = false) => {
@@ -392,12 +403,12 @@ export default function WolfyWaveTab({ prices, privacyMode }) {
       // fallback to direct browser endpoints
     }
 
-    const needTip = !(nextTipHeight > 0) || force && nextTipFetchedMs < now;
+    const needTip = !(nextTipHeight > 0) || (force && nextTipFetchedMs < now);
     const needCandles = !(nextCandles.length >= 20);
     if (needTip || needCandles) {
-      const fb = await fetchDirectBrowserFallback({ needTip: !(nextTipHeight > 0), needCandles });
+      const fb = await fetchDirectBrowserFallback({ needTip, needCandles });
       const fbNow = Date.now();
-      if (!(nextTipHeight > 0) && fb.tipHeight > 0) {
+      if (needTip && fb.tipHeight > 0) {
         nextTipHeight = fb.tipHeight;
         nextTipTsMs = fb.tipTimestampMs || fbNow;
         nextTipProvider = fb.tipProvider || 'Direct';

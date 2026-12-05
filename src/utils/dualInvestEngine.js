@@ -4,7 +4,7 @@ import {
   RADAR_EVENTS,
   SETTLED_DUAL_SEED_RECORDS,
 } from '../data/marketSnapshot.js';
-import { createDefaultDeepWaterOrders, recordCashFlow } from './portfolioStore.js';
+import { createDefaultDeepWaterOrders, reconcileSpotFillSeeds, recordCashFlow } from './portfolioStore.js';
 import { computeDualMarketSignals } from './taMetrics.js';
 
 export const DUAL_INVEST_STORAGE_KEY = 'cws_v17_dual_invest';
@@ -613,10 +613,25 @@ export function computeSellHighGuard({ sym, spot = 0, avgPrice = 0, lastExercise
     costFloorPrice > 0 && curSpot > 0 ? round2(((curSpot - costFloorPrice) / costFloorPrice) * 100) : 0;
   const isUnlocked = costFloorPrice > 0 && curSpot >= costFloorPrice * 1.005;
 
+  const baseAnchor = Math.max(curSpot, costFloorPrice);
+  const suggestedNearStrike =
+    baseAnchor > 0
+      ? Math.max(minSellHighStrike, ceilToTick(Math.max(curSpot * 1.03, costFloorPrice * 1.015), tick))
+      : 0;
+  const suggestedFarStrike =
+    baseAnchor > 0
+      ? Math.max(
+          suggestedNearStrike + tick,
+          ceilToTick(Math.max(curSpot * 1.06, costFloorPrice * 1.05), tick)
+        )
+      : 0;
+
   return {
     symbol: s,
     costFloorPrice: roundPrice(s, costFloorPrice),
     minSellHighStrike,
+    suggestedNearStrike,
+    suggestedFarStrike,
     belowFloorPct,
     isUnlocked,
     reason:
@@ -742,7 +757,7 @@ function resolveEthDeepWaterTarget(ethSpot, portfolio) {
   if (!isEthDeepWaterLineFilled(1160, ethSpot, portfolio) && ethSpot > 1160) {
     return { line: 1160, tick: 1160, label: '$1,160 第三槍' };
   }
-  const fallbackTick = ensureBuyLowStrike(ethSpot * 0.99, ethSpot, ETH_STRIKE_TICK, 'ETH');
+  const fallbackTick = ensureBuyLowStrike(ethSpot * 0.95, ethSpot, ETH_STRIKE_TICK, 'ETH');
   return {
     line: fallbackTick,
     tick: fallbackTick,
@@ -997,7 +1012,10 @@ export function computeDailyDualDecision({
       const alertStrike =
         spot > deepTick
           ? ensureBuyLowStrike(Math.min(deepTick, rawDeep), spot, tick, sym)
-          : ensureBuyLowStrike(spot * 0.985, spot, tick, sym);
+          : Math.min(
+              dynamicFarStrike,
+              ensureBuyLowStrike(spot * (sym === 'BTC' ? 0.95 : 0.94), spot, tick, sym)
+            );
       return {
         nearStrike: dynamicNearStrike,
         farStrike: alertStrike,
@@ -1013,8 +1031,18 @@ export function computeDailyDualDecision({
     let farStrike = dynamicFarStrike;
 
     const ethSupportStrike = nearStrike;
+    const ethMinDiscLimit = ensureBuyLowStrike(
+      ethSpot * (1 - 0.032),
+      ethSpot,
+      ETH_STRIKE_TICK,
+      'ETH'
+    );
     const canSwitchEthDeep =
-      sym === 'ETH' && !currentTier1 && ethSpot > ethDeepTarget.tick;
+      sym === 'ETH' &&
+      !currentTier1 &&
+      ethSpot > ethDeepTarget.tick &&
+      ethDeepTarget.tick <= ethMinDiscLimit &&
+      ethDeepTarget.tick <= dynamicNearStrike;
 
     if (sym === 'ETH' && ethUseDeepWater && canSwitchEthDeep) {
       farStrike = ensureBuyLowStrike(ethDeepTarget.tick, ethSpot, ETH_STRIKE_TICK, 'ETH');
@@ -1152,9 +1180,30 @@ export function computeDailyDualDecision({
 
     const totalCoinPrincipal = round2(tranches.reduce((s, t) => s + t.principalUsd, 0));
     const primaryTranche = tranches[0] || makeTranche('reference', '觀望參考檔', 0, strikes.farStrike);
+    const deepTickTarget = sym === 'BTC' ? BTC_DEEP_WATER_TICK : ethDeepTarget.tick;
+    const fallbackDeep = ensureBuyLowStrike(
+      spot * (sym === 'BTC' ? 0.92 : 0.9),
+      spot,
+      tick,
+      sym
+    );
+    const maxAllowedDeep =
+      strikes.farStrike > tick
+        ? ensureBuyLowStrike(strikes.farStrike - tick, spot, tick, sym)
+        : strikes.farStrike;
+    const dMinSym = sym === 'BTC' ? 0.022 : 0.032;
+    const minDiscDeepLimit = ensureBuyLowStrike(spot * (1 - dMinSym), spot, tick, sym);
+    const deepLineCandidate =
+      spot > deepTickTarget &&
+      deepTickTarget < strikes.farStrike &&
+      deepTickTarget <= minDiscDeepLimit
+        ? deepTickTarget
+        : Math.min(maxAllowedDeep, fallbackDeep);
+    const deepRefStrike = ensureBuyLowStrike(deepLineCandidate, spot, tick, sym);
     const referenceStrikes = {
       near: makeTranche('ref_near', '近防收息點位', 0, strikes.nearStrike),
       far: makeTranche('ref_far', currentTier1 ? '深水防線點位' : '深防接針點位', 0, strikes.farStrike),
+      deep: makeTranche('ref_deep', '極端深水線', 0, deepRefStrike),
     };
     const totalEstInterest1d = round2(tranches.reduce((s, t) => s + t.estInterest1d, 0));
     const totalFlex1d = round2(tranches.reduce((s, t) => s + t.flex1d, 0));
@@ -1174,7 +1223,7 @@ export function computeDailyDualDecision({
       gapQty,
       targetQty: sym === 'BTC' ? btcTargetQty : ethTargetQty,
       gapUsdAtStrike: round2(gapQty * primaryTranche.strikePrice),
-      rawTargetUsd: sym === 'BTC' ? btcRawBudget : btcRawBudget && ethRawBudget ? ethRawBudget : budgetUsd,
+      rawTargetUsd: sym === 'BTC' ? btcRawBudget : ethRawBudget,
       principalUsd: totalCoinPrincipal,
       strikePrice: primaryTranche.strikePrice,
       discountPct: primaryTranche.discountPct,
@@ -1821,6 +1870,12 @@ export function reconcileSettledSeedDualRecords(portfolio, dualState) {
         deepWaterOrders: createDefaultDeepWaterOrders(),
       };
     }
+  }
+
+  const spotFillRes = reconcileSpotFillSeeds(nextPortfolio);
+  if (spotFillRes.changed) {
+    nextPortfolio = spotFillRes.portfolio;
+    changed = true;
   }
 
   if (!changed) {
