@@ -5,7 +5,12 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { createServer as createViteServer } from 'vite';
 import { RADAR_EVENTS, SETTLED_DUAL_SEED_RECORDS, SPOT_FILL_SEED_RECORDS } from '../src/data/marketSnapshot.js';
 import { createDefaultPortfolioState, normalizePortfolioState, reconcileSpotFillSeeds } from '../src/utils/portfolioStore.js';
-import { computeDualMarketSignals } from '../src/utils/taMetrics.js';
+import {
+  calcBullMarketSupportBand,
+  calcEMA,
+  computeDualMarketSignals,
+  mapWeeklyBmsbToCandles,
+} from '../src/utils/taMetrics.js';
 import {
   DAYS_PER_YEAR,
   DEFAULT_REFERENCE_APR,
@@ -698,7 +703,21 @@ test('9. Vite SSR Verification: Consolidated Panel, OverviewTab, App & zero-leak
       assert.equal(wealthPrivacyHtml.includes('60,800.99'), false);
       assert.equal(wealthPrivacyHtml.includes('1,399.06'), false);
 
-      // MarketStructureTab: Privacy Mode hides personal avgPrice & deepWaterOrders
+      // MarketStructureTab: Bull Market Support Band · W only (no MA20/50/200) & Privacy Mode hiding personal lines
+      const marketNormalHtml = renderToStaticMarkup(
+        React.createElement(marketMod.default, {
+          prices,
+          privacyMode: false,
+        })
+      );
+      assert.ok(marketNormalHtml.includes('Bull Market Support Band'));
+      assert.ok(marketNormalHtml.includes('20W SMA'));
+      assert.ok(marketNormalHtml.includes('21W EMA'));
+      assert.equal(marketNormalHtml.includes('>MA20<'), false);
+      assert.equal(marketNormalHtml.includes('>MA50<'), false);
+      assert.equal(marketNormalHtml.includes('>MA200<'), false);
+      assert.equal(marketNormalHtml.includes('NaN'), false);
+
       const marketPrivacyHtml = renderToStaticMarkup(
         React.createElement(marketMod.default, {
           prices,
@@ -862,4 +881,48 @@ test('11. 2026-12-04 16:00 CST Dual Investment + 2026-12-06 BTC $41,600 spot fil
   assert.equal(recManual.portfolio.positions.BTC.held, 0.0196);
   assert.equal(recManual.portfolio.positions.ETH.held, 1.02);
   assert.equal(recManual.portfolio.binanceAvailableUsdt, 1399.06);
+});
+
+test('12. TradingView Bull Market Support Band (20W SMA + 21W EMA) & daily alignment', () => {
+  const constantEma = calcEMA(Array(25).fill(2000), 21);
+  assert.equal(constantEma[19], null);
+  assert.equal(constantEma[20], 2000);
+  assert.ok(Math.abs(constantEma[24] - 2000) < 1e-9);
+
+  // Build 30 weekly candles stepping up linearly: 20W SMA and 21W EMA are exact and distinct
+  const weekMs = 7 * 86400000;
+  const startTs = Date.parse('2026-05-04T00:00:00Z');
+  const weeklyCandles = Array.from({ length: 30 }, (_, i) => ({
+    ts: startTs + i * weekMs,
+    open: 1500 + i * 50,
+    high: 1540 + i * 50,
+    low: 1470 + i * 50,
+    close: 1500 + i * 50,
+  }));
+
+  // Last close = 1500 + 29*50 = 2950 -> above rising 20W SMA & 21W EMA
+  const bmsbAbove = calcBullMarketSupportBand(weeklyCandles);
+  assert.equal(bmsbAbove.points.length, 30);
+  assert.equal(bmsbAbove.position, 'above');
+  assert.ok(bmsbAbove.latestSma20W > bmsbAbove.latestEma21W);
+  assert.ok(Number.isFinite(bmsbAbove.latestSma20W) && Number.isFinite(bmsbAbove.latestEma21W));
+
+  // With sharp crash livePrice ($1,395 like ETH screenshot), position flips below band and last week tracks livePrice
+  const bmsbBelow = calcBullMarketSupportBand(weeklyCandles, 1395);
+  assert.equal(bmsbBelow.position, 'below');
+  assert.ok(bmsbBelow.latestSma20W < bmsbAbove.latestSma20W);
+
+  // Smooth linear mapping onto 1D candles with zero NaN
+  const dailyCandles = Array.from({ length: 70 }, (_, d) => ({
+    ts: startTs + 20 * weekMs + d * 86400000,
+    close: 2000,
+  }));
+  const mapped1d = mapWeeklyBmsbToCandles(dailyCandles, bmsbBelow.points, '1D');
+  assert.equal(mapped1d.length, dailyCandles.length);
+  for (const pt of mapped1d) {
+    assert.ok(Number.isFinite(pt.sma20W) && Number.isFinite(pt.ema21W));
+  }
+  const mapped1w = mapWeeklyBmsbToCandles(weeklyCandles, bmsbBelow.points, '1W');
+  assert.equal(mapped1w[29].sma20W, bmsbBelow.latestSma20W);
+  assert.equal(mapped1w[29].ema21W, bmsbBelow.latestEma21W);
 });

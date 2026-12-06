@@ -11,12 +11,16 @@ import {
   RefreshCw,
   SlidersHorizontal,
 } from 'lucide-react';
-import { analyzeCoinStructure, calcSMA } from '../utils/taMetrics';
+import {
+  analyzeCoinStructure,
+  calcBullMarketSupportBand,
+  mapWeeklyBmsbToCandles,
+} from '../utils/taMetrics';
 import { PORTFOLIO_UPDATED_EVENT, readPortfolioState } from '../utils/portfolioStore';
 import { CLOUD_APPLIED_EVENT } from '../utils/gistSync';
 import { COINS_CONFIG, ETF_AND_ONCHAIN, MACRO_ANCHORS } from '../data/marketSnapshot';
 
-const KLINES_CACHE_KEY = 'cws_v17_klines_cache';
+const KLINES_CACHE_KEY = 'cws_v17_klines_cache_v2';
 const KLINES_TTL_MS = 5 * 60 * 1000;
 const DERIV_ALL_CACHE_KEY = 'cws_v17_derivatives_all_cache';
 const DERIV_ALL_AT_KEY = 'cws_v17_derivatives_all_at';
@@ -214,10 +218,10 @@ export default function MarketStructureTab({
   const [selectedSymbol, setSelectedSymbol] = useState('BTC');
   const [bar, setBar] = useState('1D');
   const [chartMode, setChartMode] = useState('candles'); // 'candles' | 'line'
-  const [showMA, setShowMA] = useState({ ma20: true, ma50: true, ma200: true });
+  const [showBmsb, setShowBmsb] = useState(true);
   const [includeFarLines, setIncludeFarLines] = useState(false);
 
-  const [klinesByBar, setKlinesByBar] = useState({ '1D': null, '4H': null });
+  const [klinesByBar, setKlinesByBar] = useState({ '1D': null, '4H': null, '1W': null });
   const [klinesLoading, setKlinesLoading] = useState(false);
   const [klinesError, setKlinesError] = useState('');
 
@@ -264,9 +268,10 @@ export default function MarketStructureTab({
     try {
       let rawCoins = null;
       let fetchedAt = new Date().toISOString();
+      const limit = targetBar === '1D' ? 180 : targetBar === '1W' ? 80 : 90;
 
       try {
-        const url = `/api/klines-live?bar=${encodeURIComponent(targetBar)}&limit=90${force ? '&force=1' : ''}`;
+        const url = `/api/klines-live?bar=${encodeURIComponent(targetBar)}&limit=${limit}${force ? '&force=1' : ''}`;
         const res = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(7000) });
         const ct = res.headers.get('content-type') || '';
         if (res.ok && ct.includes('application/json')) {
@@ -282,14 +287,14 @@ export default function MarketStructureTab({
       }
 
       if (!rawCoins) {
-        const okxBar = targetBar === '4H' ? '4H' : '1D';
-        const binInterval = targetBar === '4H' ? '4h' : '1d';
+        const okxBar = targetBar === '4H' ? '4H' : targetBar === '1W' ? '1Wutc' : '1D';
+        const binInterval = targetBar === '4H' ? '4h' : targetBar === '1W' ? '1w' : '1d';
         const directCoins = {};
         await Promise.all(
           COINS_CONFIG.map(async (c) => {
             try {
               const okxRes = await fetch(
-                `https://www.okx.com/api/v5/market/candles?instId=${c.symbol}-USDT&bar=${okxBar}&limit=90`,
+                `https://www.okx.com/api/v5/market/candles?instId=${c.symbol}-USDT&bar=${okxBar}&limit=${limit}`,
                 { signal: AbortSignal.timeout(5000) }
               );
               if (okxRes.ok) {
@@ -317,7 +322,7 @@ export default function MarketStructureTab({
             }
             try {
               const binRes = await fetch(
-                `https://api.binance.com/api/v3/klines?symbol=${c.symbol}USDT&interval=${binInterval}&limit=90`,
+                `https://api.binance.com/api/v3/klines?symbol=${c.symbol}USDT&interval=${binInterval}&limit=${limit}`,
                 { signal: AbortSignal.timeout(5000) }
               );
               if (binRes.ok) {
@@ -606,11 +611,14 @@ export default function MarketStructureTab({
     }
   }, []);
 
-  // Load klines for active bar
+  // Load klines for active bar + 1D matrix + 1W Bull Market Support Band
   useEffect(() => {
     fetchKlines(bar, false);
     if (bar !== '1D' && !klinesByBarRef.current['1D']) {
       fetchKlines('1D', false);
+    }
+    if (bar !== '1W' && !klinesByBarRef.current['1W']) {
+      fetchKlines('1W', false);
     }
   }, [bar, fetchKlines]);
 
@@ -632,11 +640,17 @@ export default function MarketStructureTab({
 
   const activeDataset = klinesByBar[bar];
   const dailyDataset = klinesByBar['1D'] || activeDataset;
+  const weeklyDataset = klinesByBar['1W'];
 
   const activeCandles = useMemo(() => {
     const raw = activeDataset?.coins?.[selectedSymbol]?.candles;
     return normalizeCandleList(raw);
   }, [activeDataset, selectedSymbol]);
+
+  const weeklyCandles = useMemo(() => {
+    const raw = weeklyDataset?.coins?.[selectedSymbol]?.candles;
+    return normalizeCandleList(raw);
+  }, [weeklyDataset, selectedSymbol]);
 
   const selectedLivePrice = useMemo(() => {
     const p = Number(prices?.[selectedSymbol]?.price);
@@ -652,15 +666,15 @@ export default function MarketStructureTab({
     [activeCandles, selectedLivePrice]
   );
 
-  // MA series for chart
-  const maSeries = useMemo(() => {
-    const closes = activeCandles.map((c) => Number(c.close));
-    return {
-      ma20: calcSMA(closes, 20),
-      ma50: calcSMA(closes, 50),
-      ma200: calcSMA(closes, 200),
-    };
-  }, [activeCandles]);
+  // Weekly Bull Market Support Band (20W SMA + 21W EMA)
+  const bmsbData = useMemo(
+    () => calcBullMarketSupportBand(weeklyCandles, selectedLivePrice),
+    [weeklyCandles, selectedLivePrice]
+  );
+  const alignedBmsb = useMemo(
+    () => mapWeeklyBmsbToCandles(activeCandles, bmsbData.points, bar),
+    [activeCandles, bmsbData.points, bar]
+  );
 
   // Tactical horizontal overlay lines for selected coin
   const tacticalLines = useMemo(() => {
@@ -738,17 +752,16 @@ export default function MarketStructureTab({
       const c = activeCandles[i];
       if (Number.isFinite(c.low) && c.low < cMin) cMin = c.low;
       if (Number.isFinite(c.high) && c.high > cMax) cMax = c.high;
-      if (showMA.ma20 && Number.isFinite(maSeries.ma20[i])) {
-        cMin = Math.min(cMin, maSeries.ma20[i]);
-        cMax = Math.max(cMax, maSeries.ma20[i]);
-      }
-      if (showMA.ma50 && Number.isFinite(maSeries.ma50[i])) {
-        cMin = Math.min(cMin, maSeries.ma50[i]);
-        cMax = Math.max(cMax, maSeries.ma50[i]);
-      }
-      if (showMA.ma200 && Number.isFinite(maSeries.ma200[i])) {
-        cMin = Math.min(cMin, maSeries.ma200[i]);
-        cMax = Math.max(cMax, maSeries.ma200[i]);
+      if (showBmsb) {
+        const b = alignedBmsb[i];
+        if (b && Number.isFinite(b.sma20W)) {
+          cMin = Math.min(cMin, b.sma20W);
+          cMax = Math.max(cMax, b.sma20W);
+        }
+        if (b && Number.isFinite(b.ema21W)) {
+          cMin = Math.min(cMin, b.ema21W);
+          cMax = Math.max(cMax, b.ema21W);
+        }
       }
     }
 
@@ -801,6 +814,38 @@ export default function MarketStructureTab({
       return d;
     };
 
+    const buildRibbonPaths = (bmsbList) => {
+      const ribbons = [];
+      let run = [];
+      const flush = () => {
+        if (run.length >= 2) {
+          const upper = run
+            .map((pt, idx) => `${idx === 0 ? 'M' : 'L'} ${pt.x} ${pt.ySma}`)
+            .join(' ');
+          const lower = [...run]
+            .reverse()
+            .map((pt) => `L ${pt.x} ${pt.yEma}`)
+            .join(' ');
+          ribbons.push(`${upper} ${lower} Z`);
+        }
+        run = [];
+      };
+      for (let i = 0; i < bmsbList.length; i += 1) {
+        const b = bmsbList[i];
+        if (b && Number.isFinite(b.sma20W) && Number.isFinite(b.ema21W)) {
+          run.push({
+            x: xForIdx(i).toFixed(1),
+            ySma: yForPrice(b.sma20W).toFixed(1),
+            yEma: yForPrice(b.ema21W).toFixed(1),
+          });
+        } else {
+          flush();
+        }
+      }
+      flush();
+      return ribbons;
+    };
+
     const closeVals = activeCandles.map((c) => Number(c.close));
     const closePath = buildPath(closeVals);
     const firstValidX = xForIdx(0);
@@ -808,6 +853,36 @@ export default function MarketStructureTab({
     const areaPath = closePath
       ? `${closePath} L ${lastValidX.toFixed(1)} ${(PAD.top + plotH).toFixed(1)} L ${firstValidX.toFixed(1)} ${(PAD.top + plotH).toFixed(1)} Z`
       : '';
+
+    const bmsbSmaVals = alignedBmsb.map((b) => b?.sma20W ?? null);
+    const bmsbEmaVals = alignedBmsb.map((b) => b?.ema21W ?? null);
+    const bmsbSmaPath = buildPath(bmsbSmaVals);
+    const bmsbEmaPath = buildPath(bmsbEmaVals);
+    const bmsbRibbonPaths = buildRibbonPaths(alignedBmsb);
+
+    // Right-axis colored pills for latest 20W SMA (red) and 21W EMA (green)
+    let bmsbLatestPills = null;
+    if (showBmsb && Number.isFinite(bmsbData.latestSma20W) && Number.isFinite(bmsbData.latestEma21W)) {
+      let ySma = yForPrice(bmsbData.latestSma20W);
+      let yEma = yForPrice(bmsbData.latestEma21W);
+      const minPillY = PAD.top + 8;
+      const maxPillY = PAD.top + plotH - 8;
+      ySma = Math.max(minPillY, Math.min(maxPillY, ySma));
+      yEma = Math.max(minPillY, Math.min(maxPillY, yEma));
+      if (Math.abs(ySma - yEma) < 14) {
+        if (ySma <= yEma) {
+          ySma = Math.max(minPillY, ySma - 7);
+          yEma = Math.min(maxPillY, ySma + 14);
+        } else {
+          yEma = Math.max(minPillY, yEma - 7);
+          ySma = Math.min(maxPillY, yEma + 14);
+        }
+      }
+      bmsbLatestPills = {
+        sma: { price: bmsbData.latestSma20W, y: ySma },
+        ema: { price: bmsbData.latestEma21W, y: yEma },
+      };
+    }
 
     return {
       W,
@@ -825,29 +900,28 @@ export default function MarketStructureTab({
       outOfRangeLines,
       closePath,
       areaPath,
-      ma20Path: buildPath(maSeries.ma20),
-      ma50Path: buildPath(maSeries.ma50),
-      ma200Path: buildPath(maSeries.ma200),
+      bmsbSmaPath,
+      bmsbEmaPath,
+      bmsbRibbonPaths,
+      bmsbLatestPills,
       candleWidth: Math.max(2.2, Math.min(9, (plotW / Math.max(1, activeCandles.length)) * 0.66)),
     };
-  }, [activeCandles, maSeries, showMA, tacticalLines, includeFarLines]);
+  }, [activeCandles, alignedBmsb, bmsbData.latestSma20W, bmsbData.latestEma21W, showBmsb, tacticalLines, includeFarLines]);
 
   const activeHoverCandle =
     hoverIdx !== null && activeCandles[hoverIdx]
       ? {
           idx: hoverIdx,
           candle: activeCandles[hoverIdx],
-          ma20: maSeries.ma20[hoverIdx],
-          ma50: maSeries.ma50[hoverIdx],
-          ma200: maSeries.ma200[hoverIdx],
+          sma20W: alignedBmsb[hoverIdx]?.sma20W ?? null,
+          ema21W: alignedBmsb[hoverIdx]?.ema21W ?? null,
         }
       : activeCandles.length > 0
       ? {
           idx: activeCandles.length - 1,
           candle: activeCandles[activeCandles.length - 1],
-          ma20: maSeries.ma20[activeCandles.length - 1],
-          ma50: maSeries.ma50[activeCandles.length - 1],
-          ma200: maSeries.ma200[activeCandles.length - 1],
+          sma20W: alignedBmsb[activeCandles.length - 1]?.sma20W ?? bmsbData.latestSma20W ?? null,
+          ema21W: alignedBmsb[activeCandles.length - 1]?.ema21W ?? bmsbData.latestEma21W ?? null,
         }
       : null;
 
@@ -979,7 +1053,11 @@ export default function MarketStructureTab({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => fetchKlines(bar, true)}
+              onClick={() => {
+                fetchKlines(bar, true);
+                if (bar !== '1W') fetchKlines('1W', true);
+                if (bar !== '1D') fetchKlines('1D', true);
+              }}
               disabled={klinesLoading}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold cws-elevated hover:opacity-90 disabled:opacity-50"
             >
@@ -1038,15 +1116,33 @@ export default function MarketStructureTab({
           </div>
 
           <div className="cws-card rounded-xl p-3 space-y-1">
-            <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>ATR(14) 波動率 & MA200</div>
-            <div className="font-num text-lg font-bold">
-              {Number.isFinite(selectedStructure?.atrPct) ? `${selectedStructure.atrPct.toFixed(2)}%` : '—'}
+            <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>Bull Market Support Band · W</div>
+            <div
+              className="font-num text-sm sm:text-base font-bold"
+              style={{
+                color:
+                  bmsbData.position === 'above'
+                    ? 'var(--positive)'
+                    : bmsbData.position === 'below'
+                    ? 'var(--negative)'
+                    : bmsbData.position === 'inside'
+                    ? 'var(--warning)'
+                    : 'var(--text-muted)',
+              }}
+            >
+              {bmsbData.position === 'above'
+                ? '站上牛熊支撐帶'
+                : bmsbData.position === 'below'
+                ? '位於支撐帶下方'
+                : bmsbData.position === 'inside'
+                ? '測試支撐帶區間'
+                : '載入週線中...'}
             </div>
             <div className="text-[11px] font-num" style={{ color: 'var(--text-secondary)' }}>
-              MA200 偏離：
-              {Number.isFinite(selectedStructure?.ma200DevPct)
-                ? `${selectedStructure.ma200DevPct >= 0 ? '+' : ''}${selectedStructure.ma200DevPct.toFixed(1)}%`
-                : '— (需200根)'}
+              20W SMA{' '}
+              <span style={{ color: '#ef4444' }}>{fmtPrice(bmsbData.latestSma20W, coinDecimals)}</span>
+              {' · '}21W EMA{' '}
+              <span style={{ color: '#22c55e' }}>{fmtPrice(bmsbData.latestEma21W, coinDecimals)}</span>
             </div>
           </div>
 
@@ -1118,7 +1214,8 @@ export default function MarketStructureTab({
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <div className="inline-flex rounded-xl p-0.5 cws-elevated">
               {[
-                { id: '1D', label: '90D 日線' },
+                { id: '1D', label: '180D 日線' },
+                { id: '1W', label: '80W 週線' },
                 { id: '4H', label: '4H 波段' },
               ].map((tf) => (
                 <button
@@ -1158,27 +1255,21 @@ export default function MarketStructureTab({
               ))}
             </div>
 
-            <div className="flex items-center gap-1">
-              {[
-                { key: 'ma20', label: 'MA20', color: 'var(--accent)' },
-                { key: 'ma50', label: 'MA50', color: 'var(--warning)' },
-                { key: 'ma200', label: 'MA200', color: '#a855f7' },
-              ].map((ma) => (
-                <button
-                  key={ma.key}
-                  type="button"
-                  onClick={() => setShowMA((prev) => ({ ...prev, [ma.key]: !prev[ma.key] }))}
-                  className="px-2 py-1 rounded-lg font-num text-[11px] font-semibold border transition"
-                  style={{
-                    backgroundColor: showMA[ma.key] ? 'var(--bg-elevated)' : 'transparent',
-                    borderColor: showMA[ma.key] ? ma.color : 'var(--border-subtle)',
-                    color: showMA[ma.key] ? ma.color : 'var(--text-muted)',
-                  }}
-                >
-                  {ma.label}
-                </button>
-              ))}
-            </div>
+            <button
+              type="button"
+              onClick={() => setShowBmsb((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-num text-[11px] font-semibold border transition"
+              style={{
+                backgroundColor: showBmsb ? 'rgba(245, 158, 11, 0.14)' : 'transparent',
+                borderColor: showBmsb ? 'rgba(245, 158, 11, 0.55)' : 'var(--border-subtle)',
+                color: showBmsb ? 'var(--text-primary)' : 'var(--text-muted)',
+              }}
+              title="切換顯示 TradingView Bull Market Support Band (20W SMA / 21W EMA)"
+            >
+              <span className="w-2 h-2 rounded-full inline-block" style={{ backgroundColor: '#ef4444' }} />
+              <span className="w-2 h-2 rounded-full inline-block -ml-1" style={{ backgroundColor: '#22c55e' }} />
+              <span>Bull Market Support Band · W</span>
+            </button>
 
             {tacticalLines.length > 0 && (
               <button
@@ -1208,14 +1299,20 @@ export default function MarketStructureTab({
                 <span className="font-bold">C {fmtPrice(activeHoverCandle.candle.close, coinDecimals)}</span>
               </div>
               <div className="flex flex-wrap items-center gap-3">
-                {showMA.ma20 && Number.isFinite(activeHoverCandle.ma20) && (
-                  <span style={{ color: 'var(--accent)' }}>MA20 {fmtPrice(activeHoverCandle.ma20, coinDecimals)}</span>
-                )}
-                {showMA.ma50 && Number.isFinite(activeHoverCandle.ma50) && (
-                  <span style={{ color: 'var(--warning)' }}>MA50 {fmtPrice(activeHoverCandle.ma50, coinDecimals)}</span>
-                )}
-                {showMA.ma200 && Number.isFinite(activeHoverCandle.ma200) && (
-                  <span style={{ color: '#a855f7' }}>MA200 {fmtPrice(activeHoverCandle.ma200, coinDecimals)}</span>
+                {showBmsb && (
+                  <>
+                    <span style={{ color: 'var(--text-muted)' }}>Bull Market Support Band · W</span>
+                    {Number.isFinite(activeHoverCandle.sma20W) && (
+                      <span style={{ color: '#ef4444' }}>
+                        20W SMA {fmtPrice(activeHoverCandle.sma20W, coinDecimals)}
+                      </span>
+                    )}
+                    {Number.isFinite(activeHoverCandle.ema21W) && (
+                      <span style={{ color: '#22c55e' }}>
+                        21W EMA {fmtPrice(activeHoverCandle.ema21W, coinDecimals)}
+                      </span>
+                    )}
+                  </>
                 )}
                 {hoverDistFromAvgPct !== null && (
                   <span style={{ color: hoverDistFromAvgPct >= 0 ? 'var(--positive)' : 'var(--negative)' }}>
@@ -1371,6 +1468,18 @@ export default function MarketStructureTab({
               );
             })}
 
+            {/* Bull Market Support Band · W (Translucent orange ribbon + 20W SMA red + 21W EMA green) */}
+            {showBmsb &&
+              chartGeom.bmsbRibbonPaths?.map((rp, rIdx) => (
+                <path key={`bmsb-ribbon-${rIdx}`} d={rp} fill="rgba(245, 158, 11, 0.22)" stroke="none" />
+              ))}
+            {showBmsb && chartGeom.bmsbSmaPath && (
+              <path d={chartGeom.bmsbSmaPath} fill="none" stroke="#ef4444" strokeWidth="1.6" opacity="0.95" />
+            )}
+            {showBmsb && chartGeom.bmsbEmaPath && (
+              <path d={chartGeom.bmsbEmaPath} fill="none" stroke="#22c55e" strokeWidth="1.6" opacity="0.95" />
+            )}
+
             {/* Price series: Candlesticks or Close Line */}
             {chartMode === 'candles' ? (
               activeCandles.map((c, idx) => {
@@ -1414,15 +1523,47 @@ export default function MarketStructureTab({
               </>
             )}
 
-            {/* MA Overlays */}
-            {showMA.ma20 && chartGeom.ma20Path && (
-              <path d={chartGeom.ma20Path} fill="none" stroke="var(--accent)" strokeWidth="1.4" opacity="0.9" />
-            )}
-            {showMA.ma50 && chartGeom.ma50Path && (
-              <path d={chartGeom.ma50Path} fill="none" stroke="var(--warning)" strokeWidth="1.4" opacity="0.9" />
-            )}
-            {showMA.ma200 && chartGeom.ma200Path && (
-              <path d={chartGeom.ma200Path} fill="none" stroke="#a855f7" strokeWidth="1.5" opacity="0.9" />
+            {/* Right-axis colored pills for latest 20W SMA (red) & 21W EMA (green) */}
+            {showBmsb && chartGeom.bmsbLatestPills && (
+              <g>
+                <rect
+                  x={chartGeom.PAD.left + chartGeom.plotW + 2}
+                  y={chartGeom.bmsbLatestPills.sma.y - 7}
+                  width="76"
+                  height="14"
+                  rx="3"
+                  fill="#ef4444"
+                />
+                <text
+                  x={chartGeom.PAD.left + chartGeom.plotW + 6}
+                  y={chartGeom.bmsbLatestPills.sma.y + 3.5}
+                  fontSize="9.5"
+                  fontWeight="bold"
+                  fill="#ffffff"
+                  className="font-num"
+                >
+                  {fmtPrice(chartGeom.bmsbLatestPills.sma.price, coinDecimals)}
+                </text>
+
+                <rect
+                  x={chartGeom.PAD.left + chartGeom.plotW + 2}
+                  y={chartGeom.bmsbLatestPills.ema.y - 7}
+                  width="76"
+                  height="14"
+                  rx="3"
+                  fill="#22c55e"
+                />
+                <text
+                  x={chartGeom.PAD.left + chartGeom.plotW + 6}
+                  y={chartGeom.bmsbLatestPills.ema.y + 3.5}
+                  fontSize="9.5"
+                  fontWeight="bold"
+                  fill="#ffffff"
+                  className="font-num"
+                >
+                  {fmtPrice(chartGeom.bmsbLatestPills.ema.price, coinDecimals)}
+                </text>
+              </g>
             )}
 
             {/* Interactive Crosshair */}
@@ -1461,6 +1602,15 @@ export default function MarketStructureTab({
           {/* Legend & Out-of-Range Tactical Lines note */}
           <div className="flex flex-wrap items-center justify-between gap-2 pt-2 px-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
             <div className="flex flex-wrap items-center gap-3">
+              <span className="inline-flex items-center gap-1">
+                <span className="w-3 h-0.5 inline-block" style={{ backgroundColor: '#ef4444' }} /> 20W SMA (紅)
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-3 h-0.5 inline-block" style={{ backgroundColor: '#22c55e' }} /> 21W EMA (綠)
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-3 h-2 inline-block rounded-sm" style={{ backgroundColor: 'rgba(245, 158, 11, 0.35)' }} /> 牛熊支撐帶
+              </span>
               <span className="inline-flex items-center gap-1">
                 <span className="w-3 h-0.5 inline-block" style={{ backgroundColor: 'var(--info)' }} /> 持有均價線
               </span>

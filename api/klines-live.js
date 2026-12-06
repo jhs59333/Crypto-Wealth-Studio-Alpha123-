@@ -12,6 +12,7 @@ function normalizeBar(rawBar) {
   const s = String(rawBar || '1D').trim().toUpperCase();
   if (s === '4H') return '4H';
   if (s === '1H') return '1H';
+  if (s === '1W') return '1W';
   if (s === '1M') return '1m';
   return '1D';
 }
@@ -19,6 +20,7 @@ function normalizeBar(rawBar) {
 function toBinanceInterval(bar) {
   if (bar === '4H') return '4h';
   if (bar === '1H') return '1h';
+  if (bar === '1W') return '1w';
   if (bar === '1m' || bar === '1M') return '1m';
   return '1d';
 }
@@ -72,7 +74,7 @@ function sortAndDedupeCandles(candles) {
 }
 
 async function fetchOkxCandles(symbol, bar, limit, queryExtra = '') {
-  const okxBar = bar === '1M' ? '1m' : bar;
+  const okxBar = bar === '1M' ? '1m' : bar === '1W' ? '1Wutc' : bar;
   const url = `https://www.okx.com/api/v5/market/candles?instId=${symbol}-USDT&bar=${okxBar}&limit=${limit}${queryExtra}`;
   const res = await fetch(url, {
     headers: { Accept: 'application/json' },
@@ -95,7 +97,7 @@ async function fetchOkxCandles(symbol, bar, limit, queryExtra = '') {
 }
 
 async function fetchOkxHistoryCandles(symbol, bar, limit, queryExtra = '') {
-  const okxBar = bar === '1M' ? '1m' : bar;
+  const okxBar = bar === '1M' ? '1m' : bar === '1W' ? '1Wutc' : bar;
   const url = `https://www.okx.com/api/v5/market/history-candles?instId=${symbol}-USDT&bar=${okxBar}&limit=${limit}${queryExtra}`;
   const res = await fetch(url, {
     headers: { Accept: 'application/json' },

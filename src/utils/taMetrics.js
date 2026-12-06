@@ -63,6 +63,191 @@ export function calcSMA(values, period) {
   return out;
 }
 
+export function calcEMA(values, period) {
+  if (!Array.isArray(values)) return [];
+  const p = Math.trunc(Number(period));
+  if (!Number.isFinite(p) || p <= 0) {
+    return values.map(() => null);
+  }
+
+  const out = new Array(values.length).fill(null);
+  if (values.length < p) return out;
+
+  const k = 2 / (p + 1);
+  let seedIdx = -1;
+  let sum = 0;
+  let validRun = 0;
+
+  for (let i = 0; i < values.length; i += 1) {
+    const v = toFiniteNumber(values[i]);
+    if (v === null) {
+      sum = 0;
+      validRun = 0;
+      continue;
+    }
+    sum += v;
+    validRun += 1;
+    if (validRun === p) {
+      seedIdx = i;
+      out[seedIdx] = sum / p;
+      break;
+    }
+  }
+
+  if (seedIdx < 0) return out;
+
+  for (let i = seedIdx + 1; i < values.length; i += 1) {
+    const v = toFiniteNumber(values[i]);
+    const prev = out[i - 1];
+    if (v !== null && prev !== null && Number.isFinite(prev)) {
+      out[i] = v * k + prev * (1 - k);
+    }
+  }
+  return out;
+}
+
+/**
+ * TradingView Bull Market Support Band · W (20W SMA + 21W EMA).
+ */
+export function calcBullMarketSupportBand(weeklyCandles, livePrice = null) {
+  if (!Array.isArray(weeklyCandles) || weeklyCandles.length === 0) {
+    return {
+      points: [],
+      latestSma20W: null,
+      latestEma21W: null,
+      bandUpper: null,
+      bandLower: null,
+      position: 'unknown',
+    };
+  }
+
+  const sorted = [...weeklyCandles]
+    .filter((c) => c && Number.isFinite(Number(c.ts)) && Number.isFinite(Number(c.close)) && Number(c.close) > 0)
+    .sort((a, b) => Number(a.ts) - Number(b.ts));
+
+  if (sorted.length === 0) {
+    return {
+      points: [],
+      latestSma20W: null,
+      latestEma21W: null,
+      bandUpper: null,
+      bandLower: null,
+      position: 'unknown',
+    };
+  }
+
+  const closes = sorted.map((c) => Number(c.close));
+  const live = toFiniteNumber(livePrice);
+  if (live !== null && live > 0 && closes.length > 0) {
+    closes[closes.length - 1] = live;
+  }
+
+  const sma20Arr = calcSMA(closes, 20);
+  const ema21Arr = calcEMA(closes, 21);
+
+  const points = sorted.map((c, idx) => ({
+    ts: Number(c.ts),
+    sma20W: sma20Arr[idx] !== null && Number.isFinite(sma20Arr[idx]) ? sma20Arr[idx] : null,
+    ema21W: ema21Arr[idx] !== null && Number.isFinite(ema21Arr[idx]) ? ema21Arr[idx] : null,
+  }));
+
+  const latestSma20W = lastNonNull(sma20Arr);
+  const latestEma21W = lastNonNull(ema21Arr);
+  const bandUpper =
+    latestSma20W !== null && latestEma21W !== null ? Math.max(latestSma20W, latestEma21W) : null;
+  const bandLower =
+    latestSma20W !== null && latestEma21W !== null ? Math.min(latestSma20W, latestEma21W) : null;
+
+  const refPrice = live !== null && live > 0 ? live : closes[closes.length - 1];
+  let position = 'unknown';
+  if (bandUpper !== null && bandLower !== null && Number.isFinite(refPrice)) {
+    if (refPrice > bandUpper) position = 'above';
+    else if (refPrice < bandLower) position = 'below';
+    else position = 'inside';
+  }
+
+  return {
+    points,
+    latestSma20W,
+    latestEma21W,
+    bandUpper,
+    bandLower,
+    position,
+  };
+}
+
+/**
+ * Aligns weekly Bull Market Support Band values cleanly onto 1W, 1D, or 4H candles.
+ */
+export function mapWeeklyBmsbToCandles(candles, weeklyBmsbPoints, bar = '1D') {
+  if (!Array.isArray(candles) || candles.length === 0) return [];
+  if (!Array.isArray(weeklyBmsbPoints) || weeklyBmsbPoints.length === 0) {
+    return candles.map(() => ({ sma20W: null, ema21W: null }));
+  }
+
+  const byTs = new Map();
+  for (const w of weeklyBmsbPoints) {
+    if (w && Number.isFinite(Number(w.ts))) {
+      byTs.set(Number(w.ts), w);
+    }
+  }
+
+  if (String(bar).toUpperCase() === '1W') {
+    return candles.map((c, idx) => {
+      const exact = byTs.get(Number(c?.ts));
+      if (exact) return { sma20W: exact.sma20W, ema21W: exact.ema21W };
+      // Fallback: find latest weekly point <= c.ts (or matching index)
+      const cTs = Number(c?.ts);
+      let picked = weeklyBmsbPoints[idx] || null;
+      if (Number.isFinite(cTs)) {
+        for (let j = weeklyBmsbPoints.length - 1; j >= 0; j -= 1) {
+          if (weeklyBmsbPoints[j].ts <= cTs) {
+            picked = weeklyBmsbPoints[j];
+            break;
+          }
+        }
+      }
+      return {
+        sma20W: picked ? picked.sma20W : null,
+        ema21W: picked ? picked.ema21W : null,
+      };
+    });
+  }
+
+  // Smooth linear interpolation across weekly nodes for 1D / 4H charts
+  const lerpVal = (v0, v1, frac) => {
+    if (v0 !== null && v1 !== null) return v0 + (v1 - v0) * frac;
+    return v0 !== null ? v0 : v1;
+  };
+
+  return candles.map((c) => {
+    const cTs = Number(c?.ts);
+    if (!Number.isFinite(cTs)) return { sma20W: null, ema21W: null };
+
+    if (cTs < weeklyBmsbPoints[0].ts) {
+      return { sma20W: null, ema21W: null };
+    }
+
+    let leftIdx = 0;
+    for (let i = 0; i < weeklyBmsbPoints.length; i += 1) {
+      if (weeklyBmsbPoints[i].ts <= cTs) leftIdx = i;
+      else break;
+    }
+
+    const w0 = weeklyBmsbPoints[leftIdx];
+    const w1 = weeklyBmsbPoints[leftIdx + 1] || null;
+    if (!w1 || w1.ts <= w0.ts) {
+      return { sma20W: w0.sma20W, ema21W: w0.ema21W };
+    }
+
+    const frac = Math.max(0, Math.min(1, (cTs - w0.ts) / (w1.ts - w0.ts)));
+    return {
+      sma20W: lerpVal(w0.sma20W, w1.sma20W, frac),
+      ema21W: lerpVal(w0.ema21W, w1.ema21W, frac),
+    };
+  });
+}
+
 /**
  * Relative Strength Index with Wilder's smoothing.
  * @param {Array<number>} closes
