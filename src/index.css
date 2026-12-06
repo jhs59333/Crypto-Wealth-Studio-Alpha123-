@@ -4,51 +4,96 @@
 
 :root,
 [data-theme='cyber'] {
-  --bg-app: #060913;
-  --bg-panel: #0b1222;
-  --bg-card: #10192e;
-  --bg-elevated: #16223c;
-  --bg-input: #070b16;
-  --border-subtle: rgba(0, 229, 255, 0.2);
-  --border-strong: rgba(0, 229, 255, 0.48);
-  --text-primary: #ecf4ff;
-  --text-secondary: #a4bddb;
-  --text-muted: #6e89aa;
-  --accent: #00e5ff;
-  --accent-contrast: #03151d;
-  --accent-soft: rgba(0, 229, 255, 0.14);
-  --accent-alt: #ff2a85;
-  --positive: #00f5a0;
-  --negative: #ff3b7f;
-  --warning: #ffd166;
-  --info: #38bdf8;
-  --hud-glow: 0 0 22px rgba(0, 229, 255, 0.08);
-  --card-glow: 0 0 14px rgba(0, 229, 255, 0.16);
+  /* 柔暗護眼 Slate Charcoal — zero halation, muted low-glare tokens */
+  --bg-app: #14171d;
+  --bg-panel: #1b1f27;
+  --bg-card: #212630;
+  --bg-elevated: #282e3b;
+  --bg-input: #171b22;
+  --border-subtle: rgba(148, 163, 184, 0.16);
+  --border-strong: rgba(148, 163, 184, 0.32);
+  --text-primary: #e4e7ec;
+  --text-secondary: #aab5c6;
+  --text-muted: #828e9f;
+  --accent: #5fa8a3;
+  --accent-contrast: #0c1415;
+  --accent-soft: rgba(95, 168, 163, 0.15);
+  --accent-alt: #c89b6e;
+  --positive: #52bd90;
+  --negative: #db7a84;
+  --warning: #d8a956;
+  --info: #6fa3c7;
+
+  /* Theme-safe semantic badge & banner tokens */
+  --pos-soft: rgba(82, 189, 144, 0.13);
+  --pos-ink: #72cfab;
+  --pos-border: rgba(82, 189, 144, 0.34);
+
+  --neg-soft: rgba(219, 122, 132, 0.13);
+  --neg-ink: #e5939b;
+  --neg-border: rgba(219, 122, 132, 0.34);
+
+  --warn-soft: rgba(216, 169, 86, 0.13);
+  --warn-ink: #e2be79;
+  --warn-border: rgba(216, 169, 86, 0.34);
+
+  --info-soft: rgba(111, 163, 199, 0.13);
+  --info-ink: #8cb8d6;
+  --info-border: rgba(111, 163, 199, 0.34);
+
+  --hud-glow: 0 2px 10px rgba(0, 0, 0, 0.22);
+  --card-glow: 0 2px 8px rgba(0, 0, 0, 0.18);
   color-scheme: dark;
 }
 
 [data-theme='paper'] {
-  --bg-app: #f3ede2;
-  --bg-panel: #faf6ee;
-  --bg-card: #ffffff;
-  --bg-elevated: #ede5d6;
-  --bg-input: #f7f2e8;
-  --border-subtle: #dcd2c0;
-  --border-strong: #c2b59e;
-  --text-primary: #242019;
-  --text-secondary: #5c5447;
-  --text-muted: #8a806f;
-  --accent: #0f766e;
+  /* 暖紙護眼 Warm Ivory — low blue light, high AA ink contrast */
+  --bg-app: #f4f0e8;
+  --bg-panel: #faf7f0;
+  --bg-card: #fffdf9;
+  --bg-elevated: #ede7da;
+  --bg-input: #f8f5ee;
+  --border-subtle: #dcd3c2;
+  --border-strong: #bfb39c;
+  --text-primary: #221e19;
+  --text-secondary: #50483d;
+  --text-muted: #706657;
+  --accent: #1d6b64;
   --accent-contrast: #ffffff;
-  --accent-soft: rgba(15, 118, 110, 0.11);
-  --accent-alt: #d97706;
-  --positive: #059669;
-  --negative: #dc2626;
-  --warning: #d97706;
-  --info: #0284c7;
+  --accent-soft: rgba(29, 107, 100, 0.11);
+  --accent-alt: #a66316;
+  --positive: #0f7653;
+  --negative: #bd3b47;
+  --warning: #a66316;
+  --info: #15659c;
+
+  --pos-soft: rgba(15, 118, 83, 0.1);
+  --pos-ink: #0e6346;
+  --pos-border: rgba(15, 118, 83, 0.28);
+
+  --neg-soft: rgba(189, 59, 71, 0.1);
+  --neg-ink: #a32c37;
+  --neg-border: rgba(189, 59, 71, 0.28);
+
+  --warn-soft: rgba(166, 99, 22, 0.11);
+  --warn-ink: #8c5210;
+  --warn-border: rgba(166, 99, 22, 0.28);
+
+  --info-soft: rgba(21, 101, 156, 0.1);
+  --info-ink: #115382;
+  --info-border: rgba(21, 101, 156, 0.28);
+
   --hud-glow: none;
   --card-glow: none;
   color-scheme: light;
+}
+
+html {
+  font-size: 16px;
+}
+
+html[data-font-scale='large'] {
+  font-size: 18px;
 }
 
 html,
@@ -56,19 +101,10 @@ body {
   background-color: var(--bg-app);
   color: var(--text-primary);
   font-family: 'Inter', 'Noto Sans TC', system-ui, sans-serif;
+  line-height: 1.6;
+  letter-spacing: 0.01em;
   -webkit-font-smoothing: antialiased;
   transition: background-color 0.2s ease, color 0.2s ease;
-}
-
-/* Subtle tactical grid backdrop in cyber theme (high contrast, zero clutter) */
-[data-theme='cyber'] body {
-  background-image:
-    radial-gradient(circle at 12% 0%, rgba(0, 229, 255, 0.08) 0%, transparent 40%),
-    radial-gradient(circle at 88% 12%, rgba(255, 42, 133, 0.07) 0%, transparent 38%),
-    linear-gradient(to right, rgba(0, 229, 255, 0.03) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(0, 229, 255, 0.03) 1px, transparent 1px);
-  background-size: auto, auto, 36px 36px, 36px 36px;
-  background-attachment: fixed;
 }
 
 .cws-panel {
@@ -76,15 +112,6 @@ body {
   background-color: var(--bg-panel);
   border: 1px solid var(--border-subtle);
   box-shadow: var(--hud-glow);
-}
-
-/* Clean HUD top hairline & subtle corner ticks in Cyber theme */
-[data-theme='cyber'] .cws-panel {
-  background-image:
-    linear-gradient(90deg, transparent 0%, rgba(0, 229, 255, 0.5) 20%, rgba(255, 42, 133, 0.35) 80%, transparent 100%);
-  background-size: 100% 1px;
-  background-repeat: no-repeat;
-  background-position: top left;
 }
 
 .cws-card {
@@ -115,6 +142,37 @@ body {
   box-shadow: 0 0 0 2px var(--accent-soft);
 }
 
+/* Calm theme-aware semantic badges & alert banners (high readability in both Dark & Paper) */
+.cws-badge-pos {
+  background-color: var(--pos-soft);
+  color: var(--pos-ink);
+  border: 1px solid var(--pos-border);
+}
+
+.cws-badge-neg {
+  background-color: var(--neg-soft);
+  color: var(--neg-ink);
+  border: 1px solid var(--neg-border);
+}
+
+.cws-badge-warn {
+  background-color: var(--warn-soft);
+  color: var(--warn-ink);
+  border: 1px solid var(--warn-border);
+}
+
+.cws-badge-info {
+  background-color: var(--info-soft);
+  color: var(--info-ink);
+  border: 1px solid var(--info-border);
+}
+
+.cws-badge-neutral {
+  background-color: var(--bg-elevated);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-subtle);
+}
+
 .font-num {
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-variant-numeric: tabular-nums;
@@ -133,4 +191,15 @@ body {
 ::-webkit-scrollbar-thumb {
   background: var(--border-strong);
   border-radius: 9999px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

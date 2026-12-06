@@ -357,12 +357,34 @@ export function evaluatePriceAlerts(prices, config) {
         `🚀 24h 急漲警報：${rule.symbol} +${chg.toFixed(2)}%`,
         `${rule.symbol} 現價 $${live.toLocaleString('en-US')}，超過 +${rule.target}%${noteSuffix}`
       );
-    } else if (rule.condition === 'pctDown' && Number.isFinite(chg) && chg <= -Math.abs(rule.target)) {
+      } else if (rule.condition === 'pctDown' && Number.isFinite(chg) && chg <= -Math.abs(rule.target)) {
       checkTrigger(
         `custom-${rule.id}`,
         `🩸 24h 急跌警報：${rule.symbol} ${chg.toFixed(2)}%`,
         `${rule.symbol} 現價 $${live.toLocaleString('en-US')}，跌破 -${Math.abs(rule.target)}%${noteSuffix}`
       );
+    }
+  }
+
+  // Evaluate Take-Profit Ladder targets across holdings
+  const tpPlans = portfolio.takeProfitPlans || {};
+  for (const sym of Object.keys(tpPlans)) {
+    const held = Number(portfolio.positions?.[sym]?.held || 0);
+    if (!Number.isFinite(held) || held <= 0) continue;
+    const quote = prices[sym];
+    if (!quote || !LIVE_PRICE_SOURCES.has(quote.source)) continue;
+    const live = Number(quote.price);
+    if (!Number.isFinite(live) || live <= 0) continue;
+    const tranches = Array.isArray(tpPlans[sym]) ? tpPlans[sym] : [];
+    for (const tranche of tranches) {
+      if (!tranche || !(tranche.targetPrice > 0) || !(tranche.sellPct > 0)) continue;
+      if (live >= tranche.targetPrice) {
+        checkTrigger(
+          `tp-${sym}-${tranche.id}`,
+          `💰 止盈梯隊到價：${sym} ${tranche.label || '目標檔位'}`,
+          `${sym} 現價 $${live.toLocaleString('en-US')} >= 目標 $${Number(tranche.targetPrice).toLocaleString('en-US')}（建議賣出 ${tranche.sellPct}%）`
+        );
+      }
     }
   }
 

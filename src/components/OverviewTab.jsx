@@ -36,21 +36,29 @@ import {
 } from '../utils/gistSync';
 import {
   PORTFOLIO_UPDATED_EVENT,
+  applyDeepWaterOrderFill,
+  buildDailyDcaPreview,
   createDefaultCorridorThresholds,
   createDefaultDcaWeights,
   createDefaultDeepWaterOrders,
+  executeDailyDca,
   getDefaultExchangeForSymbol,
   normalizePortfolioState,
   readPortfolioState,
   resetPortfolioState,
   savePortfolioState,
+  undoLatestDcaRecord,
 } from '../utils/portfolioStore';
 import {
   DUAL_INVEST_UPDATED_EVENT,
   getOpenDualInvestSummary,
   readDualInvestState,
 } from '../utils/dualInvestEngine';
+import { buildDailyAutopilotActions } from '../utils/autopilotEngine';
+import { readDualTwapCache } from '../utils/dualTwap';
+import { readAlphaAccounts } from '../utils/alphaStore';
 import DualInvestmentPanel, { DualInvestCountdownBadge } from './DualInvestmentPanel';
+import DailyAutopilotBar from './DailyAutopilotBar';
 
 const NEWS_FILTERS = [
   { id: 'all', label: '全部快訊' },
@@ -60,9 +68,9 @@ const NEWS_FILTERS = [
 ];
 
 const SENTIMENT_STYLE = {
-  偏多: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30',
-  偏空: 'bg-rose-500/15 text-rose-400 border-rose-500/30',
-  中性警戒: 'bg-amber-500/15 text-amber-400 border-amber-500/30',
+  偏多: 'cws-badge-pos',
+  偏空: 'cws-badge-neg',
+  中性警戒: 'cws-badge-warn',
 };
 
 const PINNED_NEWS_KEY = 'cws_v17_pinned_news';
@@ -106,6 +114,9 @@ export default function OverviewTab({
   onDismissDualBanner,
   onShowDualBanner,
   dualJumpTick = 0,
+  alphaAnnState = null,
+  onJumpToAlpha,
+  onJumpToWealth,
 }) {
   const [copiedId, setCopiedId] = useState(null);
   const [newsFilter, setNewsFilter] = useState('all');
@@ -141,6 +152,7 @@ export default function OverviewTab({
   });
   const [dcaToast, setDcaToast] = useState('');
   const [section2Mode, setSection2Mode] = useState('orders');
+  const [dualStateSnapshot, setDualStateSnapshot] = useState(readDualInvestState);
   const [dualOpenSummary, setDualOpenSummary] = useState(() =>
     getOpenDualInvestSummary(readDualInvestState().records)
   );
@@ -200,11 +212,14 @@ export default function OverviewTab({
         skipNextPortfolioSaveRef.current = true;
         setPortfolio(normalizePortfolioState(d.cws_v17_portfolio_state));
       }
-      setDualOpenSummary(getOpenDualInvestSummary(readDualInvestState().records));
+      const nextDual = readDualInvestState();
+      setDualStateSnapshot(nextDual);
+      setDualOpenSummary(getOpenDualInvestSummary(nextDual.records));
     };
     const onDualUpdated = (evt) => {
-      const recs = evt?.detail?.state?.records || readDualInvestState().records;
-      setDualOpenSummary(getOpenDualInvestSummary(recs));
+      const nextDual = evt?.detail?.state || readDualInvestState();
+      setDualStateSnapshot(nextDual);
+      setDualOpenSummary(getOpenDualInvestSummary(nextDual.records));
     };
     window.addEventListener(PORTFOLIO_UPDATED_EVENT, onPortfolioUpdated);
     window.addEventListener(CLOUD_APPLIED_EVENT, onCloudApplied);
@@ -427,68 +442,8 @@ export default function OverviewTab({
     ) {
       return;
     }
-    const todayStr = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Taipei' }).replace(/-/g, '/');
-    const dateKey = todayStr.replace(/\//g, '-');
-    setPortfolio((prev) => {
-      const cashField = order.exchange === 'okx' ? 'okxAvailableUsdt' : 'binanceAvailableUsdt';
-      const prevCash = Number(prev[cashField] || 0);
-      const nextCash = Math.max(0, Number((prevCash - order.limitCost).toFixed(2)));
-      const prevPos = prev.positions[order.symbol] || { held: 0, avgPrice: 0, target: null, note: '' };
-      const prevHeld = Number(prevPos.held || 0);
-      const prevAvgPrice = Number(prevPos.avgPrice || 0);
-      const nextHeld = Number((prevHeld + order.qty).toFixed(8));
-      const totalCost = prevHeld * prevAvgPrice + order.limitCost;
-      const nextAvg = nextHeld > 0 ? totalCost / nextHeld : order.limitPrice;
-      const historyItem = {
-        id: `fill-${order.id}-${Date.now()}`,
-        orderId: order.id,
-        type: 'order-fill',
-        timestamp: new Date().toISOString(),
-        dateKey,
-        exchange: order.exchange,
-        totalCostUsd: Number(order.limitCost.toFixed(2)),
-        prevCash,
-        items: [
-          {
-            symbol: order.symbol,
-            qty: order.qty,
-            price: order.limitPrice,
-            cost: Number(order.limitCost.toFixed(2)),
-            prevHeld,
-            prevAvgPrice,
-          },
-        ],
-        note: `掛單實盤成交：${order.label}`,
-      };
-      return {
-        ...prev,
-        asOf: todayStr,
-        [cashField]: nextCash,
-        positions: {
-          ...prev.positions,
-          [order.symbol]: {
-            ...prevPos,
-            held: nextHeld,
-            avgPrice: Number(nextAvg.toFixed(4)),
-          },
-        },
-        realFilledOrderIds: {
-          ...prev.realFilledOrderIds,
-          [order.id]: {
-            filledAt: todayStr,
-            price: order.limitPrice,
-            qty: order.qty,
-            cost: Number(order.limitCost.toFixed(2)),
-            exchange: order.exchange,
-            prevHeld,
-            prevAvgPrice,
-            prevCash,
-            deductedCash: Number((prevCash - nextCash).toFixed(2)),
-          },
-        },
-        tradeHistory: [historyItem, ...(Array.isArray(prev.tradeHistory) ? prev.tradeHistory : [])].slice(0, 1000),
-      };
-    });
+    const dateKey = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Taipei' });
+    setPortfolio((prev) => applyDeepWaterOrderFill(prev, order, dateKey).portfolio);
   };
 
   const handleUndoRealFill = (order) => {
@@ -589,103 +544,22 @@ export default function OverviewTab({
     }));
   };
 
-  const handleExecuteDailyDca = () => {
-    const weights = portfolio.dcaWeights || createDefaultDcaWeights();
-    const binancePlan = [
-      { sym: 'BTC', w: Number(weights.binance?.BTC || 0), price: btcPrice },
-      { sym: 'ETH', w: Number(weights.binance?.ETH || 0), price: ethPrice },
-      { sym: 'ADA', w: Number(weights.binance?.ADA || 0), price: adaPrice },
-    ].filter((x) => x.w > 0 && x.price > 0);
-    const okxPlan = [
-      { sym: 'ONDO', w: Number(weights.okx?.ONDO || 0), price: ondoPrice },
-      { sym: 'HBAR', w: Number(weights.okx?.HBAR || 0), price: hbarPrice },
-      { sym: 'LINK', w: Number(weights.okx?.LINK || 0), price: linkPrice },
-    ].filter((x) => x.w > 0 && x.price > 0);
-
-    const bTotalW = binancePlan.reduce((s, x) => s + x.w, 0);
-    const oTotalW = okxPlan.reduce((s, x) => s + x.w, 0);
-    const bBudget = Math.min(portfolio.binanceAvailableUsdt, portfolio.binanceDailyDca);
-    const oBudget = Math.min(portfolio.okxAvailableUsdt, portfolio.okxDailyDca);
-
-    if (bBudget <= 0 && oBudget <= 0) {
-      window.alert('幣安與 OKX 可用現金皆為 0，請先補充現金後再執行定投。');
+  const handleExecuteDailyDca = (skipConfirm = false) => {
+    const preview = buildDailyDcaPreview(portfolio, prices);
+    if (!preview.executable) {
+      window.alert('目前沒有可執行的定投分配（請確認可用現金與定投權重皆大於 0）。');
       return;
     }
 
-    const lines = [];
-    if (bBudget > 0 && bTotalW > 0) lines.push(`• 幣安組扣 $${bBudget.toFixed(2)} U（依權重買入 BTC/ETH/ADA）`);
-    if (oBudget > 0 && oTotalW > 0) lines.push(`• OKX 組扣 $${oBudget.toFixed(2)} U（依權重買入 ONDO/HBAR/LINK）`);
-    if (!window.confirm(`確定依目前即時報價執行今日雙線定投並寫入實盤持倉嗎？\n\n${lines.join('\n')}`)) {
+    if (
+      !skipConfirm &&
+      !window.confirm(`確定依目前即時報價執行今日雙線定投並寫入實盤持倉嗎？\n\n${preview.lines.join('\n')}`)
+    ) {
       return;
     }
 
-    const todayStr = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Taipei' }).replace(/-/g, '/');
-    const dateKey = todayStr.replace(/\//g, '-');
-
-    setPortfolio((prev) => {
-      const nextPositions = { ...prev.positions };
-      const items = [];
-      let bSpent = 0;
-      let oSpent = 0;
-
-      const applySlice = (list, totalW, budget, exchange) => {
-        if (budget <= 0 || totalW <= 0) return 0;
-        let spent = 0;
-        for (const sl of list) {
-          const allocUsd = (budget * sl.w) / totalW;
-          const qtyBought = allocUsd / sl.price;
-          if (!Number.isFinite(qtyBought) || qtyBought <= 0) continue;
-          const pos = nextPositions[sl.sym] || { held: 0, avgPrice: 0, target: null, note: '' };
-          const prevHeld = Number(pos.held || 0);
-          const prevAvgPrice = Number(pos.avgPrice || 0);
-          const nextHeld = Number((prevHeld + qtyBought).toFixed(8));
-          const nextAvg = nextHeld > 0 ? (prevHeld * prevAvgPrice + allocUsd) / nextHeld : sl.price;
-          nextPositions[sl.sym] = {
-            ...pos,
-            held: nextHeld,
-            avgPrice: Number(nextAvg.toFixed(4)),
-          };
-          items.push({
-            symbol: sl.sym,
-            exchange,
-            qty: Number(qtyBought.toFixed(8)),
-            price: sl.price,
-            cost: Number(allocUsd.toFixed(2)),
-            prevHeld,
-            prevAvgPrice,
-          });
-          spent += allocUsd;
-        }
-        return Number(spent.toFixed(2));
-      };
-
-      bSpent = applySlice(binancePlan, bTotalW, bBudget, 'binance');
-      oSpent = applySlice(okxPlan, oTotalW, oBudget, 'okx');
-
-      const record = {
-        id: `dca-${Date.now()}`,
-        type: 'dca',
-        timestamp: new Date().toISOString(),
-        dateKey,
-        exchange: 'dual',
-        totalCostUsd: Number((bSpent + oSpent).toFixed(2)),
-        prevBinanceCash: prev.binanceAvailableUsdt,
-        prevOkxCash: prev.okxAvailableUsdt,
-        bSpent,
-        oSpent,
-        items,
-        note: `雙線定投執行 (Binance $${bSpent.toFixed(2)} + OKX $${oSpent.toFixed(2)})`,
-      };
-
-      return {
-        ...prev,
-        asOf: todayStr,
-        binanceAvailableUsdt: Math.max(0, Number((prev.binanceAvailableUsdt - bSpent).toFixed(2))),
-        okxAvailableUsdt: Math.max(0, Number((prev.okxAvailableUsdt - oSpent).toFixed(2))),
-        positions: nextPositions,
-        tradeHistory: [record, ...(Array.isArray(prev.tradeHistory) ? prev.tradeHistory : [])].slice(0, 1000),
-      };
-    });
+    const dateKey = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Taipei' });
+    setPortfolio((prev) => executeDailyDca(prev, prices, dateKey).portfolio);
 
     setDcaToast('已完成今日雙線定投實盤入帳！');
     setTimeout(() => setDcaToast(''), 3200);
@@ -698,31 +572,12 @@ export default function OverviewTab({
 
   const handleUndoLatestDca = () => {
     if (!latestDcaEntry) return;
-    if (!window.confirm(`確定撤銷最近一筆定投（${latestDcaEntry.note}），並還原各幣顆數與雙帳戶現金嗎？`)) {
+    const confirmLabel = privacyMode ? '最近一筆雙線定投' : latestDcaEntry.note;
+    if (!window.confirm(`確定撤銷${confirmLabel}，並還原各幣顆數與雙帳戶現金嗎？`)) {
       return;
     }
-    const todayStr = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Taipei' }).replace(/-/g, '/');
-    setPortfolio((prev) => {
-      const nextPositions = { ...prev.positions };
-      for (const it of latestDcaEntry.items || []) {
-        const cur = nextPositions[it.symbol] || { held: 0, avgPrice: 0, target: null, note: '' };
-        if (Number.isFinite(Number(it.prevHeld)) && Number.isFinite(Number(it.prevAvgPrice))) {
-          nextPositions[it.symbol] = {
-            ...cur,
-            held: Number(it.prevHeld),
-            avgPrice: Number(it.prevAvgPrice),
-          };
-        }
-      }
-      return {
-        ...prev,
-        asOf: todayStr,
-        binanceAvailableUsdt: Number((Number(prev.binanceAvailableUsdt || 0) + Number(latestDcaEntry.bSpent || 0)).toFixed(2)),
-        okxAvailableUsdt: Number((Number(prev.okxAvailableUsdt || 0) + Number(latestDcaEntry.oSpent || 0)).toFixed(2)),
-        positions: nextPositions,
-        tradeHistory: (prev.tradeHistory || []).filter((t) => t.id !== latestDcaEntry.id),
-      };
-    });
+    const dateKey = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Taipei' });
+    setPortfolio((prev) => undoLatestDcaRecord(prev, latestDcaEntry, dateKey).portfolio);
     setDcaToast('已無損撤銷最近一筆定投紀錄');
     setTimeout(() => setDcaToast(''), 3000);
   };
@@ -753,9 +608,30 @@ export default function OverviewTab({
     e.preventDefault();
     if (!portfolioDraft) return;
     const todayStr = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Taipei' }).replace(/-/g, '/');
+    const keepNum = (raw, fallback) => {
+      if (raw === '' || raw === null || raw === undefined) return fallback;
+      const n = Number(raw);
+      return Number.isFinite(n) ? n : fallback;
+    };
+    const nextPositions = { ...(portfolioDraft.positions || {}) };
+    for (const sym of Object.keys(nextPositions)) {
+      const curPos = portfolio.positions?.[sym] || { held: 0, avgPrice: 0, target: null };
+      const dPos = nextPositions[sym] || {};
+      nextPositions[sym] = {
+        ...dPos,
+        held: keepNum(dPos.held, curPos.held),
+        avgPrice: keepNum(dPos.avgPrice, curPos.avgPrice),
+        target: dPos.target === null || dPos.target === '' ? null : keepNum(dPos.target, curPos.target),
+      };
+    }
     setPortfolio(
       normalizePortfolioState({
         ...portfolioDraft,
+        binanceAvailableUsdt: keepNum(portfolioDraft.binanceAvailableUsdt, portfolio.binanceAvailableUsdt),
+        binanceDailyDca: keepNum(portfolioDraft.binanceDailyDca, portfolio.binanceDailyDca),
+        okxAvailableUsdt: keepNum(portfolioDraft.okxAvailableUsdt, portfolio.okxAvailableUsdt),
+        okxDailyDca: keepNum(portfolioDraft.okxDailyDca, portfolio.okxDailyDca),
+        positions: nextPositions,
         asOf: todayStr,
       })
     );
@@ -767,8 +643,53 @@ export default function OverviewTab({
       return;
     }
     const defaults = resetPortfolioState();
+    skipNextPortfolioSaveRef.current = true;
     setPortfolio(defaults);
+    if (!isApplyingRemote()) {
+      notifyLocalDataChanged();
+    }
     setIsEditPortfolioOpen(false);
+  };
+
+  const autopilotActions = useMemo(() => {
+    const unreadIds = Array.isArray(alphaAnnState?.unreadIds) ? alphaAnnState.unreadIds : [];
+    const alphaItems = Array.isArray(alphaAnnState?.items) ? alphaAnnState.items : [];
+    return buildDailyAutopilotActions({
+      portfolio,
+      dualState: dualStateSnapshot,
+      prices,
+      radarEvents,
+      alphaUnreadCount: unreadIds.length,
+      alphaLatestTitle: alphaItems[0]?.title || '',
+      alphaAccounts: readAlphaAccounts(),
+      twapMap: readDualTwapCache(),
+      nowMs: Date.now(),
+      privacyMode,
+    });
+  }, [portfolio, dualStateSnapshot, prices, radarEvents, alphaAnnState, privacyMode]);
+
+  const handleExecuteAutopilotAction = (action) => {
+    if (!action) return;
+    if (action.kind === 'dca_pending') {
+      handleExecuteDailyDca(false);
+      return;
+    }
+    if (action.kind === 'deep_water_hit' && action.payload?.order) {
+      handleRealFill(action.payload.order);
+      return;
+    }
+    if (action.kind === 'dual_settlement_due' || action.kind === 'dual_golden_window') {
+      setSection2Mode('dual');
+      dualSectionRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+      return;
+    }
+    if (action.kind === 'take_profit_hit') {
+      onJumpToWealth?.(action.payload);
+      return;
+    }
+    if (action.kind === 'alpha_airdrop_unread' || action.kind === 'alpha_checkin_pending') {
+      onJumpToAlpha?.();
+    }
   };
 
   const handleCopyLimit = (order) => {
@@ -897,10 +818,15 @@ export default function OverviewTab({
 
   return (
     <div className="space-y-5">
+      <DailyAutopilotBar
+        actions={autopilotActions}
+        onExecuteAction={handleExecuteAutopilotAction}
+      />
+
       {/* Section 1: Core Portfolio KPIs */}
-      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3.5">
+      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
         {/* Card 1: Cash & Dual-Exchange DCA */}
-        <div className="cws-card rounded-2xl p-4 flex flex-col justify-between gap-3">
+        <div className="cws-card rounded-2xl p-5 flex flex-col justify-between gap-3">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
               幣安可用現金 ({portfolio.asOf})
@@ -931,7 +857,7 @@ export default function OverviewTab({
                   <span style={{ color: 'var(--text-muted)' }}>
                     雙幣進行中鎖倉 ({maskValue(privacyMode, `${dualOpenSummary.openCount} 筆`)})
                   </span>
-                  <span className="font-num font-bold text-amber-300">
+                  <span className="font-num font-bold" style={{ color: 'var(--warning)' }}>
                     {fmtUsdOrTwd(dualOpenSummary.openLockedUsd)}
                   </span>
                 </div>
@@ -1062,8 +988,8 @@ export default function OverviewTab({
               <span style={{ color: 'var(--text-muted)' }}>ADA 未實現損益</span>
               <span className="font-num font-bold" style={{ color: adaPnl >= 0 ? 'var(--positive)' : 'var(--negative)' }}>
                 {fmtUsdOrTwd(adaPnl, { signed: true })}
-                {formatBreakevenPct(adaTotalHeld, adaTotalHeld > 0 ? adaCostBasis / adaTotalHeld : 0, adaPrice) && (
-                  <span className="ml-1 text-[10px] opacity-85">
+                {!privacyMode && formatBreakevenPct(adaTotalHeld, adaTotalHeld > 0 ? adaCostBasis / adaTotalHeld : 0, adaPrice) && (
+                  <span className="ml-1 text-[11px] opacity-85">
                     (回本 {formatBreakevenPct(adaTotalHeld, adaCostBasis / adaTotalHeld, adaPrice)})
                   </span>
                 )}
@@ -1114,7 +1040,7 @@ export default function OverviewTab({
             </div>
             <button
               type="button"
-              onClick={handleExecuteDailyDca}
+              onClick={() => handleExecuteDailyDca(false)}
               className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl font-bold transition hover:opacity-90"
               style={{ backgroundColor: 'var(--positive)', color: '#032014' }}
             >
@@ -1124,7 +1050,7 @@ export default function OverviewTab({
               <button
                 type="button"
                 onClick={handleUndoLatestDca}
-                title={`撤銷最近定投：${latestDcaEntry.note}`}
+                title={privacyMode ? '撤銷最近一筆定投' : `撤銷最近定投：${latestDcaEntry.note}`}
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl cws-elevated hover:opacity-85"
                 style={{ color: 'var(--warning)' }}
               >
@@ -1152,7 +1078,7 @@ export default function OverviewTab({
         </div>
 
         {dcaToast && (
-          <div className="rounded-xl px-3 py-2 text-xs font-semibold bg-emerald-500/15 border border-emerald-500/30 text-emerald-400">
+          <div className="rounded-xl px-3.5 py-2 text-xs font-semibold cws-badge-pos">
             ✓ {dcaToast}
           </div>
         )}
@@ -1189,7 +1115,7 @@ export default function OverviewTab({
                       <span style={{ color: 'var(--text-muted)' }}>未實現損益</span>
                       <span className="font-num font-semibold" style={{ color: item.pnl >= 0 ? 'var(--positive)' : 'var(--negative)' }}>
                         {fmtUsdOrTwd(item.pnl, { signed: true })}
-                        {breakeven && <span className="ml-1 text-[10px] opacity-85">(回本 {breakeven})</span>}
+                        {!privacyMode && breakeven && <span className="ml-1 text-[11px] opacity-85">(回本 {breakeven})</span>}
                       </span>
                     </div>
                   </>
@@ -1374,10 +1300,10 @@ export default function OverviewTab({
           </div>
           {section2Mode === 'orders' && (
             <div className="flex flex-wrap items-center gap-2 text-xs">
-              <div className="rounded-xl px-3 py-1.5 bg-amber-500/15 border border-amber-500/30 text-amber-300 font-semibold">
+              <div className="rounded-xl px-3 py-1.5 cws-badge-warn font-semibold">
                 <span>即時購買缺口總價：</span>
                 <span className="font-num font-bold">{fmtUsdOrTwd(totalGapMarketCost)}</span>
-                <span className="ml-1.5 text-[11px] opacity-85">
+                <span className="ml-1.5 text-xs opacity-90">
                   ({maskValue(
                     privacyMode,
                     cashAfterGapBuy >= 0
@@ -1392,7 +1318,7 @@ export default function OverviewTab({
                   {fmtUsdOrTwd(orderCalculations.totalLimitCost)}
                 </span>
               </div>
-              <div className="rounded-xl px-3 py-1.5 bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 font-semibold">
+              <div className="rounded-xl px-3 py-1.5 cws-badge-pos font-semibold">
                 <span>價差省下：</span>
                 <span className="font-num">
                   {maskValue(
@@ -1519,7 +1445,9 @@ export default function OverviewTab({
             </thead>
             <tbody className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
               {orderCalculations.orders.map((order, idx) => {
-                const distPct = ((order.limitPrice - order.marketPrice) / order.marketPrice) * 100;
+                const distPct = order.marketPrice > 0
+                  ? ((order.limitPrice - order.marketPrice) / order.marketPrice) * 100
+                  : 0;
                 return (
                   <tr
                     key={order.id}
@@ -1529,14 +1457,14 @@ export default function OverviewTab({
                     <td className="py-3 px-2 font-semibold">
                       <span className="inline-flex items-center gap-1.5">
                         <span
-                          className="w-5 h-5 rounded-full text-[11px] flex items-center justify-center font-num"
+                          className="w-5 h-5 rounded-full text-xs flex items-center justify-center font-num"
                           style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-secondary)' }}
                         >
                           {idx + 1}
                         </span>
                         <span>{order.symbol}</span>
                         <span
-                          className="text-[10px] px-1.5 py-0.2 rounded font-num"
+                          className="text-[11px] px-1.5 py-0.2 rounded font-num"
                           style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-muted)' }}
                         >
                           {order.exchange === 'okx' ? 'OKX' : 'Binance'}
@@ -1545,18 +1473,18 @@ export default function OverviewTab({
                     </td>
                     <td className="py-3 px-2">
                       <div className="font-medium">{order.label}</div>
-                      <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                        {order.note}
+                      <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                        {maskValue(privacyMode, order.note)}
                       </div>
                     </td>
                     <td className="py-3 px-2 text-right font-num font-bold" style={{ color: 'var(--accent)' }}>
-                      ${order.limitPrice.toLocaleString('en-US', { maximumFractionDigits: 4 })}
+                      {maskValue(privacyMode, `$${order.limitPrice.toLocaleString('en-US', { maximumFractionDigits: 4 })}`)}
                     </td>
                     <td
                       className="py-3 px-2 text-right font-num font-semibold"
                       style={{ color: distPct <= 0 ? 'var(--positive)' : 'var(--warning)' }}
                     >
-                      {distPct.toFixed(2)}%
+                      {maskValue(privacyMode, `${distPct.toFixed(2)}%`)}
                     </td>
                     <td className="py-3 px-2 text-right font-num">
                       {maskValue(privacyMode, order.qty.toFixed(order.symbol === 'BTC' ? 5 : 4))}
@@ -1573,7 +1501,7 @@ export default function OverviewTab({
                       >
                         {copiedId === order.id ? (
                           <>
-                            <Check className="w-3.5 h-3.5 text-emerald-400" />
+                            <Check className="w-3.5 h-3.5" style={{ color: 'var(--positive)' }} />
                             <span>已複製</span>
                           </>
                         ) : (
@@ -1587,7 +1515,7 @@ export default function OverviewTab({
                     <td className="py-3 px-2 text-center">
                       {order.isRealFilled ? (
                         <div className="inline-flex items-center gap-1.5">
-                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/35">
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold cws-badge-pos">
                             <CheckCircle2 className="w-3.5 h-3.5" /> 已實盤
                           </span>
                           <button
@@ -1785,7 +1713,7 @@ export default function OverviewTab({
 
       {/* Portfolio & DCA Weights Edit Modal */}
       {isEditPortfolioOpen && portfolioDraft && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-3 sm:p-4 backdrop-blur-sm">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-3 sm:p-4 backdrop-blur-sm">
           <form
             onSubmit={saveEditPortfolioModal}
             className="cws-panel rounded-2xl w-full max-w-2xl max-h-[92vh] overflow-y-auto p-5 space-y-4 shadow-2xl"

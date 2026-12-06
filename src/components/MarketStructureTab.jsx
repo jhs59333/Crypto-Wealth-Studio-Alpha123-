@@ -50,23 +50,25 @@ function getFearGreedTone(val) {
 }
 
 function FearGreedSparkline({ history }) {
-  if (!Array.isArray(history) || history.length < 2) return null;
+  if (!Array.isArray(history)) return null;
+  const clean = history.filter((pt) => pt && Number.isFinite(Number(pt.value)));
+  if (clean.length < 2) return null;
   const w = 220;
   const h = 36;
-  const coords = history.map((pt, idx) => ({
+  const coords = clean.map((pt, idx) => ({
     ...pt,
-    x: 4 + (idx / (history.length - 1)) * (w - 8),
+    x: 4 + (idx / (clean.length - 1)) * (w - 8),
     y: h - 4 - (Math.max(0, Math.min(100, Number(pt.value))) / 100) * (h - 8),
   }));
   const pathD = coords
     .map((c, idx) => `${idx === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`)
     .join(' ');
-  const vals = history.map((x) => Number(x.value));
+  const vals = clean.map((x) => Number(x.value));
   return (
     <div className="pt-1 space-y-0.5">
-      <div className="flex justify-between font-num text-[10px]" style={{ color: 'var(--text-muted)' }}>
+      <div className="flex justify-between font-num text-[11px]" style={{ color: 'var(--text-muted)' }}>
         <span>30D 區間：{Math.min(...vals)}～{Math.max(...vals)}</span>
-        <span>{history[0].date} → {history[history.length - 1].date}</span>
+        <span>{clean[0].date} → {clean[clean.length - 1].date}</span>
       </div>
       <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-8 overflow-visible">
         <path
@@ -83,9 +85,20 @@ function FearGreedSparkline({ history }) {
 }
 
 function normalizeCandleList(raw) {
-  if (Array.isArray(raw)) return raw;
-  if (raw && Array.isArray(raw.candles)) return raw.candles;
-  return [];
+  const list = Array.isArray(raw) ? raw : raw && Array.isArray(raw.candles) ? raw.candles : [];
+  return list.filter(
+    (c) =>
+      c &&
+      Number.isFinite(Number(c.ts)) &&
+      Number.isFinite(Number(c.open)) &&
+      Number(c.open) > 0 &&
+      Number.isFinite(Number(c.high)) &&
+      Number(c.high) > 0 &&
+      Number.isFinite(Number(c.low)) &&
+      Number(c.low) > 0 &&
+      Number.isFinite(Number(c.close)) &&
+      Number(c.close) > 0
+  );
 }
 
 function fmtPrice(val, decimals = 2) {
@@ -223,7 +236,7 @@ export default function MarketStructureTab({
 
   const [klinesByBar, setKlinesByBar] = useState({ '1D': null, '4H': null, '1W': null });
   const [klinesLoading, setKlinesLoading] = useState(false);
-  const [klinesError, setKlinesError] = useState('');
+  const [klinesErrorByBar, setKlinesErrorByBar] = useState({ '1D': '', '4H': '', '1W': '' });
 
   const [derivatives, setDerivatives] = useState(null);
   const [derivMeta, setDerivMeta] = useState({ status: 'idle', timeLabel: '', sources: [] });
@@ -256,7 +269,7 @@ export default function MarketStructureTab({
     if (!force) {
       const cached = readKlinesCacheEntry(targetBar);
       if (cached) {
-        setKlinesError('');
+        setKlinesErrorByBar((prev) => ({ ...prev, [targetBar]: '' }));
         setKlinesByBar((prev) => ({ ...prev, [targetBar]: cached }));
         return cached;
       }
@@ -264,7 +277,7 @@ export default function MarketStructureTab({
 
     klinesInflightRef.current += 1;
     setKlinesLoading(true);
-    setKlinesError('');
+    setKlinesErrorByBar((prev) => ({ ...prev, [targetBar]: '' }));
     try {
       let rawCoins = null;
       let fetchedAt = new Date().toISOString();
@@ -309,7 +322,7 @@ export default function MarketStructureTab({
                       close: Number(r[4]),
                       volume: Number(r[5]) || 0,
                     }))
-                    .filter((x) => Number.isFinite(x.ts) && x.close > 0)
+                    .filter((x) => Number.isFinite(x.ts) && x.open > 0 && x.high > 0 && x.low > 0 && x.close > 0)
                     .sort((a, b) => a.ts - b.ts);
                   if (candles.length > 0) {
                     directCoins[c.symbol] = { symbol: c.symbol, provider: 'OKX Direct', candles };
@@ -337,7 +350,7 @@ export default function MarketStructureTab({
                       close: Number(r[4]),
                       volume: Number(r[5]) || 0,
                     }))
-                    .filter((x) => Number.isFinite(x.ts) && x.close > 0)
+                    .filter((x) => Number.isFinite(x.ts) && x.open > 0 && x.high > 0 && x.low > 0 && x.close > 0)
                     .sort((a, b) => a.ts - b.ts);
                   if (candles.length > 0) {
                     directCoins[c.symbol] = { symbol: c.symbol, provider: 'Binance Direct', candles };
@@ -378,7 +391,10 @@ export default function MarketStructureTab({
       setKlinesByBar((prev) => ({ ...prev, [targetBar]: entry }));
       return entry;
     } catch {
-      setKlinesError('暫無即時 K 線數據（請確認網路連線或稍後重試）');
+      setKlinesErrorByBar((prev) => ({
+        ...prev,
+        [targetBar]: '暫無即時 K 線數據（請確認網路連線或稍後重試）',
+      }));
       return null;
     } finally {
       klinesInflightRef.current = Math.max(0, klinesInflightRef.current - 1);
@@ -431,53 +447,61 @@ export default function MarketStructureTab({
 
         let fearGreed = null;
         if (fngRes.status === 'fulfilled' && fngRes.value.ok) {
-          const fj = await fngRes.value.json();
-          const rows = Array.isArray(fj?.data) ? fj.data : [];
-          if (rows.length > 0) {
-            const val = Number(rows[0].value);
-            const prev = rows[1] ? Number(rows[1].value) : null;
-            const cls = String(rows[0].value_classification || '');
-            const history30 = rows
-              .slice(0, 30)
-              .reverse()
-              .map((r) => ({
-                date: r?.timestamp ? new Date(Number(r.timestamp) * 1000).toISOString().slice(5, 10) : '',
-                value: Number(r?.value),
-                classification: String(r?.value_classification || ''),
-              }))
-              .filter((x) => Number.isFinite(x.value));
-            fearGreed = {
-              value: Number.isFinite(val) ? val : null,
-              prevValue: Number.isFinite(prev) ? prev : null,
-              delta: Number.isFinite(val) && Number.isFinite(prev) ? val - prev : null,
-              classification: cls,
-              zhLabel: FNG_ZH_MAP[cls] || cls,
-              history30,
-            };
+          try {
+            const fj = await fngRes.value.json();
+            const rows = Array.isArray(fj?.data) ? fj.data : [];
+            if (rows.length > 0) {
+              const val = Number(rows[0].value);
+              const prev = rows[1] ? Number(rows[1].value) : null;
+              const cls = String(rows[0].value_classification || '');
+              const history30 = rows
+                .slice(0, 30)
+                .reverse()
+                .map((r) => ({
+                  date: r?.timestamp ? new Date(Number(r.timestamp) * 1000).toISOString().slice(5, 10) : '',
+                  value: Number(r?.value),
+                  classification: String(r?.value_classification || ''),
+                }))
+                .filter((x) => Number.isFinite(x.value));
+              fearGreed = {
+                value: Number.isFinite(val) ? val : null,
+                prevValue: Number.isFinite(prev) ? prev : null,
+                delta: Number.isFinite(val) && Number.isFinite(prev) ? val - prev : null,
+                classification: cls,
+                zhLabel: FNG_ZH_MAP[cls] || cls,
+                history30,
+              };
+            }
+          } catch {
+            // ignore non-JSON alternative.me response
           }
         }
 
         let stablecoins = null;
         if (llamaRes.status === 'fulfilled' && llamaRes.value.ok) {
-          const lj = await llamaRes.value.json();
-          const assets = Array.isArray(lj?.peggedAssets) ? lj.peggedAssets : [];
-          const usdt = assets.find((a) => a.symbol === 'USDT');
-          const usdc = assets.find((a) => a.symbol === 'USDC');
-          if (usdt?.circulating?.peggedUSD) {
-            const usdtB = Number(usdt.circulating.peggedUSD) / 1e9;
-            const prevW = Number(usdt.circulatingPrevWeek?.peggedUSD || 0) / 1e9;
-            const prevM = Number(usdt.circulatingPrevMonth?.peggedUSD || 0) / 1e9;
-            const d7 = prevW > 0 ? usdtB - prevW : null;
-            const d30 = prevM > 0 ? usdtB - prevM : null;
-            const parts = [
-              d7 !== null ? `7D ${d7 >= 0 ? '+' : ''}${d7.toFixed(2)}B` : '',
-              d30 !== null ? `30D ${d30 >= 0 ? '+' : ''}${d30.toFixed(2)}B` : '',
-            ].filter(Boolean);
-            stablecoins = {
-              usdtB,
-              usdcB: usdc?.circulating?.peggedUSD ? Number(usdc.circulating.peggedUSD) / 1e9 : null,
-              usdtFormatted: `$${usdtB.toFixed(2)}B${parts.length > 0 ? ` (${parts.join(' / ')})` : ''}`,
-            };
+          try {
+            const lj = await llamaRes.value.json();
+            const assets = Array.isArray(lj?.peggedAssets) ? lj.peggedAssets : [];
+            const usdt = assets.find((a) => a.symbol === 'USDT');
+            const usdc = assets.find((a) => a.symbol === 'USDC');
+            if (usdt?.circulating?.peggedUSD) {
+              const usdtB = Number(usdt.circulating.peggedUSD) / 1e9;
+              const prevW = Number(usdt.circulatingPrevWeek?.peggedUSD || 0) / 1e9;
+              const prevM = Number(usdt.circulatingPrevMonth?.peggedUSD || 0) / 1e9;
+              const d7 = prevW > 0 ? usdtB - prevW : null;
+              const d30 = prevM > 0 ? usdtB - prevM : null;
+              const parts = [
+                d7 !== null ? `7D ${d7 >= 0 ? '+' : ''}${d7.toFixed(2)}B` : '',
+                d30 !== null ? `30D ${d30 >= 0 ? '+' : ''}${d30.toFixed(2)}B` : '',
+              ].filter(Boolean);
+              stablecoins = {
+                usdtB,
+                usdcB: usdc?.circulating?.peggedUSD ? Number(usdc.circulating.peggedUSD) / 1e9 : null,
+                usdtFormatted: `$${usdtB.toFixed(2)}B${parts.length > 0 ? ` (${parts.join(' / ')})` : ''}`,
+              };
+            }
+          } catch {
+            // ignore non-JSON DefiLlama response
           }
         }
 
@@ -495,8 +519,12 @@ export default function MarketStructureTab({
       localStorage.setItem(MACRO_CACHE_DATA_KEY, JSON.stringify(payload));
       setMacroSyncMeta({ status: 'live-synced', timeLabel: fmtTimeClock(nowMs) });
     } else {
-      setLiveMacro(null);
-      setMacroSyncMeta({ status: 'fallback', timeLabel: '' });
+      setLiveMacro((prev) => prev || null);
+      setMacroSyncMeta((prev) =>
+        prev?.status === 'live-synced' || prev?.status === 'cached-hourly'
+          ? prev
+          : { status: 'fallback', timeLabel: '' }
+      );
     }
   }, []);
 
@@ -639,7 +667,7 @@ export default function MarketStructureTab({
   }, [selectedSymbol, bar]);
 
   const activeDataset = klinesByBar[bar];
-  const dailyDataset = klinesByBar['1D'] || activeDataset;
+  const dailyDataset = klinesByBar['1D'];
   const weeklyDataset = klinesByBar['1W'];
 
   const activeCandles = useMemo(() => {
@@ -765,6 +793,10 @@ export default function MarketStructureTab({
       }
     }
 
+    if (!Number.isFinite(cMin) || !Number.isFinite(cMax)) {
+      return { W, H, PAD, plotW, plotH, minP: 0, maxP: 1, visibleLines: [], outOfRangeLines: [] };
+    }
+
     let minP = cMin;
     let maxP = cMax;
     for (const line of tacticalLines) {
@@ -786,7 +818,30 @@ export default function MarketStructureTab({
     };
     const yForPrice = (price) => PAD.top + ((maxP - price) / span) * plotH;
 
-    const visibleLines = tacticalLines.filter((l) => l.price >= minP && l.price <= maxP);
+    const rawVisible = tacticalLines
+      .filter((l) => l.price >= minP && l.price <= maxP)
+      .sort((a, b) => yForPrice(a.price) - yForPrice(b.price));
+
+    // Prevent vertical & candle-zone label overlap by assigning clean staggered pill coordinates
+    const placedLeftY = [];
+    const placedMidY = [];
+    const visibleLines = rawVisible.map((line) => {
+      const lineY = yForPrice(line.price);
+      const tryPlace = (arr, candY) => arr.every((py) => Math.abs(py - candY) >= 16);
+      let labelX = PAD.left + 8;
+      let labelY = lineY >= PAD.top + 18 ? lineY - 12 : lineY + 4;
+      if (tryPlace(placedLeftY, labelY)) {
+        placedLeftY.push(labelY);
+      } else if (tryPlace(placedMidY, labelY)) {
+        labelX = PAD.left + 178;
+        placedMidY.push(labelY);
+      } else {
+        labelY = Math.min(PAD.top + plotH - 16, Math.max(PAD.top + 2, (placedLeftY[placedLeftY.length - 1] ?? labelY) + 17));
+        placedLeftY.push(labelY);
+      }
+      return { ...line, lineY, labelX, labelY };
+    });
+
     const outOfRangeLines = tacticalLines.filter((l) => l.price < minP || l.price > maxP);
 
     const yTicks = Array.from({ length: 5 }, (_, i) => {
@@ -800,8 +855,14 @@ export default function MarketStructureTab({
     for (let i = 0; i < activeCandles.length; i += step) {
       xTickIndices.push(i);
     }
-    if (xTickIndices[xTickIndices.length - 1] !== activeCandles.length - 1) {
-      xTickIndices.push(activeCandles.length - 1);
+    const lastIdx = activeCandles.length - 1;
+    if (xTickIndices.length > 0 && xTickIndices[xTickIndices.length - 1] !== lastIdx) {
+      const prevIdx = xTickIndices[xTickIndices.length - 1];
+      if (xForIdx(lastIdx) - xForIdx(prevIdx) < 90) {
+        xTickIndices[xTickIndices.length - 1] = lastIdx;
+      } else {
+        xTickIndices.push(lastIdx);
+      }
     }
 
     const buildPath = (arr) => {
@@ -1021,26 +1082,12 @@ export default function MarketStructureTab({
                 <LineChart className="w-5 h-5" style={{ color: 'var(--accent)' }} />
                 技術結構 × 即時總經 × 永續風控雷達
               </h2>
-              {klinesError ? (
-                <span
-                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold border"
-                  style={{
-                    color: 'var(--warning)',
-                    backgroundColor: 'rgba(245, 158, 11, 0.14)',
-                    borderColor: 'rgba(245, 158, 11, 0.35)',
-                  }}
-                >
-                  <AlertTriangle className="w-3 h-3" /> K 線暫無連線
+              {klinesErrorByBar[bar] ? (
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold cws-badge-warn">
+                  <AlertTriangle className="w-3 h-3" /> K 線暫無連線 ({bar})
                 </span>
               ) : activeCandles.length > 0 ? (
-                <span
-                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border"
-                  style={{
-                    color: 'var(--positive)',
-                    backgroundColor: 'rgba(16, 185, 129, 0.12)',
-                    borderColor: 'rgba(16, 185, 129, 0.3)',
-                  }}
-                >
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold cws-badge-pos">
                   <Activity className="w-3 h-3" /> K線即時同步 ({bar} · {fmtTimeClock(activeDataset?.fetchedAtMs) || 'LIVE'})
                 </span>
               ) : null}
@@ -1331,7 +1378,7 @@ export default function MarketStructureTab({
           {activeCandles.length === 0 ? (
             <div className="py-14 text-center space-y-2.5 text-xs">
               <div style={{ color: 'var(--text-muted)' }}>
-                {klinesLoading ? '正在載入即時 K 線數據...' : klinesError || '暫無即時 K 線數據，請稍後重試'}
+                {klinesLoading ? '正在載入即時 K 線數據...' : klinesErrorByBar[bar] || '暫無即時 K 線數據，請稍後重試'}
               </div>
               {!klinesLoading && (
                 <button
@@ -1430,34 +1477,35 @@ export default function MarketStructureTab({
             })}
 
             {/* Tactical horizontal lines (Avg Price, Deep-Water Orders, Corridor) */}
-            {chartGeom.visibleLines.map((line, i) => {
-              const y = chartGeom.yForPrice(line.price);
-              const labelOffset = i % 2 === 0 ? -4 : 11;
+            {chartGeom.visibleLines.map((line) => {
               return (
                 <g key={line.id}>
                   <line
                     x1={chartGeom.PAD.left}
                     x2={chartGeom.PAD.left + chartGeom.plotW}
-                    y1={y}
-                    y2={y}
+                    y1={line.lineY}
+                    y2={line.lineY}
                     stroke={line.color}
                     strokeWidth="1.25"
                     strokeDasharray={line.dash}
-                    opacity="0.9"
-                  />
-                  <rect
-                    x={chartGeom.PAD.left + 4}
-                    y={y + labelOffset - 10}
-                    width={Math.min(230, line.label.length * 7.2 + 12)}
-                    height="14"
-                    rx="3"
-                    fill="var(--bg-panel)"
                     opacity="0.88"
                   />
+                  <rect
+                    x={line.labelX}
+                    y={line.labelY}
+                    width={Math.min(240, line.label.length * 7.4 + 12)}
+                    height="15"
+                    rx="3"
+                    fill="var(--bg-panel)"
+                    stroke={line.color}
+                    strokeOpacity="0.35"
+                    strokeWidth="0.6"
+                    opacity="0.94"
+                  />
                   <text
-                    x={chartGeom.PAD.left + 9}
-                    y={y + labelOffset}
-                    fontSize="10"
+                    x={line.labelX + 6}
+                    y={line.labelY + 11}
+                    fontSize="10.5"
                     fontWeight="600"
                     fill={line.color}
                     className="font-num"
@@ -1712,7 +1760,7 @@ export default function MarketStructureTab({
           <div>
             <h3 className="text-sm sm:text-base font-bold flex items-center gap-2">
               <SlidersHorizontal className="w-4 h-4" style={{ color: 'var(--accent)' }} />
-              6 幣技術面矩陣（90D 日線）
+              6 幣技術面矩陣（180D 日線）
             </h3>
             <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
               點擊任一幣種即可切換上方技術結構圖表與支撐複製列，檢視與最近深水掛單的折扣距離。

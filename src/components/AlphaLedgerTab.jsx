@@ -98,7 +98,11 @@ function NumericCellInput({
       onBlur={() => {
         setFocused(false);
         const parsed = Number(draft);
-        onCommit(Number.isFinite(parsed) && parsed >= 0 ? parsed : 0);
+        const nextVal = Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+        const prevVal = Number(value || 0);
+        if (Math.abs(nextVal - prevVal) > 1e-9) {
+          onCommit(nextVal);
+        }
       }}
       className={className}
       style={style}
@@ -309,11 +313,17 @@ export default function AlphaLedgerTab({
     return () => clearInterval(timer);
   }, []);
 
+  const utcMountedRef = useRef(false);
   useEffect(() => {
     try {
       localStorage.setItem(ALPHA_UTC_CUTOFF_KEY, String(useUtcCutoff));
     } catch {
       // ignore
+    }
+    if (utcMountedRef.current && !isApplyingRemote()) {
+      notifyLocalDataChanged();
+    } else {
+      utcMountedRef.current = true;
     }
   }, [useUtcCutoff]);
 
@@ -352,9 +362,11 @@ export default function AlphaLedgerTab({
   const [matrixOpen, setMatrixOpen] = useState(() => accounts.length > 1);
   const [sandboxOpen, setSandboxOpen] = useState(false);
   const [targetThreshold, setTargetThreshold] = useState(225);
+  const [thresholdDraft, setThresholdDraft] = useState('225');
   const [assumedDailyInput, setAssumedDailyInput] = useState('');
   const [simulateClaimToday, setSimulateClaimToday] = useState(false);
   const [quickCheckin, setQuickCheckin] = useState(null); // { accId, actualVolume, multiplier, balancePts, wearCost }
+  const [batchCheckinNotice, setBatchCheckinNotice] = useState('');
   const [alphaAnnState, setAlphaAnnState] = useState(readAlphaAnnState);
   const [alphaRadarOpen, setAlphaRadarOpen] = useState(true);
   const [alphaScanning, setAlphaScanning] = useState(false);
@@ -1053,11 +1065,40 @@ export default function AlphaLedgerTab({
     return { w, h, coords, pathD, thresholdY };
   }, [sandboxForecast, targetThreshold]);
 
+  const handleBatchCarryForwardCheckin = () => {
+    const eligible = allAccountMatrix.rows.filter((r) => !r.todayDone && r.latestRec);
+    if (eligible.length === 0) return;
+    const targets = new Map(eligible.map((r) => [r.id, r.latestRec.entry]));
+    setAccounts((prev) =>
+      prev.map((acc) => {
+        const last = targets.get(acc.id);
+        if (!last) return acc;
+        return {
+          ...acc,
+          entries: {
+            ...(acc.entries || {}),
+            [todayKey]: {
+              actualVolume: Number(last.actualVolume || 0),
+              multiplier: Number(last.multiplier || 4),
+              balancePts: Number(last.balancePts ?? acc.defaultBalancePts ?? 2),
+              wearCost: Number(last.wearCost ?? 0),
+              claimDeductPts: 0,
+              airdropName: '',
+              airdropIncome: 0,
+            },
+          },
+        };
+      })
+    );
+    setBatchCheckinNotice(`已為 ${eligible.length} 個帳號沿用昨日配置完成今日打卡！`);
+    setTimeout(() => setBatchCheckinNotice(''), 3200);
+  };
+
   const modalWearBps = useMemo(() => {
     if (!modalDraft) return 0;
     const actual = Number(modalDraft.actualVolume || 0);
     const wear = Number(modalDraft.wearCost || 0);
-    return actual > 0 ? (wear / actual) * 10000 : 0;
+    return Number.isFinite(actual) && Number.isFinite(wear) && actual > 0 ? (wear / actual) * 10000 : 0;
   }, [modalDraft]);
 
   return (
@@ -1274,7 +1315,7 @@ export default function AlphaLedgerTab({
                 : '提醒已暫停'}
             </span>
             {(alphaAnnState.unreadIds?.length || 0) > 0 && (
-              <span className="font-num text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300">
+              <span className="font-num text-xs font-bold px-2 py-0.5 rounded-full cws-badge-warn">
                 {alphaAnnState.unreadIds.length} 則新公告
               </span>
             )}
@@ -1379,7 +1420,7 @@ export default function AlphaLedgerTab({
                             </span>
                           )}
                           {isUnread && (
-                            <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-500/20 text-amber-300">
+                            <span className="px-1.5 py-0.5 rounded text-[11px] font-bold cws-badge-warn">
                               NEW
                             </span>
                           )}
@@ -1451,7 +1492,28 @@ export default function AlphaLedgerTab({
         </button>
 
         {matrixOpen && (
-          <div className="overflow-x-auto space-y-2">
+          <div className="overflow-x-auto space-y-2.5">
+            {allAccountMatrix.rows.some((r) => !r.todayDone && r.latestRec) && (
+              <div className="flex flex-wrap items-center justify-between gap-2 cws-card rounded-xl px-3 py-2 text-xs">
+                <span style={{ color: 'var(--text-secondary)' }}>
+                  尚有 {allAccountMatrix.rows.filter((r) => !r.todayDone && r.latestRec).length} 個帳號有歷史配置可一鍵沿用今日刷量與磨損設定
+                </span>
+                <button
+                  type="button"
+                  onClick={handleBatchCarryForwardCheckin}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-bold transition hover:opacity-90"
+                  style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
+                >
+                  <Zap className="w-3.5 h-3.5" />
+                  一鍵沿用昨日配置打卡 ({allAccountMatrix.rows.filter((r) => !r.todayDone && r.latestRec).length})
+                </button>
+              </div>
+            )}
+            {batchCheckinNotice && (
+              <div className="rounded-xl px-3 py-2 text-xs font-semibold cws-badge-pos">
+                ✓ {batchCheckinNotice}
+              </div>
+            )}
             <table className="w-full text-xs border-collapse">
               <thead>
                 <tr className="border-b" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
@@ -1482,7 +1544,7 @@ export default function AlphaLedgerTab({
                       </td>
                       <td className="py-2 px-2 text-center" onClick={(e) => e.stopPropagation()}>
                         {r.todayDone ? (
-                          <span className="text-[10px] px-2 py-0.5 rounded-full font-semibold bg-emerald-500/15 text-emerald-400">
+                          <span className="text-[11px] px-2 py-0.5 rounded-full font-semibold cws-badge-pos">
                             今日已刷
                           </span>
                         ) : quickCheckin?.accId === r.id ? (
@@ -1535,20 +1597,24 @@ export default function AlphaLedgerTab({
                           </form>
                         ) : (
                           <div className="inline-flex items-center gap-1">
-                            <span className="text-[10px] px-2 py-0.5 rounded-full font-semibold bg-amber-500/15 text-amber-300">
+                            <span className="text-[11px] px-2 py-0.5 rounded-full font-semibold cws-badge-warn">
                               待刷
                             </span>
                             {r.latestRec && (
                               <button
                                 type="button"
-                                title={`沿用 ${r.latestRec.dateKey}：實刷 $${r.latestRec.entry.actualVolume} (${r.latestRec.entry.multiplier}x)`}
+                                title={
+                                  privacyMode
+                                    ? `沿用 ${r.latestRec.dateKey} 昨日配置`
+                                    : `沿用 ${r.latestRec.dateKey}：實刷 $${r.latestRec.entry.actualVolume} (${r.latestRec.entry.multiplier}x)`
+                                }
                                 onClick={() =>
                                   setQuickCheckin({
                                     accId: r.id,
                                     actualVolume: r.latestRec.entry.actualVolume,
                                     multiplier: r.latestRec.entry.multiplier || 4,
                                     balancePts: r.latestRec.entry.balancePts ?? 2,
-                                    wearCost: String(r.latestRec.entry.wearCost || 3.4),
+                                    wearCost: String(r.latestRec.entry.wearCost ?? 3.4),
                                   })
                                 }
                                 className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-semibold cws-elevated hover:opacity-85"
@@ -1755,8 +1821,11 @@ export default function AlphaLedgerTab({
                 <button
                   key={th}
                   type="button"
-                  onClick={() => setTargetThreshold(th)}
                   className="px-2 py-1 rounded-lg font-num font-bold"
+                  onClick={() => {
+                    setTargetThreshold(th);
+                    setThresholdDraft(String(th));
+                  }}
                   style={
                     targetThreshold === th
                       ? { backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }
@@ -1770,8 +1839,21 @@ export default function AlphaLedgerTab({
                 type="number"
                 min="100"
                 max="400"
-                value={targetThreshold}
-                onChange={(e) => setTargetThreshold(Number(e.target.value) || 225)}
+                value={thresholdDraft}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  setThresholdDraft(raw);
+                  const n = Number(raw);
+                  if (Number.isFinite(n) && n >= 100 && n <= 400) {
+                    setTargetThreshold(n);
+                  }
+                }}
+                onBlur={() => {
+                  const n = Number(thresholdDraft);
+                  const clamped = Number.isFinite(n) && n >= 100 && n <= 400 ? n : 225;
+                  setTargetThreshold(clamped);
+                  setThresholdDraft(String(clamped));
+                }}
                 className="cws-input rounded-lg px-2 py-1 w-16 text-center font-num"
               />
               <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg cws-elevated cursor-pointer">
@@ -2034,7 +2116,7 @@ export default function AlphaLedgerTab({
                         <span style={{ color: 'var(--negative)' }}>{maskMoney(-Math.abs(slot.wearCost))}</span>
                       </div>
                       {(slot.airdropIncome > 0 || slot.airdropName || slot.airdrops.length > 0) && (
-                        <div className="truncate font-semibold text-emerald-400">
+                        <div className="truncate font-semibold" style={{ color: 'var(--positive)' }}>
                           🎁 {slot.airdropName || '空投'}{' '}
                           {slot.airdropIncome > 0 ? maskMoney(slot.airdropIncome, { signed: true, decimals: 1 }) : '待記金額'}
                         </div>
@@ -2096,7 +2178,7 @@ export default function AlphaLedgerTab({
                       style={slot.isToday ? { backgroundColor: 'var(--accent-soft)' } : undefined}
                     >
                       <td className="py-1.5 px-2 font-num font-bold">
-                        {slot.day} {slot.isToday && <span className="text-[10px] text-emerald-400">●</span>}
+                        {slot.day} {slot.isToday && <span className="text-[11px]" style={{ color: 'var(--positive)' }}>●</span>}
                       </td>
                       <td className="py-1.5 px-2 text-center">{slot.weekday}</td>
                       <td className="py-1.5 px-2 text-center">
@@ -2255,7 +2337,7 @@ export default function AlphaLedgerTab({
 
       {/* Quick Entry Modal (with Multi-Airdrop & Wear-Bps Anomaly Alert) */}
       {modalDay && modalDraft && activeModalSlot && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-sm">
           <div className="cws-panel rounded-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto p-5 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between pb-2 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
               <h3 className="text-base font-bold">
@@ -2416,7 +2498,7 @@ export default function AlphaLedgerTab({
             </div>
 
             {activeRecent7d.avgWearBps > 0 && modalWearBps > activeRecent7d.avgWearBps * 1.5 && (
-              <div className="rounded-xl px-3 py-2 text-xs flex items-center gap-2 bg-amber-500/15 border border-amber-500/35 text-amber-300">
+              <div className="rounded-xl px-3 py-2 text-xs flex items-center gap-2 cws-badge-warn">
                 <AlertTriangle className="w-4 h-4 shrink-0" />
                 <span>
                   磨損異常提示：今日磨損率 <strong>{modalWearBps.toFixed(2)}‱</strong> 高於近 7 日均值（{activeRecent7d.avgWearBps.toFixed(2)}‱）逾 1.5 倍，請留意盤口滑點或夾子！
@@ -2431,10 +2513,24 @@ export default function AlphaLedgerTab({
                 <button
                   type="button"
                   onClick={() =>
-                    setModalDraft((d) => ({
-                      ...d,
-                      airdrops: [...(d.airdrops || []), { name: '', income: '' }],
-                    }))
+                    setModalDraft((d) => {
+                      const prevDrops = d.airdrops || [];
+                      if (prevDrops.length === 0 && (d.airdropName || Number(d.airdropIncome) > 0)) {
+                        return {
+                          ...d,
+                          airdrops: [
+                            { name: d.airdropName || '', income: String(d.airdropIncome || '') },
+                            { name: '', income: '' },
+                          ],
+                          airdropName: '',
+                          airdropIncome: '',
+                        };
+                      }
+                      return {
+                        ...d,
+                        airdrops: [...prevDrops, { name: '', income: '' }],
+                      };
+                    })
                   }
                   className="inline-flex items-center gap-1 px-2 py-1 rounded-lg font-semibold"
                   style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
@@ -2494,10 +2590,14 @@ export default function AlphaLedgerTab({
                       <button
                         type="button"
                         onClick={() =>
-                          setModalDraft((d) => ({
-                            ...d,
-                            airdrops: d.airdrops.filter((_, i) => i !== idx),
-                          }))
+                          setModalDraft((d) => {
+                            const nextDrops = d.airdrops.filter((_, i) => i !== idx);
+                            return {
+                              ...d,
+                              airdrops: nextDrops,
+                              ...(nextDrops.length === 0 ? { airdropName: '', airdropIncome: '0' } : {}),
+                            };
+                          })
                         }
                         className="p-1 hover:opacity-75"
                         style={{ color: 'var(--negative)' }}

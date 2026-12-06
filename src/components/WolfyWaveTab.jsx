@@ -350,7 +350,10 @@ export default function WolfyWaveTab({ prices, privacyMode }) {
   }, []);
   const btcAvgCost = Number(portfolio?.positions?.BTC?.avgPrice || 0);
 
+  const refreshInflightRef = useRef(false);
+
   const refreshLive = useCallback(async (force = false) => {
+    if (refreshInflightRef.current && !force) return;
     const cached = readWolfyCache();
     const now = Date.now();
     const tipFresh = Boolean(
@@ -368,6 +371,7 @@ export default function WolfyWaveTab({ prices, privacyMode }) {
       return;
     }
 
+    refreshInflightRef.current = true;
     setLoading(true);
     let nextTipHeight = cached?.tipHeight || null;
     let nextTipTsMs = cached?.tipTimestampMs || Date.now();
@@ -383,7 +387,8 @@ export default function WolfyWaveTab({ prices, privacyMode }) {
       const res = await fetch(`/api/wolfy-wave-live${force ? '?force=1' : ''}`, {
         signal: AbortSignal.timeout(7500),
       });
-      if (res.ok) {
+      const ct = res.headers.get('content-type') || '';
+      if (res.ok && ct.includes('application/json')) {
         const json = await res.json();
         const apiNow = Date.now();
         if (Number(json?.tipHeight) > 0) {
@@ -404,7 +409,8 @@ export default function WolfyWaveTab({ prices, privacyMode }) {
     }
 
     const needTip = !(nextTipHeight > 0) || (force && nextTipFetchedMs < now);
-    const needCandles = !(nextCandles.length >= 20);
+    const needCandles =
+      !(nextCandles.length >= 20) || (nextCandlesFetchedMs < now && (force || !candlesFresh));
     if (needTip || needCandles) {
       const fb = await fetchDirectBrowserFallback({ needTip, needCandles });
       const fbNow = Date.now();
@@ -422,20 +428,25 @@ export default function WolfyWaveTab({ prices, privacyMode }) {
       }
     }
 
-    const updated = {
-      version: WOLFY_CACHE_VERSION,
-      tipHeight: nextTipHeight,
-      tipTimestampMs: nextTipTsMs,
-      tipProvider: nextTipProvider,
-      tipFetchedMs: nextTipFetchedMs,
-      candles: nextCandles,
-      candleProvider: nextCandleProvider,
-      candleGranularity: nextCandleGranularity,
-      candlesFetchedMs: nextCandlesFetchedMs,
-    };
-
-    writeWolfyCache(updated);
-    setLiveData(updated);
+    setLiveData((prev) => {
+      const prevTip = Number(prev?.tipHeight || 0);
+      const mergedTip = Math.max(prevTip, Number(nextTipHeight || 0)) || null;
+      const keepPrevTipMeta = prevTip > Number(nextTipHeight || 0) && prev?.tipProvider;
+      const updated = {
+        version: WOLFY_CACHE_VERSION,
+        tipHeight: mergedTip,
+        tipTimestampMs: keepPrevTipMeta ? prev.tipTimestampMs : nextTipTsMs,
+        tipProvider: keepPrevTipMeta ? prev.tipProvider : nextTipProvider,
+        tipFetchedMs: keepPrevTipMeta ? prev.tipFetchedMs : nextTipFetchedMs,
+        candles: nextCandles,
+        candleProvider: nextCandleProvider,
+        candleGranularity: nextCandleGranularity,
+        candlesFetchedMs: nextCandlesFetchedMs,
+      };
+      writeWolfyCache(updated);
+      return updated;
+    });
+    refreshInflightRef.current = false;
     setLoading(false);
   }, []);
 
@@ -1248,7 +1259,7 @@ export default function WolfyWaveTab({ prices, privacyMode }) {
           <svg
             ref={svgPriceRef}
             viewBox={`0 0 ${chartGeom.W} ${chartGeom.H_PRICE}`}
-            className="w-full h-auto cursor-crosshair block"
+            className="w-full h-auto cursor-crosshair block touch-none"
             onMouseMove={(e) => handleSvgPointerMove(e, svgPriceRef)}
             onTouchMove={(e) => handleSvgPointerMove(e, svgPriceRef)}
           >
@@ -1374,30 +1385,47 @@ export default function WolfyWaveTab({ prices, privacyMode }) {
               </g>
             ))}
 
-            {/* User's BTC Average Cost Overlay (STRICTLY hidden under Privacy Mode) */}
-            {!privacyMode && showAvgCost && btcAvgCost > 0 && rangeId !== 'c1' && rangeId !== 'c2' && (
-              <g>
-                <line
-                  x1={chartGeom.PAD.left}
-                  y1={chartGeom.toYPrice(btcAvgCost)}
-                  x2={chartGeom.W - chartGeom.PAD.right}
-                  y2={chartGeom.toYPrice(btcAvgCost)}
-                  stroke="#38bdf8"
-                  strokeDasharray="6 4"
-                  strokeWidth="1.2"
-                />
-                <text
-                  x={chartGeom.W - chartGeom.PAD.right - 4}
-                  y={chartGeom.toYPrice(btcAvgCost) - 4}
-                  textAnchor="end"
-                  fontSize="10"
-                  fontWeight="bold"
-                  fill="#38bdf8"
-                >
-                  我的持倉均價 ${btcAvgCost.toLocaleString('en-US', { maximumFractionDigits: 0 })}
-                </text>
-              </g>
-            )}
+            {/* User's BTC Average Cost Overlay (STRICTLY hidden under Privacy Mode; left-aligned below top anchors to avoid Cycle #5 collision) */}
+            {!privacyMode && showAvgCost && btcAvgCost > 0 && rangeId !== 'c1' && rangeId !== 'c2' && (() => {
+              const avgY = chartGeom.toYPrice(btcAvgCost);
+              const badgeY = avgY < chartGeom.PAD.top + 30 ? avgY + 4 : avgY - 17;
+              return (
+                <g>
+                  <line
+                    x1={chartGeom.PAD.left}
+                    y1={avgY}
+                    x2={chartGeom.W - chartGeom.PAD.right}
+                    y2={avgY}
+                    stroke="var(--info)"
+                    strokeDasharray="6 4"
+                    strokeWidth="1.2"
+                  />
+                  <rect
+                    x={chartGeom.PAD.left + 8}
+                    y={badgeY}
+                    width="148"
+                    height="15"
+                    rx="3"
+                    fill="var(--bg-panel)"
+                    fillOpacity="0.9"
+                    stroke="var(--info)"
+                    strokeOpacity="0.35"
+                    strokeWidth="0.6"
+                  />
+                  <text
+                    x={chartGeom.PAD.left + 14}
+                    y={badgeY + 11}
+                    textAnchor="start"
+                    fontSize="10.5"
+                    fontWeight="bold"
+                    fill="var(--info)"
+                    className="font-num"
+                  >
+                    我的持倉均價 ${btcAvgCost.toLocaleString('en-US', { maximumFractionDigits: 0 })}
+                  </text>
+                </g>
+              );
+            })()}
 
             {/* Price Curve / Candles */}
             {chartMode === 'wave' &&
@@ -1501,7 +1529,7 @@ export default function WolfyWaveTab({ prices, privacyMode }) {
           <svg
             ref={svgWwiRef}
             viewBox={`0 0 ${chartGeom.W} ${chartGeom.H_WWI}`}
-            className="w-full h-auto cursor-crosshair block border-t pt-1"
+            className="w-full h-auto cursor-crosshair block touch-none border-t pt-1"
             style={{ borderColor: 'var(--border-subtle)' }}
             onMouseMove={(e) => handleSvgPointerMove(e, svgWwiRef)}
             onTouchMove={(e) => handleSvgPointerMove(e, svgWwiRef)}
@@ -1787,7 +1815,7 @@ export default function WolfyWaveTab({ prices, privacyMode }) {
                         #{row.halvingHeight.toLocaleString('en-US')}
                         <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>{row.halvingDate}</div>
                       </td>
-                      <td className="py-2.5 px-2 font-num whitespace-nowrap text-rose-400 font-semibold">
+                      <td className="py-2.5 px-2 font-num whitespace-nowrap font-semibold" style={{ color: 'var(--negative)' }}>
                         #{row.peakHeight.toLocaleString('en-US')}
                         <div className="text-[11px] opacity-85">{row.theoreticalPeakDate}</div>
                       </td>
@@ -1795,7 +1823,7 @@ export default function WolfyWaveTab({ prices, privacyMode }) {
                         {row.actualPeakPrice}
                         <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>{row.actualPeakDate}</div>
                       </td>
-                      <td className="py-2.5 px-2 font-num whitespace-nowrap text-sky-400 font-semibold">
+                      <td className="py-2.5 px-2 font-num whitespace-nowrap font-semibold" style={{ color: 'var(--info)' }}>
                         #{row.bottomEndHeight.toLocaleString('en-US')}
                         <div className="text-[11px] opacity-85">{row.theoreticalBottomDate}</div>
                       </td>

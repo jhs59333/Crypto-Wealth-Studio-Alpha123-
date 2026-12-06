@@ -47,9 +47,16 @@ import {
   saveCurrencyPrefs,
 } from './utils/currencyStore';
 import {
+  ALPHA_ANN_UPDATED_EVENT,
   markAlphaAnnouncementsRead,
   pollAlphaAnnouncements,
+  readAlphaAnnState,
 } from './utils/alphaAnnouncementMonitor';
+import {
+  fetchSettlementTwapPrice,
+  readDualTwapCache,
+  writeDualTwapCache,
+} from './utils/dualTwap';
 
 const TABS = [
   { id: 'overview', label: '總覽 × 掛單', icon: LayoutDashboard },
@@ -63,6 +70,10 @@ const VALID_TAB_IDS = new Set(TABS.map((t) => t.id));
 
 function normalizeThemeId(rawTheme) {
   return rawTheme === 'paper' ? 'paper' : 'cyber';
+}
+
+function normalizeFontScale(rawScale) {
+  return rawScale === 'large' ? 'large' : 'normal';
 }
 
 function normalizeTabId(rawTab) {
@@ -184,11 +195,13 @@ export default function App() {
   const [privacyMode, setPrivacyMode] = useState(() => {
     return localStorage.getItem('cws_v17_privacy_mode') === 'true';
   });
+  const [fontScale, setFontScale] = useState(() => {
+    return normalizeFontScale(localStorage.getItem('cws_v17_font_scale'));
+  });
   const [activeTab, setActiveTab] = useState(() => {
     return normalizeTabId(localStorage.getItem('cws_v17_active_tab'));
   });
   const [prices, setPrices] = useState(buildInitialPrices);
-  const [priceFlashes, setPriceFlashes] = useState({});
   const [isPaused, setIsPaused] = useState(false);
   const [reconnectTick, setReconnectTick] = useState(0);
   const [streamStatus, setStreamStatus] = useState({
@@ -201,7 +214,9 @@ export default function App() {
   const [dualInvestBanner, setDualInvestBanner] = useState(null);
   const [dualJumpTick, setDualJumpTick] = useState(0);
   const [alphaAlertBanner, setAlphaAlertBanner] = useState(null);
+  const [wealthSellPrefill, setWealthSellPrefill] = useState(null);
   const [openAlertModalTick, setOpenAlertModalTick] = useState(0);
+  const [alphaAnnState, setAlphaAnnState] = useState(readAlphaAnnState);
   const [syncState, setSyncState] = useState(() => {
     const cfg = readGistConfig();
     if (!cfg.token || !cfg.gistId) {
@@ -212,7 +227,6 @@ export default function App() {
 
   const wsRef = useRef(null);
   const pollTimerRef = useRef(null);
-  const flashTimersRef = useRef({});
   const nodeIndexRef = useRef(0);
   const restInFlightRef = useRef(false);
   const isPausedRef = useRef(isPaused);
@@ -220,6 +234,8 @@ export default function App() {
   const themeMountedRef = useRef(false);
   const privacyMountedRef = useRef(false);
   const pushDebounceRef = useRef(null);
+  const lastNetWorthCheckRef = useRef({ date: '', atMs: 0 });
+  const twapPrefetchRef = useRef(new Set());
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -230,6 +246,11 @@ export default function App() {
       themeMountedRef.current = true;
     }
   }, [theme]);
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-font-scale', fontScale);
+    localStorage.setItem('cws_v17_font_scale', fontScale);
+  }, [fontScale]);
 
   useEffect(() => {
     localStorage.setItem('cws_v17_privacy_mode', String(privacyMode));
@@ -379,19 +400,6 @@ export default function App() {
   const applyPriceUpdate = useCallback((symbol, nextPrice, nextChange24h, source, extras = {}) => {
     if (!Number.isFinite(nextPrice) || nextPrice <= 0) return;
     setPrices((prev) => {
-      const prevPrice = prev[symbol]?.price ?? nextPrice;
-      const dir = nextPrice > prevPrice ? 'up' : nextPrice < prevPrice ? 'down' : null;
-      if (dir) {
-        setPriceFlashes((f) => ({ ...f, [symbol]: dir }));
-        clearTimeout(flashTimersRef.current[symbol]);
-        flashTimersRef.current[symbol] = setTimeout(() => {
-          setPriceFlashes((f) => {
-            const copy = { ...f };
-            delete copy[symbol];
-            return copy;
-          });
-        }, 450);
-      }
       const nextHigh = Number(extras.high24h);
       const nextLow = Number(extras.low24h);
       return {
@@ -791,6 +799,18 @@ export default function App() {
   }, [alertConfig?.alphaPollMinutes, alertConfig?.alphaAirdropEnabled, runAlphaAnnPoll]);
 
   useEffect(() => {
+    const onAlphaUpdated = (evt) => {
+      if (evt?.detail) {
+        setAlphaAnnState(evt.detail);
+      } else {
+        setAlphaAnnState(readAlphaAnnState());
+      }
+    };
+    window.addEventListener(ALPHA_ANN_UPDATED_EVENT, onAlphaUpdated);
+    return () => window.removeEventListener(ALPHA_ANN_UPDATED_EVENT, onAlphaUpdated);
+  }, []);
+
+  useEffect(() => {
     evaluatePriceAlerts(prices, alertConfig);
   }, [prices, alertConfig]);
 
@@ -801,7 +821,15 @@ export default function App() {
     const btcPrice = Number(btc.price);
     const ethPrice = Number(eth?.price);
     if (!Number.isFinite(btcPrice) || btcPrice <= 0 || !Number.isFinite(ethPrice) || ethPrice <= 0) return;
-    const todayDate = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Taipei' });
+    const nowMs = Date.now();
+    const todayDate = new Date(nowMs).toLocaleDateString('sv-SE', { timeZone: 'Asia/Taipei' });
+    if (
+      lastNetWorthCheckRef.current.date === todayDate &&
+      nowMs - lastNetWorthCheckRef.current.atMs < 30000
+    ) {
+      return;
+    }
+    lastNetWorthCheckRef.current = { date: todayDate, atMs: nowMs };
     const prev = readPortfolioState();
     const next = upsertNetWorthSnapshot(prev, prices, todayDate);
     if (next !== prev) {
@@ -930,7 +958,9 @@ export default function App() {
       const title = `⏰ 15:50 CST 換倉提醒：距離 16:00 結算剩餘約 ${minsLeft} 分鐘`;
       const body = `請準備結算今日 16:00 雙幣並查看下一輪（${slot.targetSettlementDisplay}）自動點位建議`;
       const res = triggerDailyRolloverNotification({ title, body });
-      if (!res.delivered) {
+      if (res.delivered) {
+        // desktop/notification dispatched
+      } else {
         setDualInvestBanner({
           id: `pre-${slot.cycleDateKey}`,
           type: 'pre-rollover',
@@ -938,6 +968,37 @@ export default function App() {
           body,
           settlementDate: slot.cycleDateKey,
         });
+      }
+    }
+
+    // Background 16:00 CST TWAP pre-fetch for any overdue open Dual Investment records
+    const openRecordsAll = Array.isArray(currentDualState?.records)
+      ? currentDualState.records.filter((r) => r && r.outcome === 'open')
+      : [];
+    const overdueOpen = openRecordsAll.filter((r) => {
+      const sMs = Date.parse(r.settlementTime || '');
+      return Number.isFinite(sMs) && nowMs >= sMs + 60 * 1000;
+    });
+    if (overdueOpen.length > 0) {
+      const cachedTwap = readDualTwapCache();
+      for (const rec of overdueOpen.slice(0, 4)) {
+        const sym = String(rec.symbol || '').toUpperCase();
+        const dateStr = String(rec.dateKey || rec.settlementTime || '').slice(0, 10).replace(/\//g, '-');
+        const twapKey = `${sym}:${dateStr}`;
+        if (!cachedTwap[twapKey] && !twapPrefetchRef.current.has(twapKey)) {
+          twapPrefetchRef.current.add(twapKey);
+          fetchSettlementTwapPrice(sym, dateStr)
+            .then((twapRes) => {
+              if (twapRes?.twapPrice) {
+                const latestMap = { ...readDualTwapCache(), [twapKey]: twapRes };
+                writeDualTwapCache(latestMap);
+              }
+            })
+            .catch(() => {})
+            .finally(() => {
+              twapPrefetchRef.current.delete(twapKey);
+            });
+        }
       }
     }
   }, []);
@@ -980,10 +1041,11 @@ export default function App() {
       <HeaderAndRadar
         theme={theme}
         setTheme={setTheme}
+        fontScale={fontScale}
+        setFontScale={setFontScale}
         privacyMode={privacyMode}
         setPrivacyMode={setPrivacyMode}
         prices={prices}
-        priceFlashes={priceFlashes}
         streamStatus={streamStatus}
         isPaused={isPaused}
         onTogglePause={handleTogglePause}
@@ -1003,23 +1065,17 @@ export default function App() {
 
       <main className="flex-1 max-w-[1440px] w-full mx-auto px-3 sm:px-5 py-5">
         {alphaAlertBanner && (
-          <div
-            className="mb-4 rounded-2xl px-4 py-3.5 border flex flex-wrap items-center justify-between gap-3 text-xs shadow-md"
-            style={{
-              backgroundColor: 'rgba(16, 185, 129, 0.14)',
-              borderColor: 'rgba(16, 185, 129, 0.55)',
-            }}
-          >
+          <div className="mb-4 rounded-2xl px-4 py-3.5 cws-badge-pos flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm shadow-sm">
             <div className="flex items-start gap-2.5 min-w-0">
               <Gift
-                className="w-4 h-4 shrink-0 mt-0.5 animate-pulse"
+                className="w-4 h-4 shrink-0 mt-0.5"
                 style={{ color: 'var(--positive)' }}
               />
               <div className="space-y-0.5 min-w-0">
-                <div className="font-bold text-sm" style={{ color: 'var(--positive)' }}>
+                <div className="font-bold text-sm" style={{ color: 'var(--pos-ink)' }}>
                   {alphaAlertBanner.title}
                 </div>
-                <div className="whitespace-pre-line break-words" style={{ color: 'var(--text-secondary)' }}>
+                <div className="whitespace-pre-line break-words leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
                   {alphaAlertBanner.body}
                 </div>
               </div>
@@ -1031,8 +1087,8 @@ export default function App() {
                   target="_blank"
                   rel="noreferrer"
                   onClick={() => markAlphaAnnouncementsRead()}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl font-bold transition hover:opacity-90"
-                  style={{ backgroundColor: 'var(--positive)', color: '#052e16' }}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl font-semibold transition hover:opacity-90"
+                  style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
                 >
                   <span>開啟官方公告</span>
                   <ExternalLink className="w-3.5 h-3.5" />
@@ -1067,17 +1123,9 @@ export default function App() {
         )}
         {dualInvestBanner && (
           <div
-            className="mb-4 rounded-2xl px-4 py-3 border flex flex-wrap items-center justify-between gap-3 text-xs shadow-sm"
-            style={{
-              backgroundColor:
-                dualInvestBanner.type === 'pre-rollover'
-                  ? 'rgba(245, 158, 11, 0.14)'
-                  : 'var(--accent-soft)',
-              borderColor:
-                dualInvestBanner.type === 'pre-rollover'
-                  ? 'rgba(245, 158, 11, 0.45)'
-                  : 'var(--border-strong)',
-            }}
+            className={`mb-4 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm shadow-sm ${
+              dualInvestBanner.type === 'pre-rollover' ? 'cws-badge-warn' : 'cws-badge-info'
+            }`}
           >
             <div className="flex items-start gap-2.5 min-w-0">
               <BellRing
@@ -1131,6 +1179,12 @@ export default function App() {
               onDismissDualBanner={() => setDualInvestBanner(null)}
               onShowDualBanner={setDualInvestBanner}
               dualJumpTick={dualJumpTick}
+              alphaAnnState={alphaAnnState}
+              onJumpToAlpha={() => setActiveTab('alpha')}
+              onJumpToWealth={(prefill) => {
+                setWealthSellPrefill(prefill || null);
+                setActiveTab('wealth');
+              }}
             />
           )}
           {activeTab === 'wealth' && (
@@ -1138,6 +1192,8 @@ export default function App() {
               prices={prices}
               privacyMode={privacyMode}
               currencyPrefs={currencyPrefs}
+              sellPrefill={wealthSellPrefill}
+              onClearSellPrefill={() => setWealthSellPrefill(null)}
             />
           )}
           {activeTab === 'market' && (

@@ -684,7 +684,13 @@ function NetWorthStackedChart({
   );
 }
 
-export default function WealthLedgerTab({ prices, privacyMode, currencyPrefs }) {
+export default function WealthLedgerTab({
+  prices,
+  privacyMode,
+  currencyPrefs,
+  sellPrefill = null,
+  onClearSellPrefill,
+}) {
   const [portfolio, setPortfolio] = useState(readPortfolioState);
   const [alphaAccounts, setAlphaAccounts] = useState(readAlphaAccounts);
 
@@ -718,6 +724,8 @@ export default function WealthLedgerTab({ prices, privacyMode, currencyPrefs }) 
   const [symbolFilter, setSymbolFilter] = useState('ALL');
   const [exchangeFilter, setExchangeFilter] = useState('ALL');
 
+  const sellFormRef = useRef(null);
+
   // Inline Sell Form state
   const [sellForm, setSellForm] = useState(() => ({
     symbol: 'BTC',
@@ -740,6 +748,8 @@ export default function WealthLedgerTab({ prices, privacyMode, currencyPrefs }) 
   }));
   const [cashFeedback, setCashFeedback] = useState('');
 
+  const lastTpJsonRef = useRef(JSON.stringify(readPortfolioState().takeProfitPlans || {}));
+
   useEffect(() => {
     const syncPortfolio = (evt) => {
       const next =
@@ -750,6 +760,12 @@ export default function WealthLedgerTab({ prices, privacyMode, currencyPrefs }) 
       if (nextAllocJson !== lastAllocJsonRef.current) {
         lastAllocJsonRef.current = nextAllocJson;
         setAllocDraft(nextAlloc);
+      }
+      const nextTpAllJson = JSON.stringify(next.takeProfitPlans || {});
+      if (nextTpAllJson !== lastTpJsonRef.current) {
+        lastTpJsonRef.current = nextTpAllJson;
+        const nextTp = next.takeProfitPlans?.[tpSymbolRef.current];
+        setTpDraft(Array.isArray(nextTp) ? nextTp : []);
       }
     };
     const syncAlpha = () => {
@@ -1056,7 +1072,7 @@ export default function WealthLedgerTab({ prices, privacyMode, currencyPrefs }) 
     const cleaned = {};
     for (const c of COINS_CONFIG) {
       const num = Number(nextMap[c.symbol]);
-      cleaned[c.symbol] = Number.isFinite(num) && num > 0 ? Number(num.toFixed(2)) : DEFAULT_TARGET_ALLOCATION[c.symbol];
+      cleaned[c.symbol] = Number.isFinite(num) && num >= 0 ? Number(num.toFixed(2)) : DEFAULT_TARGET_ALLOCATION[c.symbol];
     }
     const saved = commitPortfolio((prev) => ({
       ...prev,
@@ -1087,15 +1103,41 @@ export default function WealthLedgerTab({ prices, privacyMode, currencyPrefs }) 
     handleSaveTargetAllocation(normalized);
   };
 
+  useEffect(() => {
+    if (!sellPrefill || !sellPrefill.symbol) return;
+    const sym = String(sellPrefill.symbol).toUpperCase();
+    const pos = wealthMetrics.perCoin?.[sym];
+    const held = Number(pos?.held || 0);
+    const pct = Number(sellPrefill.sellPct || 0);
+    const estQty = held > 0 && pct > 0 ? Number((held * (pct / 100)).toFixed(8)) : '';
+    const refPrice = Number(sellPrefill.livePrice || pos?.price || sellPrefill.tranche?.targetPrice || '');
+    setSellForm({
+      symbol: sym,
+      exchange: getDefaultExchangeForSymbol(sym),
+      qty: estQty !== '' ? String(estQty) : '',
+      price: refPrice > 0 ? String(refPrice) : '',
+      feeUsd: '0',
+      dateKey: getTodayTaipei(),
+      note: sellPrefill.tranche?.label ? `止盈觸發：${sellPrefill.tranche.label}` : `分批止盈：${sym}`,
+    });
+    setSellFeedback(`已預填 ${sym} 止盈賣出單，確認顆數與價格後送出即可入帳。`);
+    sellFormRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+    onClearSellPrefill?.();
+  }, [sellPrefill]);
+
   // Section 5: Sell Form preview & submission
   const sellTargetPos = wealthMetrics.perCoin[sellForm.symbol] || {
     held: 0,
     avgPrice: 0,
     price: livePrices[sellForm.symbol] || 0,
   };
-  const sellQtyNum = Math.max(0, Number(sellForm.qty || 0));
-  const sellPriceNum = Math.max(0, Number(sellForm.price || 0));
-  const sellFeeNum = Math.max(0, Number(sellForm.feeUsd || 0));
+  const sellQtyRaw = Number(sellForm.qty || 0);
+  const sellPriceRaw = Number(sellForm.price || 0);
+  const sellFeeRaw = sellForm.feeUsd === '' ? 0 : Number(sellForm.feeUsd);
+  const sellQtyNum = Number.isFinite(sellQtyRaw) && sellQtyRaw > 0 ? sellQtyRaw : 0;
+  const sellPriceNum = Number.isFinite(sellPriceRaw) && sellPriceRaw > 0 ? sellPriceRaw : 0;
+  const sellFeeNum = Number.isFinite(sellFeeRaw) && sellFeeRaw >= 0 ? sellFeeRaw : 0;
+  const sellFeeInvalid = sellForm.feeUsd !== '' && (!Number.isFinite(sellFeeRaw) || sellFeeRaw < 0);
   const sellActualQty = Math.min(sellQtyNum, sellTargetPos.held || 0);
   const sellGrossUsd = sellActualQty * sellPriceNum;
   const sellNetCreditUsd = Math.max(0, sellGrossUsd - sellFeeNum);
@@ -1116,6 +1158,10 @@ export default function WealthLedgerTab({ prices, privacyMode, currencyPrefs }) 
     }
     if (!Number.isFinite(sellPriceNum) || sellPriceNum <= 0) {
       setSellFeedback('請輸入大於 0 的成交賣價。');
+      return;
+    }
+    if (sellFeeInvalid) {
+      setSellFeedback('手續費須為大於或等於 0 的有效數字。');
       return;
     }
     commitPortfolio((prev) =>
@@ -1146,6 +1192,12 @@ export default function WealthLedgerTab({ prices, privacyMode, currencyPrefs }) 
     e.preventDefault();
     if (!Number.isFinite(cashAmountNum) || cashAmountNum <= 0) {
       setCashFeedback('請輸入大於 0 的出入金金額 (USD)。');
+      return;
+    }
+    if (cashForm.type === 'withdraw' && cashAmountNum > currentExchangeCash + 0.01) {
+      setCashFeedback(
+        `${cashForm.exchange === 'okx' ? 'OKX' : 'Binance'} 可用餘額不足（目前僅 $${currentExchangeCash.toFixed(2)} U）。`
+      );
       return;
     }
     commitPortfolio((prev) =>
@@ -1722,7 +1774,28 @@ export default function WealthLedgerTab({ prices, privacyMode, currencyPrefs }) 
                       </div>
                     </div>
                   </div>
-                  <div className="lg:col-span-1 flex justify-end">
+                  <div className="lg:col-span-1 flex items-center justify-end gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSellForm({
+                          symbol: tpSymbol,
+                          exchange: getDefaultExchangeForSymbol(tpSymbol),
+                          qty: tr.sellQty > 0 ? String(Number(tr.sellQty.toFixed(8))) : '',
+                          price: tr.targetPrice > 0 ? String(tr.targetPrice) : String(tpCoinInfo.price || ''),
+                          feeUsd: '0',
+                          dateKey: getTodayTaipei(),
+                          note: tr.label || `止盈賣出：${tpSymbol}`,
+                        });
+                        setSellFeedback(`已帶入「${tr.label || tpSymbol}」止盈賣出試算至下方表單`);
+                        sellFormRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+                      }}
+                      className="px-2 py-1 rounded-lg text-[11px] font-semibold cws-elevated hover:opacity-85 whitespace-nowrap"
+                      style={{ color: 'var(--accent)' }}
+                      title="一鍵填入下方賣出入帳表單"
+                    >
+                      填入賣出
+                    </button>
                     <button
                       type="button"
                       onClick={() => handleRemoveTpTranche(tr.id)}
@@ -2016,7 +2089,7 @@ export default function WealthLedgerTab({ prices, privacyMode, currencyPrefs }) 
         {/* Inline Forms: Real Sell + Cash Flow */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {/* Form A: 新增賣出止盈入帳 */}
-          <form onSubmit={handleSubmitRealSell} className="cws-card rounded-xl p-4 space-y-3">
+          <form ref={sellFormRef} onSubmit={handleSubmitRealSell} className="cws-card rounded-xl p-4 space-y-3">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-1.5 text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
                 <ArrowUpRight className="w-4 h-4" style={{ color: 'var(--positive)' }} />

@@ -169,7 +169,7 @@ function normalizeTargetAllocation(rawAlloc) {
   const out = {};
   for (const sym of Object.keys(defaults)) {
     const val = Number(rawAlloc[sym]);
-    out[sym] = Number.isFinite(val) && val > 0 ? val : defaults[sym];
+    out[sym] = Number.isFinite(val) && val >= 0 ? val : defaults[sym];
   }
   return out;
 }
@@ -446,6 +446,257 @@ function resolveDateKey(dateKey) {
     return dateKey.trim().replace(/\//g, '-');
   }
   return new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Taipei' });
+}
+
+export function buildDailyDcaPreview(portfolio, prices) {
+  const safe = portfolio && typeof portfolio === 'object' ? portfolio : createDefaultPortfolioState();
+  const weights = safe.dcaWeights || createDefaultDcaWeights();
+  const fallbackMap = {};
+  for (const c of COINS_CONFIG) {
+    fallbackMap[c.symbol] = c.fallbackPrice;
+  }
+  const getLivePrice = (sym) => {
+    const p = Number(prices?.[sym]?.price);
+    return Number.isFinite(p) && p > 0 ? p : Number(fallbackMap[sym] || 0);
+  };
+
+  const binancePlan = ['BTC', 'ETH', 'ADA']
+    .map((sym) => ({ sym, w: Number(weights.binance?.[sym] || 0), price: getLivePrice(sym) }))
+    .filter((x) => x.w > 0 && x.price > 0);
+  const okxPlan = ['ONDO', 'HBAR', 'LINK']
+    .map((sym) => ({ sym, w: Number(weights.okx?.[sym] || 0), price: getLivePrice(sym) }))
+    .filter((x) => x.w > 0 && x.price > 0);
+
+  const bTotalW = binancePlan.reduce((s, x) => s + x.w, 0);
+  const oTotalW = okxPlan.reduce((s, x) => s + x.w, 0);
+  const bBudget = Math.min(Number(safe.binanceAvailableUsdt || 0), Number(safe.binanceDailyDca || 0));
+  const oBudget = Math.min(Number(safe.okxAvailableUsdt || 0), Number(safe.okxDailyDca || 0));
+
+  const lines = [];
+  if (bBudget > 0 && bTotalW > 0) lines.push(`• 幣安組扣 $${bBudget.toFixed(2)} U（依權重買入 ${binancePlan.map((x) => x.sym).join('/')}）`);
+  if (oBudget > 0 && oTotalW > 0) lines.push(`• OKX 組扣 $${oBudget.toFixed(2)} U（依權重買入 ${okxPlan.map((x) => x.sym).join('/')}）`);
+
+  return {
+    binancePlan,
+    okxPlan,
+    bTotalW,
+    oTotalW,
+    bBudget: bTotalW > 0 ? bBudget : 0,
+    oBudget: oTotalW > 0 ? oBudget : 0,
+    lines,
+    executable: (bBudget > 0 && bTotalW > 0) || (oBudget > 0 && oTotalW > 0),
+  };
+}
+
+export function executeDailyDca(prevPortfolio, prices, dateKey) {
+  const prev = prevPortfolio && typeof prevPortfolio === 'object' ? prevPortfolio : createDefaultPortfolioState();
+  const preview = buildDailyDcaPreview(prev, prices);
+  if (!preview.executable) {
+    return { portfolio: prevPortfolio, record: null, changed: false };
+  }
+
+  const resolvedDateKey = resolveDateKey(dateKey);
+  const todayStr = resolvedDateKey.replace(/-/g, '/');
+  const nextPositions = { ...(prev.positions || {}) };
+  const items = [];
+
+  const applySlice = (list, totalW, budget, exchange) => {
+    if (budget <= 0 || totalW <= 0) return 0;
+    let spent = 0;
+    for (const sl of list) {
+      const allocUsd = (budget * sl.w) / totalW;
+      const qtyBought = allocUsd / sl.price;
+      if (!Number.isFinite(qtyBought) || qtyBought <= 0) continue;
+      const pos = nextPositions[sl.sym] || { held: 0, avgPrice: 0, target: null, note: '' };
+      const prevHeld = Number(pos.held || 0);
+      const prevAvgPrice = Number(pos.avgPrice || 0);
+      const nextHeld = Number((prevHeld + qtyBought).toFixed(8));
+      const nextAvg = nextHeld > 0 ? (prevHeld * prevAvgPrice + allocUsd) / nextHeld : sl.price;
+      nextPositions[sl.sym] = {
+        ...pos,
+        held: nextHeld,
+        avgPrice: Number(nextAvg.toFixed(4)),
+      };
+      items.push({
+        symbol: sl.sym,
+        exchange,
+        qty: Number(qtyBought.toFixed(8)),
+        price: sl.price,
+        cost: Number(allocUsd.toFixed(2)),
+        prevHeld,
+        prevAvgPrice,
+      });
+      spent += allocUsd;
+    }
+    return Number(spent.toFixed(2));
+  };
+
+  const bSpent = applySlice(preview.binancePlan, preview.bTotalW, preview.bBudget, 'binance');
+  const oSpent = applySlice(preview.okxPlan, preview.oTotalW, preview.oBudget, 'okx');
+  if (items.length === 0) {
+    return { portfolio: prevPortfolio, record: null, changed: false };
+  }
+
+  const record = {
+    id: `dca-${Date.now()}`,
+    type: 'dca',
+    timestamp: new Date().toISOString(),
+    dateKey: resolvedDateKey,
+    exchange: 'dual',
+    totalCostUsd: Number((bSpent + oSpent).toFixed(2)),
+    prevBinanceCash: Number(prev.binanceAvailableUsdt || 0),
+    prevOkxCash: Number(prev.okxAvailableUsdt || 0),
+    bSpent,
+    oSpent,
+    items,
+    note: `雙線定投執行 (Binance $${bSpent.toFixed(2)} + OKX $${oSpent.toFixed(2)})`,
+  };
+
+  return {
+    changed: true,
+    record,
+    portfolio: {
+      ...prev,
+      asOf: todayStr,
+      binanceAvailableUsdt: Math.max(0, Number((Number(prev.binanceAvailableUsdt || 0) - bSpent).toFixed(2))),
+      okxAvailableUsdt: Math.max(0, Number((Number(prev.okxAvailableUsdt || 0) - oSpent).toFixed(2))),
+      positions: nextPositions,
+      tradeHistory: [record, ...(Array.isArray(prev.tradeHistory) ? prev.tradeHistory : [])].slice(0, TRADE_HISTORY_CAP),
+    },
+  };
+}
+
+export function applyDeepWaterOrderFill(prevPortfolio, order, dateKey) {
+  const prev = prevPortfolio && typeof prevPortfolio === 'object' ? prevPortfolio : createDefaultPortfolioState();
+  if (!order || !order.id || prev.realFilledOrderIds?.[order.id]) {
+    return { portfolio: prevPortfolio, changed: false };
+  }
+  const sym = String(order.symbol || '').toUpperCase();
+  if (!VALID_SYMBOLS.has(sym)) return { portfolio: prevPortfolio, changed: false };
+
+  const limitPrice = Number(order.limitPrice || 0);
+  const qty = Number(order.qty || 0);
+  const limitCost = Number.isFinite(Number(order.limitCost)) && Number(order.limitCost) > 0
+    ? Number(order.limitCost)
+    : limitPrice * qty;
+  if (!Number.isFinite(limitPrice) || limitPrice <= 0 || !Number.isFinite(qty) || qty <= 0) {
+    return { portfolio: prevPortfolio, changed: false };
+  }
+
+  const resolvedDateKey = resolveDateKey(dateKey);
+  const todayStr = resolvedDateKey.replace(/-/g, '/');
+  const ex = order.exchange === 'okx' ? 'okx' : getDefaultExchangeForSymbol(sym);
+  const cashField = ex === 'okx' ? 'okxAvailableUsdt' : 'binanceAvailableUsdt';
+  const prevCash = Number(prev[cashField] || 0);
+  const nextCash = Math.max(0, Number((prevCash - limitCost).toFixed(2)));
+  const prevPos = prev.positions?.[sym] || { held: 0, avgPrice: 0, target: null, note: '' };
+  const prevHeld = Number(prevPos.held || 0);
+  const prevAvgPrice = Number(prevPos.avgPrice || 0);
+  const nextHeld = Number((prevHeld + qty).toFixed(8));
+  const totalCost = prevHeld * prevAvgPrice + limitCost;
+  const nextAvg = nextHeld > 0 ? totalCost / nextHeld : limitPrice;
+
+  const historyItem = {
+    id: `fill-${order.id}-${Date.now()}`,
+    orderId: order.id,
+    type: 'order-fill',
+    timestamp: new Date().toISOString(),
+    dateKey: resolvedDateKey,
+    exchange: ex,
+    totalCostUsd: Number(limitCost.toFixed(2)),
+    prevCash,
+    items: [
+      {
+        symbol: sym,
+        qty,
+        price: limitPrice,
+        cost: Number(limitCost.toFixed(2)),
+        prevHeld,
+        prevAvgPrice,
+      },
+    ],
+    note: `掛單實盤成交：${order.label || sym}`,
+  };
+
+  return {
+    changed: true,
+    portfolio: {
+      ...prev,
+      asOf: todayStr,
+      [cashField]: nextCash,
+      positions: {
+        ...(prev.positions || {}),
+        [sym]: {
+          ...prevPos,
+          held: nextHeld,
+          avgPrice: Number(nextAvg.toFixed(4)),
+        },
+      },
+      realFilledOrderIds: {
+        ...(prev.realFilledOrderIds || {}),
+        [order.id]: {
+          filledAt: todayStr,
+          price: limitPrice,
+          qty,
+          cost: Number(limitCost.toFixed(2)),
+          exchange: ex,
+          prevHeld,
+          prevAvgPrice,
+          prevCash,
+          deductedCash: Number((prevCash - nextCash).toFixed(2)),
+        },
+      },
+      tradeHistory: [historyItem, ...(Array.isArray(prev.tradeHistory) ? prev.tradeHistory : [])].slice(0, TRADE_HISTORY_CAP),
+    },
+  };
+}
+
+export function undoLatestDcaRecord(prevPortfolio, dcaEntry, dateKey) {
+  const prev = prevPortfolio && typeof prevPortfolio === 'object' ? prevPortfolio : createDefaultPortfolioState();
+  if (!dcaEntry) return { portfolio: prevPortfolio, changed: false };
+  const resolvedDateKey = resolveDateKey(dateKey);
+  const todayStr = resolvedDateKey.replace(/-/g, '/');
+  const nextPositions = { ...(prev.positions || {}) };
+  const entryTs = Date.parse(dcaEntry.timestamp || '') || 0;
+  const newerTrades = (Array.isArray(prev.tradeHistory) ? prev.tradeHistory : []).filter(
+    (t) => t && t.id !== dcaEntry.id && (Date.parse(t.timestamp || '') || 0) > entryTs
+  );
+
+  for (const it of dcaEntry.items || []) {
+    const cur = nextPositions[it.symbol] || { held: 0, avgPrice: 0, target: null, note: '' };
+    const touchedLater = newerTrades.some(
+      (t) => Array.isArray(t.items) && t.items.some((sub) => sub.symbol === it.symbol)
+    );
+    if (!touchedLater && Number.isFinite(Number(it.prevHeld)) && Number.isFinite(Number(it.prevAvgPrice))) {
+      nextPositions[it.symbol] = {
+        ...cur,
+        held: Number(it.prevHeld),
+        avgPrice: Number(it.prevAvgPrice),
+      };
+    } else {
+      const curHeld = Number(cur.held || 0);
+      const curAvg = Number(cur.avgPrice || 0);
+      const remHeld = Math.max(0, Number((curHeld - Number(it.qty || 0)).toFixed(8)));
+      const remCost = Math.max(0, curHeld * curAvg - Number(it.cost || 0));
+      nextPositions[it.symbol] = {
+        ...cur,
+        held: remHeld,
+        avgPrice: remHeld > 1e-8 ? Number((remCost / remHeld).toFixed(4)) : 0,
+      };
+    }
+  }
+
+  return {
+    changed: true,
+    portfolio: {
+      ...prev,
+      asOf: todayStr,
+      binanceAvailableUsdt: Number((Number(prev.binanceAvailableUsdt || 0) + Number(dcaEntry.bSpent || 0)).toFixed(2)),
+      okxAvailableUsdt: Number((Number(prev.okxAvailableUsdt || 0) + Number(dcaEntry.oSpent || 0)).toFixed(2)),
+      positions: nextPositions,
+      tradeHistory: (prev.tradeHistory || []).filter((t) => t.id !== dcaEntry.id),
+    },
+  };
 }
 
 export function recordRealSell(prevPortfolio, { symbol, exchange, qty, price, feeUsd = 0, note = '', dateKey } = {}) {

@@ -148,7 +148,8 @@ export async function pollAlphaAnnouncements({ force = false, alertConfig = null
         `/api/alpha-announcements${force ? '?force=1' : ''}`,
         { signal: AbortSignal.timeout(7500) }
       );
-      if (res.ok) {
+      const ct = res.headers.get('content-type') || '';
+      if (res.ok && ct.includes('application/json')) {
         const json = await res.json();
         if (json && Array.isArray(json.items)) {
           fetched = json;

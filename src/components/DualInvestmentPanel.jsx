@@ -31,7 +31,13 @@ import { formatMoney } from '../utils/currencyStore';
 import { CLOUD_APPLIED_EVENT, isApplyingRemote, notifyLocalDataChanged } from '../utils/gistSync';
 import { computeDualMarketSignals } from '../utils/taMetrics';
 import {
+  fetchSettlementTwapPrice,
+  readDualTwapCache,
+  writeDualTwapCache,
+} from '../utils/dualTwap';
+import {
   BINANCE_FLEX_APR,
+  BTC_DEEP_WATER_TICK,
   CST_OFFSET_MS,
   DAYS_PER_YEAR,
   DCA_RESERVE_USD,
@@ -39,6 +45,7 @@ import {
   DUAL_INVEST_STORAGE_KEY,
   DUAL_INVEST_UPDATED_EVENT,
   DUAL_SYMBOLS,
+  ETH_DEEP_WATER_TICKS,
   MIN_ORDER_USD,
   PRE_ROLLOVER_NOTIFY_MS,
   RECORDS_CAP,
@@ -75,9 +82,13 @@ export {
 };
 
 const DUAL_KLINES_CACHE_KEY = 'cws_v17_dual_klines_cache';
-const DUAL_TWAP_CACHE_KEY = 'cws_v17_dual_twap_cache';
 const DERIVATIVES_CACHE_KEY = 'cws_v17_derivatives_cache';
 const DUAL_KLINES_TTL_MS = 3 * 60 * 1000;
+
+function csvCell(val) {
+  const s = String(val ?? '');
+  return `"${s.replace(/"/g, '""')}"`;
+}
 
 export function DualInvestCountdownBadge() {
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -121,10 +132,10 @@ function formatPriceUsd(sym, price) {
 }
 
 const REGIME_BADGE_STYLE = {
-  tier1_macro_lock: 'bg-rose-500/20 text-rose-300 border-rose-500/45',
-  knife_circuit_breaker: 'bg-rose-500/20 text-rose-300 border-rose-500/45',
-  macro_caution: 'bg-amber-500/20 text-amber-300 border-amber-500/45',
-  normal_precision: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40',
+  tier1_macro_lock: 'cws-badge-neg',
+  knife_circuit_breaker: 'cws-badge-neg',
+  macro_caution: 'cws-badge-warn',
+  normal_precision: 'cws-badge-pos',
 };
 
 function readDualKlinesCache() {
@@ -167,26 +178,6 @@ function readDerivativesFundingHint() {
   }
 }
 
-function readTwapCacheMap() {
-  try {
-    if (typeof localStorage === 'undefined') return {};
-    const raw = localStorage.getItem(DUAL_TWAP_CACHE_KEY);
-    const parsed = raw ? JSON.parse(raw) : {};
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    return {};
-  }
-}
-
-function writeTwapCacheMap(map) {
-  try {
-    if (typeof localStorage === 'undefined') return;
-    localStorage.setItem(DUAL_TWAP_CACHE_KEY, JSON.stringify(map));
-  } catch {
-    // ignore
-  }
-}
-
 async function fetchBinanceDirectKlines(symbol, interval, limit) {
   const url = `https://api.binance.com/api/v3/klines?symbol=${symbol}USDT&interval=${interval}&limit=${limit}`;
   const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
@@ -212,7 +203,8 @@ async function fetchBinanceDirectKlines(symbol, interval, limit) {
 async function fetchDualKlinesBundle() {
   try {
     const res = await fetch('/api/klines-live?mode=dual', { signal: AbortSignal.timeout(6500) });
-    if (res.ok) {
+    const ct = res.headers.get('content-type') || '';
+    if (res.ok && ct.includes('application/json')) {
       const json = await res.json();
       if (json?.ok && json?.coins) {
         return {
@@ -251,66 +243,8 @@ async function fetchDualKlinesBundle() {
   };
 }
 
-async function fetchSettlementTwapPrice(symbol, settlementDate) {
-  try {
-    const res = await fetch(
-      `/api/klines-live?mode=twap&symbol=${encodeURIComponent(symbol)}&settlementDate=${encodeURIComponent(settlementDate)}`,
-      { signal: AbortSignal.timeout(6000) }
-    );
-    if (res.ok) {
-      const json = await res.json();
-      if (json?.ok && Number.isFinite(Number(json.twapPrice))) {
-        return json;
-      }
-    }
-  } catch {
-    // fallback to direct Binance 1m klines
-  }
-
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(settlementDate || ''));
-  if (!m) return null;
-  const startMs = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 15, 30, 0, 0) - CST_OFFSET_MS;
-  const endMs = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 16, 0, 0, 0) - CST_OFFSET_MS;
-  if (Date.now() < endMs) return null;
-
-  try {
-    const url = `https://api.binance.com/api/v3/klines?symbol=${symbol}USDT&interval=1m&startTime=${startMs}&endTime=${endMs - 1}&limit=35`;
-    const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
-    if (!res.ok) return null;
-    const rows = await res.json();
-    if (!Array.isArray(rows) || rows.length === 0) return null;
-    let sumClose = 0;
-    let minPrice = Infinity;
-    let maxPrice = -Infinity;
-    let count = 0;
-    for (const r of rows) {
-      const ts = Number(r[0]);
-      const h = Number(r[2]);
-      const l = Number(r[3]);
-      const c = Number(r[4]);
-      if (ts >= startMs && ts < endMs && Number.isFinite(c) && c > 0) {
-        sumClose += c;
-        if (l < minPrice) minPrice = l;
-        if (h > maxPrice) maxPrice = h;
-        count += 1;
-      }
-    }
-    if (count === 0) return null;
-    return {
-      ok: true,
-      mode: 'twap',
-      symbol,
-      settlementDate,
-      windowLabel: '15:30–16:00 CST',
-      twapPrice: sumClose / count,
-      minPrice,
-      maxPrice,
-      candleCount: count,
-      provider: 'Binance Direct',
-    };
-  } catch {
-    return null;
-  }
+function readTwapSummaryFallback() {
+  return readDualTwapCache();
 }
 
 export default function DualInvestmentPanel({
@@ -339,7 +273,7 @@ export default function DualInvestmentPanel({
   const [klinesBundle, setKlinesBundle] = useState(() => readDualKlinesCache());
   const [klinesLoading, setKlinesLoading] = useState(false);
   const [fundingHint, setFundingHint] = useState(() => readDerivativesFundingHint());
-  const [twapMap, setTwapMap] = useState(() => readTwapCacheMap());
+  const [twapMap, setTwapMap] = useState(() => readTwapSummaryFallback());
   const [manualOpenMap, setManualOpenMap] = useState({ BTC: false, ETH: false });
   const [sellHighOpenMap, setSellHighOpenMap] = useState({ BTC: false, ETH: false });
 
@@ -347,6 +281,8 @@ export default function DualInvestmentPanel({
   const skipNextLocalPersistRef = useRef(false);
   const skipNextCloudNotifyRef = useRef(false);
   const twapInflightRef = useRef(new Set());
+  const twapMapRef = useRef(twapMap);
+  twapMapRef.current = twapMap;
 
   const hasNowOverride = Number.isFinite(Number(nowMsOverride));
   const effectiveNowMs = hasNowOverride ? Number(nowMsOverride) : nowMs;
@@ -458,12 +394,18 @@ export default function DualInvestmentPanel({
   const liveAvailableCash = Math.max(0, Number(portfolio?.binanceAvailableUsdt) || 0);
   const customAprs = useMemo(
     () => ({
-      BTC: Number.isFinite(Number(dualState.btc?.aprPct))
-        ? Number(dualState.btc.aprPct)
-        : DEFAULT_REFERENCE_APR,
-      ETH: Number.isFinite(Number(dualState.eth?.aprPct))
-        ? Number(dualState.eth.aprPct)
-        : DEFAULT_REFERENCE_APR,
+      BTC:
+        dualState.btc?.aprPct !== '' &&
+        dualState.btc?.aprPct !== null &&
+        Number.isFinite(Number(dualState.btc?.aprPct))
+          ? Number(dualState.btc.aprPct)
+          : DEFAULT_REFERENCE_APR,
+      ETH:
+        dualState.eth?.aprPct !== '' &&
+        dualState.eth?.aprPct !== null &&
+        Number.isFinite(Number(dualState.eth?.aprPct))
+          ? Number(dualState.eth.aprPct)
+          : DEFAULT_REFERENCE_APR,
     }),
     [dualState.btc?.aprPct, dualState.eth?.aprPct]
   );
@@ -501,7 +443,7 @@ export default function DualInvestmentPanel({
     ]
   );
 
-  // Lazily fetch 15:30–16:00 CST 30m TWAP for overdue open records
+  // Lazily fetch 15:30–16:00 CST 30m TWAP for overdue open records (race-free)
   useEffect(() => {
     if (hasNowOverride) return undefined;
     let active = true;
@@ -511,7 +453,7 @@ export default function DualInvestmentPanel({
         if (!m) return null;
         const [y, mo, d] = m[1].split('-').map(Number);
         const endMs = Date.UTC(y, mo - 1, d, 16, 0, 0, 0) - CST_OFFSET_MS;
-        if (Date.now() < endMs) return null;
+        if (effectiveNowMs < endMs) return null;
         const key = `${rec.symbol}:${m[1]}`;
         return { key, symbol: rec.symbol, date: m[1] };
       })
@@ -519,32 +461,44 @@ export default function DualInvestmentPanel({
 
     const uniqueMissing = [];
     const seen = new Set();
+    const curTwap = twapMapRef.current || {};
     for (const item of overdue) {
-      if (seen.has(item.key) || twapMap[item.key] || twapInflightRef.current.has(item.key)) continue;
+      if (seen.has(item.key) || curTwap[item.key] || twapInflightRef.current.has(item.key)) continue;
       seen.add(item.key);
       uniqueMissing.push(item);
     }
     if (uniqueMissing.length === 0) return undefined;
 
     (async () => {
-      for (const item of uniqueMissing.slice(0, 4)) {
-        twapInflightRef.current.add(item.key);
-        const res = await fetchSettlementTwapPrice(item.symbol, item.date);
-        twapInflightRef.current.delete(item.key);
-        if (active && res?.ok) {
-          setTwapMap((prev) => {
-            const next = { ...prev, [item.key]: res };
-            writeTwapCacheMap(next);
-            return next;
-          });
-        }
+      const results = await Promise.all(
+        uniqueMissing.slice(0, 4).map(async (item) => {
+          twapInflightRef.current.add(item.key);
+          try {
+            const res = await fetchSettlementTwapPrice(item.symbol, item.date);
+            return { item, res };
+          } finally {
+            twapInflightRef.current.delete(item.key);
+          }
+        })
+      );
+      if (!active) return;
+      const valid = results.filter((x) => x.res?.ok);
+      if (valid.length > 0) {
+        setTwapMap((prev) => {
+          const next = { ...prev };
+          for (const { item, res } of valid) {
+            next[item.key] = res;
+          }
+          writeDualTwapCache(next);
+          return next;
+        });
       }
     })();
 
     return () => {
       active = false;
     };
-  }, [hasNowOverride, openRecords, twapMap]);
+  }, [hasNowOverride, openRecords, liveAutoDecision.dueNowCount]);
 
   // Background auto-eval sync on 16:00 CST rollover or significant live state drift
   useEffect(() => {
@@ -611,7 +565,7 @@ export default function DualInvestmentPanel({
     }
 
     const prevCycleDate = auto.lastEvaluatedSettlementDate;
-    const evalMs = Date.now();
+    const evalMs = minuteBucket * 60000;
     const freshDecision = computeDailyDualDecision({
       prices,
       portfolio,
@@ -695,6 +649,7 @@ export default function DualInvestmentPanel({
     liveAutoDecision.coins.BTC.spot,
     liveAutoDecision.coins.ETH.spot,
     liveAutoDecision?.nextRoundMacroWarning?.id,
+    minuteBucket,
     customAprs,
     marketSignals,
     openRecords,
@@ -1026,12 +981,20 @@ export default function DualInvestmentPanel({
           ? Math.max(0, Number(cfg.customPrincipalUsd) || 0)
           : rec.principalUsd;
 
-      let effTarget = Number(cfg.targetPrice) || rec.strikePrice || 0;
-      if (effTarget <= 0 && spot > 0) {
+      let effTarget =
+        cfg.tier === 'custom' && cfg.targetPrice !== '' && cfg.targetPrice !== undefined && cfg.targetPrice !== null
+          ? Number(cfg.targetPrice)
+          : Number(cfg.targetPrice) || rec.strikePrice || 0;
+      if (effTarget <= 0 && cfg.tier !== 'custom' && spot > 0) {
         effTarget = ensureBuyLowStrike(spot * (sym === 'BTC' ? 0.978 : 0.968), spot, tickSize, sym);
       }
 
-      const apr = Math.max(0, Number(cfg.aprPct) || 0);
+      const apr = Math.max(
+        0,
+        cfg.aprPct === '' || cfg.aprPct === null || cfg.aprPct === undefined
+          ? DEFAULT_REFERENCE_APR
+          : Number(cfg.aprPct) || 0
+      );
       const discountPct = spot > 0 && effTarget > 0 ? ((spot - effTarget) / spot) * 100 : 0;
       const isTargetAboveSpot = spot > 0 && effTarget >= spot;
       const isTickAligned = effTarget > 0 && Math.abs(effTarget % tickSize) < 1e-6;
@@ -1121,8 +1084,17 @@ export default function DualInvestmentPanel({
       showToast(`${sym} 低買目標價不可高於或等於現價 (${formatPriceUsd(sym, d.spot)})`);
       return;
     }
-    if (d.principal > activeDecision.deployableCashWithDeepWater + 0.01) {
-      showToast(`${sym} 手動金額超出扣除鎖倉與 $600 定投保護後之上限`);
+    const deepTick = sym === 'BTC' ? BTC_DEEP_WATER_TICK : Math.max(...ETH_DEEP_WATER_TICKS);
+    const maxCap =
+      d.effTarget <= deepTick
+        ? activeDecision.deployableCashWithDeepWater
+        : activeDecision.deployableCashCap;
+    if (d.principal > maxCap + 0.01) {
+      showToast(
+        d.effTarget <= deepTick
+          ? `${sym} 手動金額超出扣除鎖倉與 $600 定投保護後之上限`
+          : `${sym} 非深水防線點位不可動用 50% 深水預備金（上限 $${maxCap.toFixed(2)} U，退守 <= $${deepTick.toLocaleString('en-US')} 方可解鎖）`
+      );
       return;
     }
     const nowIso = hasNowOverride
@@ -1159,14 +1131,14 @@ export default function DualInvestmentPanel({
   };
 
   const syncRecordToPortfolio = (record) => {
-    if (!record || record.outcome === 'open' || record.syncedToPortfolio === true) return;
-    if (typeof onApplyPortfolioUpdate !== 'function') return;
+    if (!record || record.outcome === 'open' || record.syncedToPortfolio === true) return false;
+    if (typeof onApplyPortfolioUpdate !== 'function') return false;
 
     const interestUsd = Number(record.earnedInterestUsd || 0);
     const principalUsd = Number(record.principalUsd || 0);
     const acqQty = Number(record.acquiredQty || 0);
-    if (record.outcome === 'interest' && interestUsd <= 0) return;
-    if (record.outcome === 'exercised' && (principalUsd <= 0 || acqQty <= 0)) return;
+    if (record.outcome === 'interest' && interestUsd <= 0) return false;
+    if (record.outcome === 'exercised' && (principalUsd <= 0 || acqQty <= 0)) return false;
 
     onApplyPortfolioUpdate((prev) =>
       applyDualSettlementToPortfolio(prev, record, slotInfo.todayDateKey)
@@ -1178,6 +1150,7 @@ export default function DualInvestmentPanel({
         r.id === record.id ? { ...r, syncedToPortfolio: true, portfolioSyncRefId: record.id } : r
       ),
     }));
+    return true;
   };
 
   const handleSettleRecord = (record, outcome) => {
@@ -1188,15 +1161,15 @@ export default function DualInvestmentPanel({
       outcome,
       hasNowOverride ? new Date(effectiveNowMs).toISOString() : new Date().toISOString()
     );
-    const autoSync = Boolean(dualState[sym.toLowerCase()]?.autoSyncToPortfolio);
+    const autoSync = dualState[sym.toLowerCase()]?.autoSyncToPortfolio !== false;
 
     setDualState((prev) => ({
       ...prev,
       records: prev.records.map((r) => (r.id === record.id ? settledRec : r)),
     }));
 
-    if (autoSync) {
-      syncRecordToPortfolio(settledRec);
+    const didSync = autoSync ? syncRecordToPortfolio(settledRec) : false;
+    if (didSync) {
       showToast(
         outcome === 'interest'
           ? `${sym} 已結算賺息續滾並自動同步至幣安帳本`
@@ -1205,10 +1178,56 @@ export default function DualInvestmentPanel({
     } else {
       showToast(
         outcome === 'interest'
-          ? `${sym} 已結算為賺息續滾（可點「同步至實盤帳本」入帳）`
-          : `${sym} 已結算為行權接幣（可點「同步至實盤帳本」入帳）`
+          ? `${sym} 已結算為賺息續滾`
+          : `${sym} 已結算為行權接幣`
       );
     }
+  };
+
+  const batchTwapCandidates = useMemo(() => {
+    return openRecords
+      .map((rec) => {
+        const m = /^(\d{4}-\d{2}-\d{2})\s+16:00\s+CST/.exec(String(rec.settlementTime || ''));
+        if (!m) return null;
+        const twapKey = `${rec.symbol}:${m[1]}`;
+        const verdict = evaluateTwapSettlement(rec, twapMap[twapKey]);
+        if (!verdict || !verdict.suggestedOutcome) return null;
+        return { rec, verdict };
+      })
+      .filter(Boolean);
+  }, [openRecords, twapMap]);
+
+  const handleBatchSettleTwap = () => {
+    if (batchTwapCandidates.length === 0) return;
+    const nowIso = hasNowOverride ? new Date(effectiveNowMs).toISOString() : new Date().toISOString();
+    const settledList = [];
+    const settledMap = {};
+    for (const { rec, verdict } of batchTwapCandidates) {
+      const settled = settleDualInvestRecord(rec, verdict.suggestedOutcome, nowIso);
+      const sym = settled.symbol;
+      const autoSync = dualState[sym.toLowerCase()]?.autoSyncToPortfolio !== false;
+      const canSync =
+        autoSync &&
+        typeof onApplyPortfolioUpdate === 'function' &&
+        ((settled.outcome === 'interest' && Number(settled.earnedInterestUsd || 0) > 0) ||
+          (settled.outcome === 'exercised' &&
+            Number(settled.principalUsd || 0) > 0 &&
+            Number(settled.acquiredQty || 0) > 0));
+      if (canSync) {
+        onApplyPortfolioUpdate((prev) =>
+          applyDualSettlementToPortfolio(prev, settled, slotInfo.todayDateKey)
+        );
+        settled.syncedToPortfolio = true;
+        settled.portfolioSyncRefId = settled.id;
+      }
+      settledList.push(settled);
+      settledMap[settled.id] = settled;
+    }
+    setDualState((prev) => ({
+      ...prev,
+      records: prev.records.map((r) => settledMap[r.id] || r),
+    }));
+    showToast(`已完成 ${settledList.length} 筆 16:00 TWAP 一鍵自動結算並更新帳本`);
   };
 
   const handleDeleteRecord = (record) => {
@@ -1226,22 +1245,24 @@ export default function DualInvestmentPanel({
   };
 
   const handleExportCsv = () => {
-    const rows = (dualState.records || []).map((r) => [
-      r.dateKey,
-      r.settlementTime || r.roundLabel || r.nodeLabel,
-      r.tenorDays || TENOR_DAYS,
-      r.symbol,
-      r.trancheRole || 'single',
-      r.outcome,
-      r.principalUsd,
-      r.targetPrice,
-      r.aprPct,
-      r.earnedInterestUsd,
-      r.acquiredQty,
-      r.effectiveEntryPrice,
-      r.syncedToPortfolio ? 'synced' : 'unsynced',
-      `"${String(r.note || '').replace(/"/g, '""')}"`,
-    ]);
+    const rows = (dualState.records || []).map((r) =>
+      [
+        r.dateKey,
+        r.settlementTime || r.roundLabel || r.nodeLabel,
+        r.tenorDays || TENOR_DAYS,
+        r.symbol,
+        r.trancheRole || 'single',
+        r.outcome,
+        r.principalUsd,
+        r.targetPrice,
+        r.aprPct,
+        r.earnedInterestUsd,
+        r.acquiredQty,
+        r.effectiveEntryPrice,
+        r.syncedToPortfolio ? 'synced' : 'unsynced',
+        r.note || '',
+      ].map(csvCell)
+    );
     const header =
       'dateKey,settlementTime,tenorDays,symbol,trancheRole,outcome,principalUsd,targetPrice,aprPct,earnedInterestUsd,acquiredQty,effectiveEntryPrice,syncStatus,note';
     const csv = [header, ...rows.map((row) => row.join(','))].join('\n');
@@ -1350,23 +1371,17 @@ export default function DualInvestmentPanel({
 
   const entryWinStyle =
     slotInfo.entryWindow.badgeTone === 'positive'
-      ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+      ? 'cws-badge-pos'
       : slotInfo.entryWindow.badgeTone === 'warning'
-      ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
-      : 'bg-sky-500/15 text-sky-300 border-sky-500/35';
+      ? 'cws-badge-warn'
+      : 'cws-badge-info';
 
   return (
     <div className="space-y-4">
       {effectiveStandaloneBanner && (
-        <div
-          className="rounded-2xl px-4 py-3 border flex flex-wrap items-center justify-between gap-2 text-xs"
-          style={{
-            backgroundColor: 'rgba(245, 158, 11, 0.14)',
-            borderColor: 'rgba(245, 158, 11, 0.45)',
-          }}
-        >
+        <div className="rounded-2xl px-4 py-3 cws-badge-warn flex flex-wrap items-center justify-between gap-2 text-xs">
           <div className="flex items-start gap-2">
-            <BellRing className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
+            <BellRing className="w-4 h-4 shrink-0 mt-0.5" style={{ color: 'var(--warning)' }} />
             <div>
               <div className="font-bold">{effectiveStandaloneBanner.title}</div>
               <div style={{ color: 'var(--text-secondary)' }}>{effectiveStandaloneBanner.body}</div>
@@ -1392,10 +1407,10 @@ export default function DualInvestmentPanel({
           borderColor:
             activeDecision.regimeId === 'tier1_macro_lock' ||
             activeDecision.regimeId === 'knife_circuit_breaker'
-              ? 'rgba(244, 63, 94, 0.55)'
+              ? 'var(--neg-border)'
               : activeDecision.regimeId === 'macro_caution' ||
                 slotInfo.entryWindow.badgeTone === 'warning'
-              ? 'rgba(245, 158, 11, 0.5)'
+              ? 'var(--warn-border)'
               : 'var(--border-strong)',
         }}
       >
@@ -1480,19 +1495,19 @@ export default function DualInvestmentPanel({
               </div>
             </div>
             {activeDecision.dueNowCount > 0 && (
-              <span className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40">
+              <span className="px-2.5 py-1 rounded-lg text-xs font-bold cws-badge-warn">
                 ⏰ {activeDecision.dueNowCount} 筆已過 16:00 待結算
               </span>
             )}
           </div>
 
           <div className="cws-elevated rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 font-num">
-            <div className="text-[11px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+            <div className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
               <span>幣安可用 {fmtMoney(activeDecision.liveAvailableCash)}</span>
               <span className="mx-1">−</span>
-              <span className="text-amber-300">雙幣鎖倉 {fmtMoney(activeDecision.openLockedUsd)}</span>
+              <span style={{ color: 'var(--warning)' }}>雙幣鎖倉 {fmtMoney(activeDecision.openLockedUsd)}</span>
               <span className="mx-1">−</span>
-              <span className="text-sky-300">深水50%保護 {fmtMoney(activeDecision.deepWaterReserveUsd)}</span>
+              <span style={{ color: 'var(--info)' }}>深水50%保護 {fmtMoney(activeDecision.deepWaterReserveUsd)}</span>
               <span className="mx-1">−</span>
               <span>定投 {fmtMoney(activeDecision.dcaReserveUsd, { decimals: 0 })}</span>
             </div>
@@ -1504,15 +1519,15 @@ export default function DualInvestmentPanel({
 
         {/* Tier-1 / Tier-2 / Scenario B / Entry Window Advisories */}
         {currentMacroAlert && (
-          <div className="rounded-xl p-3 bg-rose-500/15 border border-rose-500/45 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="rounded-xl p-3 cws-badge-neg flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="space-y-0.5">
-              <div className="font-bold text-rose-300 flex items-center gap-1.5">
-                <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0" />
+              <div className="font-bold flex items-center gap-1.5">
+                <ShieldAlert className="w-4 h-4 shrink-0" style={{ color: 'var(--negative)' }} />
                 <span>
                   ⛔ Tier-1 重大數據封鎖：鎖倉區間跨過「{currentMacroAlert.title}」（{currentMacroAlert.twTime} CST · {currentMacroAlert.countdownText}）
                 </span>
               </div>
-              <div className="text-[11px] text-rose-200/90">
+              <div className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
                 預設 0% 空手保護深水子彈；若僅願退守深水線（BTC ≤ $52,750 / ETH ≤ $1,555）以 15% 試單，可開啟右側深水覆寫。
               </div>
             </div>
@@ -1522,7 +1537,7 @@ export default function DualInvestmentPanel({
               className="px-3 py-1.5 rounded-xl font-bold border transition hover:opacity-90"
               style={
                 activeDecision.allowTier1DeepOverride
-                  ? { backgroundColor: 'rgba(244, 63, 94, 0.35)', borderColor: 'rgba(244, 63, 94, 0.6)', color: '#ffe4e6' }
+                  ? { backgroundColor: 'var(--negative)', borderColor: 'var(--neg-border)', color: '#ffffff' }
                   : { backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-strong)', color: 'var(--text-secondary)' }
               }
             >
@@ -1532,8 +1547,8 @@ export default function DualInvestmentPanel({
         )}
 
         {currentTier2Warning && !currentMacroAlert && (
-          <div className="rounded-xl p-3 bg-amber-500/15 border border-amber-500/45 text-xs space-y-0.5">
-            <div className="font-bold text-amber-300 flex items-center gap-1.5">
+          <div className="rounded-xl p-3 cws-badge-warn text-xs space-y-0.5">
+            <div className="font-bold flex items-center gap-1.5">
               <AlertTriangle className="w-4 h-4 shrink-0" />
               <span>{currentTier2Warning.message}</span>
             </div>
@@ -1541,12 +1556,12 @@ export default function DualInvestmentPanel({
         )}
 
         {nextRoundMacroWarning && !currentMacroAlert && (
-          <div className="rounded-xl p-3 bg-amber-500/15 border border-amber-500/45 text-xs space-y-0.5">
-            <div className="font-bold text-amber-300 flex items-center gap-1.5">
+          <div className="rounded-xl p-3 cws-badge-warn text-xs space-y-0.5">
+            <div className="font-bold flex items-center gap-1.5">
               <AlertTriangle className="w-4 h-4 shrink-0" />
               <span>{nextRoundMacroWarning.message}</span>
             </div>
-            <div className="text-[11px] text-amber-200/90">
+            <div className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
               本輪於 {activeDecision.settlementLabel} 結算（早於「{nextRoundMacroWarning.title}」{nextRoundMacroWarning.twTime} CST），為防前夕去風險仍自動降載至 15% 並外推檔位。
             </div>
           </div>
@@ -1634,12 +1649,9 @@ export default function DualInvestmentPanel({
                     {sym} 適合點位建議
                   </span>
                   <span
-                    className="px-2 py-0.5 rounded-full text-[10px] font-bold border"
-                    style={
-                      hasActiveOrder
-                        ? { backgroundColor: 'rgba(16, 185, 129, 0.14)', borderColor: 'rgba(16, 185, 129, 0.4)', color: 'var(--positive)' }
-                        : { backgroundColor: 'rgba(245, 158, 11, 0.14)', borderColor: 'rgba(245, 158, 11, 0.4)', color: 'var(--warning)' }
-                    }
+                    className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                      hasActiveOrder ? 'cws-badge-pos' : 'cws-badge-warn'
+                    }`}
                   >
                     {hasActiveOrder ? '可開雙幣低買' : rec.gapQty <= 0 ? '目標已補齊 · 轉防守/生息' : '低缺口／風控觀望'}
                   </span>
@@ -1684,10 +1696,10 @@ export default function DualInvestmentPanel({
           const isExtremeFr = Number.isFinite(frPct) && Math.abs(frPct) >= 0.03;
           const evStyle =
             rec.aprEvaluation?.status === 'fair_ev'
-              ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
+              ? 'cws-badge-pos'
               : rec.aprEvaluation?.status === 'low_yield_limit_better'
-              ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
-              : 'bg-rose-500/15 text-rose-300 border-rose-500/40';
+              ? 'cws-badge-warn'
+              : 'cws-badge-neg';
           const isEthSwitchable = sym === 'ETH' && activeDecision.canSwitchEthToDeepWater;
 
           return (
@@ -1712,12 +1724,12 @@ export default function DualInvestmentPanel({
                     {rec.change24h.toFixed(2)}%
                   </span>
                   {rec.inCooldown48h && (
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40">
+                    <span className="px-2 py-0.5 rounded-full text-[11px] font-bold cws-badge-warn">
                       接幣 48H 冷卻（剩 {rec.hoursRemainingCooldown}H，折價 ×1.25）
                     </span>
                   )}
                   {isExtremeFr && (
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/35">
+                    <span className="px-2 py-0.5 rounded-full text-[11px] font-bold cws-badge-warn">
                       永續費率 {frPct >= 0 ? '+' : ''}{frPct.toFixed(4)}%
                     </span>
                   )}
@@ -1772,6 +1784,11 @@ export default function DualInvestmentPanel({
                       step="1"
                       value={manual.cfg.aprPct ?? DEFAULT_REFERENCE_APR}
                       onChange={(e) => updateCoinConfig(sym, { aprPct: e.target.value })}
+                      onBlur={() => {
+                        if (manual.cfg.aprPct === '' || !Number.isFinite(Number(manual.cfg.aprPct))) {
+                          updateCoinConfig(sym, { aprPct: DEFAULT_REFERENCE_APR });
+                        }
+                      }}
                       className="w-20 rounded-lg px-2 py-1 text-xs font-num font-bold cws-input"
                     />
                     <span className="text-[11px] font-num" style={{ color: 'var(--text-muted)' }}>
@@ -1882,8 +1899,8 @@ export default function DualInvestmentPanel({
 
               {/* Active 40/60 Split Tranches OR Blocked / Skip Notice */}
               {rec.isSkipped ? (
-                <div className="rounded-xl p-3 bg-amber-500/10 border border-amber-500/35 space-y-1.5 text-xs">
-                  <div className="font-bold text-amber-300">{rec.skipReason}</div>
+                <div className="rounded-xl p-3 cws-badge-warn space-y-1.5 text-xs">
+                  <div className="font-bold">{rec.skipReason}</div>
                   <div className="text-[11px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
                     {rec.gapQty <= 0
                       ? `✅ ${sym} 已達成目標顆數，依紀律不重複開自動低買。上方「近防／深防／極端」點位為即時波動算出之安全接針參考（可直接點「帶入試算」或「複製」手動加碼／掛現貨單），主倉則靜待反彈至高賣安全線以上再開高賣賺息。`
@@ -1970,8 +1987,8 @@ export default function DualInvestmentPanel({
                   </span>
                   <span className="inline-flex items-center gap-1.5 font-num" style={{ color: 'var(--text-secondary)' }}>
                     <span>
-                      安全線 {formatPriceUsd(sym, rec.sellHighGuard.minSellHighStrike)}
-                      {rec.sellHighGuard.suggestedNearStrike > 0
+                      安全線 {maskValue(privacyMode, formatPriceUsd(sym, rec.sellHighGuard.minSellHighStrike))}
+                      {!privacyMode && rec.sellHighGuard.suggestedNearStrike > 0
                         ? ` · 建議 ${formatPriceUsd(sym, rec.sellHighGuard.suggestedNearStrike)}`
                         : ''}
                     </span>
@@ -1983,12 +2000,12 @@ export default function DualInvestmentPanel({
                     <div>
                       {privacyMode
                         ? rec.sellHighGuard.isUnlocked
-                          ? `現價已站上成本保護線，高賣最低安全檔位 ${formatPriceUsd(sym, rec.sellHighGuard.minSellHighStrike)}`
-                          : `現價低於持倉均價 ${Math.abs(rec.sellHighGuard.belowFloorPct).toFixed(2)}%（高賣地板 ${formatPriceUsd(sym, rec.sellHighGuard.minSellHighStrike)}），嚴禁虧本賣飛`
+                          ? '現價已站上成本保護線，高賣安全鎖已解鎖（詳情於隱私模式中遮罩）'
+                          : '現價低於持倉均價成本保護地板，高賣功能已鎖定避免虧本賣飛'
                         : rec.sellHighGuard.reason}
                     </div>
                     <div>
-                      持倉成本地板：{maskValue(privacyMode, formatPriceUsd(sym, rec.sellHighGuard.costFloorPrice))} ｜ 最低安全高賣：<strong>{formatPriceUsd(sym, rec.sellHighGuard.minSellHighStrike)}</strong> ｜ 建議波段高賣：<strong>{formatPriceUsd(sym, rec.sellHighGuard.suggestedNearStrike)}</strong> / {formatPriceUsd(sym, rec.sellHighGuard.suggestedFarStrike)}
+                      持倉成本地板：{maskValue(privacyMode, formatPriceUsd(sym, rec.sellHighGuard.costFloorPrice))} ｜ 最低安全高賣：<strong>{maskValue(privacyMode, formatPriceUsd(sym, rec.sellHighGuard.minSellHighStrike))}</strong> ｜ 建議波段高賣：<strong>{maskValue(privacyMode, formatPriceUsd(sym, rec.sellHighGuard.suggestedNearStrike))}</strong> / {maskValue(privacyMode, formatPriceUsd(sym, rec.sellHighGuard.suggestedFarStrike))}
                     </div>
                   </div>
                 )}
@@ -2084,7 +2101,7 @@ export default function DualInvestmentPanel({
                           value={
                             manual.cfg.targetPrice === ''
                               ? ''
-                              : manual.cfg.tier === 'custom' && Number(manual.cfg.targetPrice) > 0
+                              : manual.cfg.tier === 'custom'
                               ? manual.cfg.targetPrice
                               : manual.effTarget || ''
                           }
@@ -2095,7 +2112,8 @@ export default function DualInvestmentPanel({
                             })
                           }
                           onBlur={() => {
-                            if (manual.cfg.targetPrice === '') {
+                            const parsed = Number(manual.cfg.targetPrice);
+                            if (manual.cfg.targetPrice === '' || !Number.isFinite(parsed) || parsed <= 0) {
                               updateCoinConfig(sym, {
                                 targetPrice: rec.strikePrice || manual.effTarget || 0,
                               });
@@ -2107,7 +2125,7 @@ export default function DualInvestmentPanel({
                     </div>
 
                     {manual.isTargetAboveSpot && (
-                      <div className="text-[11px] text-rose-300 font-semibold">
+                      <div className="text-xs font-semibold" style={{ color: 'var(--negative)' }}>
                         ⚠️ 低買目標價必須小於現價 ({formatPriceUsd(sym, manual.spot)})
                       </div>
                     )}
@@ -2119,7 +2137,8 @@ export default function DualInvestmentPanel({
                             targetPrice: ensureBuyLowStrike(manual.effTarget, manual.spot, manual.tickSize, sym),
                           })
                         }
-                        className="text-[11px] underline text-amber-300"
+                        className="text-xs underline"
+                        style={{ color: 'var(--warning)' }}
                       >
                         非 ${manual.tickSize} 刻度，點此對齊至 {formatPriceUsd(sym, ensureBuyLowStrike(manual.effTarget, manual.spot, manual.tickSize, sym))}
                       </button>
@@ -2181,6 +2200,16 @@ export default function DualInvestmentPanel({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 text-xs">
+            {batchTwapCandidates.length > 0 && (
+              <button
+                type="button"
+                onClick={handleBatchSettleTwap}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-bold transition hover:opacity-90"
+                style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
+              >
+                <Zap className="w-3.5 h-3.5" /> 一鍵依 TWAP 結算全部 ({batchTwapCandidates.length})
+              </button>
+            )}
             <div className="flex rounded-xl p-0.5 cws-elevated">
               {[
                 { id: 'all', label: `全部 (${dualState.records.length})` },
@@ -2312,23 +2341,23 @@ export default function DualInvestmentPanel({
                         {rec.settlementTime || rec.nodeLabel || `${rec.dateKey} 16:00 CST`}
                       </span>
                       {rec.migratedFrom8h && (
-                        <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-500/20 text-slate-300 border border-slate-500/30">
+                        <span className="px-1.5 py-0.5 rounded text-[11px] font-semibold cws-badge-neutral">
                           8H 遷移
                         </span>
                       )}
                       {isOpen && (
-                        <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/35">
+                        <span className="px-2 py-0.5 rounded-full text-[11px] font-bold cws-badge-warn">
                           進行中
                         </span>
                       )}
                       {isOpen && bufferPct !== null && (
                         <span
-                          className={`px-2 py-0.5 rounded-full text-[11px] font-num font-semibold border ${
+                          className={`px-2 py-0.5 rounded-full text-[11px] font-num font-semibold ${
                             bufferPct <= 0
-                              ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                              ? 'cws-badge-neg'
                               : bufferPct < 1.5
-                              ? 'bg-amber-500/15 text-amber-300 border-amber-500/35'
-                              : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
+                              ? 'cws-badge-warn'
+                              : 'cws-badge-pos'
                           }`}
                         >
                           {bufferPct <= 0
@@ -2337,17 +2366,17 @@ export default function DualInvestmentPanel({
                         </span>
                       )}
                       {isInterest && (
-                        <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/35">
+                        <span className="px-2 py-0.5 rounded-full text-[11px] font-bold cws-badge-pos">
                           賺息續滾 USDT
                         </span>
                       )}
                       {isExercised && (
-                        <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-sky-500/20 text-sky-300 border border-sky-500/35">
+                        <span className="px-2 py-0.5 rounded-full text-[11px] font-bold cws-badge-info">
                           行權接幣 {rec.symbol}
                         </span>
                       )}
                       {rec.syncedToPortfolio && (
-                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-400">
+                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold" style={{ color: 'var(--positive)' }}>
                           <CheckCircle2 className="w-3 h-3" /> 已入實盤帳本
                         </span>
                       )}
@@ -2379,7 +2408,7 @@ export default function DualInvestmentPanel({
                     </div>
 
                     {twapVerdict && (
-                      <div className="text-[11px] font-semibold flex items-center gap-1.5" style={{ color: twapVerdict.suggestedOutcome === 'exercised' ? '#38bdf8' : 'var(--positive)' }}>
+                      <div className="text-xs font-semibold flex items-center gap-1.5" style={{ color: twapVerdict.suggestedOutcome === 'exercised' ? 'var(--info)' : 'var(--positive)' }}>
                         <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
                         <span>{twapVerdict.label}（{twapVerdict.candleCount} 根 1m · {twapVerdict.provider}）</span>
                       </div>
@@ -2392,14 +2421,14 @@ export default function DualInvestmentPanel({
                         <button
                           type="button"
                           onClick={() => handleSettleRecord(rec, 'interest')}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/35 hover:opacity-85"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg font-bold cws-badge-pos hover:opacity-85"
                         >
                           <RefreshCw className="w-3 h-3" /> 賺息續滾 USDT
                         </button>
                         <button
                           type="button"
                           onClick={() => handleSettleRecord(rec, 'exercised')}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg font-bold bg-sky-500/20 text-sky-300 border border-sky-500/35 hover:opacity-85"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg font-bold cws-badge-info hover:opacity-85"
                         >
                           <Coins className="w-3 h-3" /> 行權接幣 {rec.symbol}
                         </button>

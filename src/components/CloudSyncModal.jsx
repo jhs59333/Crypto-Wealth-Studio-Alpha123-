@@ -285,8 +285,8 @@ export default function CloudSyncModal({ isOpen, onClose, syncState, onSyncSucce
   const cfg = readGistConfig();
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-3 sm:p-4 backdrop-blur-sm">
-      <div className="cws-panel rounded-2xl w-full max-w-lg max-h-[92vh] overflow-y-auto p-4 sm:p-5 space-y-4 shadow-2xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-3 sm:p-4 backdrop-blur-sm">
+      <div className="cws-panel rounded-2xl w-full max-w-lg max-h-[92vh] overflow-y-auto p-5 space-y-4 shadow-2xl">
         <div className="flex items-center justify-between border-b pb-3" style={{ borderColor: 'var(--border-subtle)' }}>
           <div className="flex items-center gap-2">
             <Cloud className="w-5 h-5" style={{ color: 'var(--accent)' }} />
@@ -353,7 +353,7 @@ export default function CloudSyncModal({ isOpen, onClose, syncState, onSyncSucce
             </div>
             <div className="flex items-center gap-1.5">
               {cfg.gistId && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-400">
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold cws-badge-pos">
                   <CheckCircle2 className="w-3.5 h-3.5" /> 已綁定
                 </span>
               )}
@@ -464,7 +464,7 @@ export default function CloudSyncModal({ isOpen, onClose, syncState, onSyncSucce
                   className="px-2.5 py-2 rounded-xl cws-elevated hover:opacity-80 shrink-0"
                   title="複製 Gist ID"
                 >
-                  {copiedId ? <CheckCircle2 className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
+                  {copiedId ? <CheckCircle2 className="w-4 h-4" style={{ color: 'var(--positive)' }} /> : <Copy className="w-4 h-4" />}
                 </button>
               )}
             </div>
@@ -536,12 +536,12 @@ export default function CloudSyncModal({ isOpen, onClose, syncState, onSyncSucce
 
         {feedback && (
           <div
-            className={`rounded-xl p-3 text-xs border ${
+            className={`rounded-xl p-3 text-xs sm:text-sm ${
               feedback.type === 'error'
-                ? 'bg-rose-500/10 text-rose-300 border-rose-500/30'
+                ? 'cws-badge-neg'
                 : feedback.type === 'success'
-                ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
-                : 'bg-sky-500/10 text-sky-300 border-sky-500/30'
+                ? 'cws-badge-pos'
+                : 'cws-badge-info'
             }`}
           >
             {feedback.text}

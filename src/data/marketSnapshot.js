@@ -5,15 +5,15 @@
 
 export const SNAPSHOT_META = {
   version: 'v17.0',
-  updatedAt: '2026-12-06 02:20 (UTC+8)',
+  updatedAt: '2026-12-06 09:05 (UTC+8)',
   baselineDate: '2026/12/06',
   bearMarketDay: 426,
 };
 
 export const BINANCE_ALPHA_UPCOMING = {
-  checkedAt: '2026-12-05 09:05 (UTC+8)',
+  checkedAt: '2026-12-06 09:05 (UTC+8)',
   statusNote:
-    '今日 (2026-12-05) 未查獲 Binance 官方公告或公開索引的新幣上線／突發 Alpha Box 空投領取排程（確切台灣時間與積分門檻：Insufficient Data；alpha123.uk 即時排程須於 App 內核對）。已核實最新活動節點（UTC+8）：1) 新公告：Stable (STABLE) Alpha 交易競賽（12/04 公告，總獎池等值 $200,000／5,000,000 STABLE，每期買入量前 2,000 名均分 2,500 STABLE），第一期 12/04 21:00–12/11 21:00、第二期 12/11 21:00–12/19 02:00；2) 昨日空投參考：12/04 18:00 曾開啟 Alpha Box 盲盒先到先得空投，起始門檻 250 分（領取扣 15 分，未搶完每 5 分鐘降 5 分，獎池分普通 80% / 稀有 15% / 超稀有 5%）；3) 進行中：River (RIVER) 二期至 12/08 21:00；Doppler Finance (XDP) 一期至 12/09 21:00（二期 12/09 21:00–12/16 21:00）；Concrete (CT) 二期 12/04 21:00–12/11 21:00；Pieverse (PIEVERSE) 二期已於 12/04 21:00 截止（預計 12/18 開放領取）。',
+    '今日 (2026-12-06 週日) 未查獲 Binance 官方公告或公開索引的新幣上線／突發 Alpha Box 空投領取排程（確切台灣時間與積分門檻：Insufficient Data；alpha123.uk 即時排程須於 App 內核對）。已核實進行中活動節點（UTC+8）：1) Stable (STABLE) Alpha 交易競賽（12/04 公告，總獎池等值 $200,000，每期買入量前 2,000 名均分 5,000,000 STABLE 約 2,500 STABLE，採 Early Bird 與 Rising Trader 1.2x 加成）：第一期 12/04 21:00–12/11 21:00（13:00 UTC）、第二期 12/11 21:00–12/18 21:00（官方 13:00 UTC；部分彙整註記至 12/19 02:00）；2) Doppler Finance (XDP) 交易競賽：一期 12/02 21:00–12/09 21:00（總獎池等值 $200,000，前 2,000 名均分 7,694,000 XDP；二期 12/09 21:00–12/16 21:00）；3) River (RIVER) 二期至 12/08 21:00；Concrete (CT) 二期 12/04 21:00–12/11 21:00；Pieverse (PIEVERSE) 二期已於 12/04 21:00 截止（預計 12/18 開放領取）。近期 Alpha Box 先到先得空投門檻參考區間約 240–250+ 分（領取扣 15 分，未搶完定時降分）。',
   items: [],
 };
 
@@ -25,8 +25,8 @@ export const COINS_CONFIG = [
     exchange: 'Binance',
     group: '主流定投組',
     decimals: 2,
-    fallbackPrice: 41600,
-    fallbackChange24h: -17.08,
+    fallbackPrice: 43209,
+    fallbackChange24h: -2.97,
   },
   {
     symbol: 'ETH',
@@ -35,8 +35,8 @@ export const COINS_CONFIG = [
     exchange: 'Binance',
     group: '主流定投組',
     decimals: 2,
-    fallbackPrice: 1391.44,
-    fallbackChange24h: -13.73,
+    fallbackPrice: 1335,
+    fallbackChange24h: -3.97,
   },
   {
     symbol: 'ADA',
@@ -45,8 +45,8 @@ export const COINS_CONFIG = [
     exchange: 'Binance',
     group: '主流定投組',
     decimals: 4,
-    fallbackPrice: 0.1168,
-    fallbackChange24h: -17.57,
+    fallbackPrice: 0.121,
+    fallbackChange24h: -4.98,
   },
   {
     symbol: 'ONDO',
@@ -55,8 +55,8 @@ export const COINS_CONFIG = [
     exchange: 'OKX',
     group: 'RWA 鐵三角',
     decimals: 4,
-    fallbackPrice: 0.2187,
-    fallbackChange24h: -18.55,
+    fallbackPrice: 0.217,
+    fallbackChange24h: -4.11,
   },
   {
     symbol: 'HBAR',
@@ -65,8 +65,8 @@ export const COINS_CONFIG = [
     exchange: 'OKX',
     group: 'RWA 鐵三角',
     decimals: 4,
-    fallbackPrice: 0.0431,
-    fallbackChange24h: -15.0,
+    fallbackPrice: 0.047,
+    fallbackChange24h: -14.0,
   },
   {
     symbol: 'LINK',
@@ -76,7 +76,7 @@ export const COINS_CONFIG = [
     group: 'RWA 鐵三角',
     decimals: 2,
     fallbackPrice: 7.34,
-    fallbackChange24h: -15.28,
+    fallbackChange24h: -1.6,
   },
 ];
 
@@ -114,7 +114,7 @@ export const RADAR_EVENTS = [
     title: '12/9 FOMC 利率決議與點陣圖',
     targetIso: '2026-12-10T03:00:00+08:00',
     level: '最高級央行事件',
-    note: '11 月 NFP 爆冷 -6K 後 US 10Y 小幅回落至 5.022%、DXY 報 104.95，惟加密受量子恐慌重挫（BTC 破 $44k / ETH 測 $1,391），決議前嚴守零槓桿與深水接針紀律。',
+    note: '11 月 NFP 爆冷 -6K 後 US 10Y 報 5.022%、DXY 報 104.95；週末量子恐慌餘波下 BTC 曾觸 $41,600 後彈回 ~$43,209、ETH 下測 ~$1,335（已破 $1,360 深水線），FOMC 前嚴守零槓桿與雙幣宏觀鎖定紀律。',
   },
   {
     id: 'us-cpi-nov',
@@ -295,22 +295,22 @@ export const FALLBACK_CROSS_MARKET_NEWS = [
     category: 'crypto',
     categoryLabel: '🪙 加密 ETF',
     source: 'Farside / SoSoValue',
-    publishedAt: '2026-12-05 08:30',
+    publishedAt: '2026-12-06 08:30',
     tickers: ['$IBIT', '$FBTC', '$ETHA'],
     sentiment: '偏空',
-    title: '12/3 美國現貨 BTC ETF 錄得單日淨流出 -$715.6M（IBIT -$420.4M、FBTC -$203.6M、GBTC -$59.4M；僅 MSBT +$4.5M），ETH ETF 流出 -$155.3M（ETHA -$101.2M）；12/4 初值分歧（BITB -$10.5M、GBTC -$11.3M、ARKB +$6.7M、MSBT +$4.3M，IBIT/FBTC 終值：Insufficient Data）',
-    transmission: '機構於 12/3 大幅贖回與本輪現貨暴跌形成負反饋，待下週一確認 12/4 ETF 完整流向。',
+    title: '12/4 美國現貨 ETF 終值確認續流出：BTC ETF 單日淨流出 -$535.7M（IBIT -$528.4M、GBTC -$11.3M、BITB -$10.5M、ARKB +$6.7M、BTC Mini +$4.3M、FBTC $0.0M），單週累計流出約 $1.8B；ETH ETF 流出 -$70.0M（ETHA -$63.7M、FETH -$6.3M）連續 14 個交易日淨流出',
+    transmission: '機構連兩日合計逾 $1.25B 淨贖回（12/3 -$715.6M + 12/4 -$535.7M）壓抑週末現貨流動性，靜待下週一美股開盤後 12/7 流向變化。',
   },
   {
     id: 'news-5',
     category: 'crypto',
     categoryLabel: '🪙 加密 ETF',
     source: 'Binance / OKX / DeFiLlama',
-    publishedAt: '2026-12-05 09:00',
+    publishedAt: '2026-12-06 09:00',
     tickers: ['$BTC', '$ETH', '$USDT'],
     sentiment: '偏空',
-    title: '後量子加密恐慌連鎖去槓桿擴大：全網連日爆倉達 $2B–$3.6B+，BTC 跌破 $44,000 關口報 $43,987.11 (-17.08%)、ETH 下測 $1,391.44 (-13.73%，逼近 $1,360 第一槍深水單)，恐懼貪婪指數報 9（極度恐慌），USDT 供給降至 $172.35B',
-    transmission: '熊市進入第 425 天；雙帳戶嚴守零槓桿與分層深水限價單，BTC/ETH 距目標僅餘微幅缺口，靜待 $1,360 / $1,160 深水接針與每日 $6.07 定投執行。',
+    title: '量子安全恐慌與去槓桿餘波：兩日全網爆倉突破 $7B+、總市值跌破 $2T（約 $1.65T–$1.86T），BTC 週末一度下探 $41,600（跌破鏈上已實現價格 ~$52,000）後回穩 ~$43,209 (-2.97%)，ETH 下測 ~$1,335 (-3.97%) 使 USDT 市值 ~$172.35B 短暫超車 ETH 成第二大加密資產；Alternative.me 恐懼貪婪指數維持 9（極度恐慌）',
+    transmission: '熊市進入第 426 天；BTC 已完成 $41,600 現貨補齊達 100% 目標倉位，ETH 下破 $1,360 進入第一槍深水接針觀察區，雙帳戶續守零槓桿與每日 $6.07 定投紀律。',
   },
 ];
 

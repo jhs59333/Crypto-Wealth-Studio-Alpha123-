@@ -44,8 +44,8 @@ import {
 import { triggerTestAlphaAnnouncementAlert } from '../utils/alphaAnnouncementMonitor';
 
 const THEME_OPTIONS = [
-  { id: 'cyber', label: '深色', icon: Moon },
-  { id: 'paper', label: '淺色', icon: Sun },
+  { id: 'cyber', label: '柔暗護眼', icon: Moon },
+  { id: 'paper', label: '暖紙護眼', icon: Sun },
 ];
 
 const CONDITION_LABELS = {
@@ -86,15 +86,15 @@ function CorridorBar({ symbol, price, config }) {
           </span>
         </div>
         {hitLow ? (
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 animate-pulse">
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold cws-badge-pos">
             <AlertTriangle className="w-3 h-3" /> 觸及深水接針線
           </span>
         ) : hitHigh ? (
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/20 text-amber-400 border border-amber-500/40 animate-pulse">
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold cws-badge-warn">
             <AlertTriangle className="w-3 h-3" /> 觸及右側止踏空線
           </span>
         ) : (
-          <span className="text-[11px] font-num" style={{ color: 'var(--text-secondary)' }}>
+          <span className="text-xs font-num" style={{ color: 'var(--text-secondary)' }}>
             走廊位置 {clampedPct.toFixed(1)}%
           </span>
         )}
@@ -132,10 +132,11 @@ function CorridorBar({ symbol, price, config }) {
 export default function HeaderAndRadar({
   theme,
   setTheme,
+  fontScale = 'normal',
+  setFontScale,
   privacyMode,
   setPrivacyMode,
   prices,
-  priceFlashes,
   streamStatus,
   isPaused,
   onTogglePause,
@@ -153,8 +154,15 @@ export default function HeaderAndRadar({
   onUpdateCurrencyPrefs,
 }) {
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const [mobileRadarOpen, setMobileRadarOpen] = useState(false);
+  const [radarExpanded, setRadarExpanded] = useState(() => {
+    try {
+      return localStorage.getItem('cws_v17_header_radar_open') === 'true';
+    } catch {
+      return false;
+    }
+  });
   const [isAlertModalOpen, setIsAlertModalOpen] = useState(false);
+  const [corridorError, setCorridorError] = useState('');
   const [isRatePopoverOpen, setIsRatePopoverOpen] = useState(false);
   const [manualRateDraft, setManualRateDraft] = useState('');
   const [fxBusy, setFxBusy] = useState(false);
@@ -273,7 +281,6 @@ export default function HeaderAndRadar({
   };
 
   const handleSaveAlertSettings = () => {
-    onUpdateAlertConfig?.(alertDraft);
     const currPortfolio = readPortfolioState();
     const nextCorridors = {};
     for (const sym of ['BTC', 'ETH']) {
@@ -281,18 +288,20 @@ export default function HeaderAndRadar({
       const draft = corridorDraft?.[sym] || {};
       const low = Number(draft.low);
       const high = Number(draft.high);
-      if (Number.isFinite(low) && Number.isFinite(high) && low > 0 && low < high) {
-        nextCorridors[sym] = {
-          ...def,
-          low,
-          high,
-          lowLabel: `$${low.toLocaleString('en-US')} 接針線`,
-          highLabel: `$${high.toLocaleString('en-US')} 止踏空線`,
-        };
-      } else {
-        nextCorridors[sym] = def;
+      if (!Number.isFinite(low) || !Number.isFinite(high) || low <= 0 || low >= high) {
+        setCorridorError(`${sym} 走廊低位線必須大於 0 且小於高位線。`);
+        return;
       }
+      nextCorridors[sym] = {
+        ...def,
+        low,
+        high,
+        lowLabel: `$${low.toLocaleString('en-US')} 接針線`,
+        highLabel: `$${high.toLocaleString('en-US')} 止踏空線`,
+      };
     }
+    setCorridorError('');
+    onUpdateAlertConfig?.(alertDraft);
     savePortfolioState({
       ...currPortfolio,
       corridorThresholds: nextCorridors,
@@ -322,20 +331,10 @@ export default function HeaderAndRadar({
                   Crypto Wealth Studio × Alpha123
                 </h1>
                 <span
-                  className="text-[11px] font-semibold px-2 py-0.5 rounded-full"
+                  className="text-xs font-semibold px-2 py-0.5 rounded-full"
                   style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
                 >
-                  {SNAPSHOT_META.version} 旗艦整合版
-                </span>
-                <span
-                  className="hidden sm:inline-flex items-center gap-1 font-num text-[10px] font-bold tracking-wider px-2 py-0.5 rounded border"
-                  style={{
-                    borderColor: 'var(--border-strong)',
-                    color: 'var(--positive)',
-                    backgroundColor: 'rgba(0, 245, 160, 0.08)',
-                  }}
-                >
-                  HUD // ONLINE
+                  {SNAPSHOT_META.version}
                 </span>
               </div>
               <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
@@ -349,7 +348,7 @@ export default function HeaderAndRadar({
             <div className="cws-card rounded-xl px-2.5 py-1.5 flex items-center gap-2 text-xs">
               <span className="inline-flex items-center gap-1.5 font-medium">
                 <Radio
-                  className={`w-3.5 h-3.5 ${streamStatus.mode === 'ws' && !isPaused ? 'animate-pulse text-emerald-400' : ''}`}
+                  className="w-3.5 h-3.5"
                   style={{ color: isPaused ? 'var(--text-muted)' : streamStatus.mode === 'ws' ? 'var(--positive)' : 'var(--warning)' }}
                 />
                 <span>{isPaused ? '已暫停' : streamStatus.label}</span>
@@ -394,7 +393,7 @@ export default function HeaderAndRadar({
                     key={opt.id}
                     type="button"
                     onClick={() => setTheme(opt.id)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium transition"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium transition whitespace-nowrap"
                     style={
                       active
                         ? { backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }
@@ -408,13 +407,28 @@ export default function HeaderAndRadar({
               })}
             </div>
 
-            {/* USD / TWD Toggle + Inline Rate Popover */}
-            <div className="relative cws-card rounded-xl p-1 flex items-center gap-1 text-xs">
+            {/* Eye-care Font Scale Toggle */}
+            <button
+              type="button"
+              onClick={() => setFontScale?.((s) => (s === 'large' ? 'normal' : 'large'))}
+              title="切換護眼大字模式（放大整體字級 +12.5%）"
+              className="px-2.5 py-1.5 rounded-xl text-xs font-semibold border transition whitespace-nowrap"
+              style={
+                fontScale === 'large'
+                  ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)', borderColor: 'var(--border-strong)' }
+                  : { backgroundColor: 'var(--bg-card)', color: 'var(--text-secondary)', borderColor: 'var(--border-subtle)' }
+              }
+            >
+              {fontScale === 'large' ? 'A+ 大字中' : 'A+ 護眼大字'}
+            </button>
+
+            {/* USD / TWD Toggle + Anchored Popover */}
+            <div className="relative cws-card rounded-xl p-1 flex items-center gap-1 text-xs shrink-0">
               <button
                 type="button"
                 onClick={handleToggleCurrency}
                 title="切換資產淨值與損益顯示幣別（掛單限價維持 USDT）"
-                className="px-2.5 py-1 rounded-lg font-num font-bold transition"
+                className="px-2.5 py-1 rounded-lg font-num font-bold transition whitespace-nowrap"
                 style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
               >
                 {isTwd ? 'NT$ TWD' : '$ USD'}
@@ -426,14 +440,14 @@ export default function HeaderAndRadar({
                   setIsRatePopoverOpen((v) => !v);
                 }}
                 title="調整 USD/TWD 匯率或自動更新"
-                className="px-2 py-1 rounded-lg font-num text-[11px] hover:opacity-80"
+                className="px-2 py-1 rounded-lg font-num text-xs hover:opacity-80 whitespace-nowrap"
                 style={{ color: 'var(--text-muted)' }}
               >
                 1U≈{fxRate.toFixed(2)}
               </button>
 
               {isRatePopoverOpen && (
-                <div className="absolute right-0 top-full mt-2 w-60 cws-panel rounded-xl p-3 space-y-2 shadow-xl z-40 border" style={{ borderColor: 'var(--border-strong)' }}>
+                <div className="fixed sm:absolute left-4 right-4 sm:left-auto sm:right-0 top-24 sm:top-full sm:mt-2 sm:w-64 cws-panel rounded-xl p-3 space-y-2 shadow-xl z-50 border" style={{ borderColor: 'var(--border-strong)' }}>
                   <div className="flex items-center justify-between">
                     <span className="font-bold text-xs">USD / TWD 匯率設定</span>
                     <button type="button" onClick={() => setIsRatePopoverOpen(false)}>
@@ -481,10 +495,12 @@ export default function HeaderAndRadar({
               type="button"
               onClick={onOpenSyncModal}
               title="設定或執行 GitHub 私人 Gist 雲端同步與本機單檔備份"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition"
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition whitespace-nowrap ${
+                syncState?.status === 'error' ? 'cws-badge-neg' : ''
+              }`}
               style={
                 syncState?.status === 'error'
-                  ? { backgroundColor: 'rgba(251, 113, 133, 0.14)', color: 'var(--negative)', borderColor: 'var(--negative)' }
+                  ? undefined
                   : syncState?.status === 'synced'
                   ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)', borderColor: 'var(--border-strong)' }
                   : { backgroundColor: 'var(--bg-card)', color: 'var(--text-primary)', borderColor: 'var(--border-strong)' }
@@ -506,6 +522,7 @@ export default function HeaderAndRadar({
               onClick={() => {
                 setAlertDraft(alertConfig || {});
                 setCorridorDraft(readPortfolioState().corridorThresholds || createDefaultCorridorThresholds());
+                setCorridorError('');
                 setAlertHistory(readAlertHistory());
                 setTestAlertStatus('');
                 setIsAlertModalOpen(true);
@@ -539,41 +556,67 @@ export default function HeaderAndRadar({
           </div>
         </div>
 
-        {/* Mobile Compact Ticker & Radar Toggle */}
-        <div className="lg:hidden">
+        {/* Compact 1-Row Live Summary Bar + Toggle (All viewports, eliminates vertical bloat) */}
+        <div className="cws-card rounded-xl px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm">
+          <div className="flex flex-wrap items-center gap-3 font-num">
+            <span>
+              <strong>BTC</strong> ${btcPrice.toLocaleString('en-US', { maximumFractionDigits: 0 })}{' '}
+              <span style={{ color: btcChg >= 0 ? 'var(--positive)' : 'var(--negative)' }}>
+                {btcChg >= 0 ? '+' : ''}{Number(btcChg).toFixed(2)}%
+              </span>
+            </span>
+            <span style={{ color: 'var(--border-strong)' }}>|</span>
+            <span>
+              <strong>ETH</strong> ${ethPrice.toLocaleString('en-US', { maximumFractionDigits: 0 })}{' '}
+              <span style={{ color: ethChg >= 0 ? 'var(--positive)' : 'var(--negative)' }}>
+                {ethChg >= 0 ? '+' : ''}{Number(ethChg).toFixed(2)}%
+              </span>
+            </span>
+            <span style={{ color: 'var(--border-strong)' }}>|</span>
+            <span className="text-xs" style={{ color: 'var(--text-muted)' }}>ETH/BTC {ethBtcRatio.toFixed(4)}</span>
+            {nextRadarEvent && (
+              <>
+                <span className="hidden md:inline" style={{ color: 'var(--border-strong)' }}>|</span>
+                <span
+                  title={nextRadarEvent.note}
+                  className="hidden md:inline-flex items-center gap-1.5 text-xs"
+                  style={{ color: 'var(--text-secondary)' }}
+                >
+                  <Clock className="w-3.5 h-3.5" style={{ color: 'var(--warning)' }} />
+                  <span className="truncate max-w-[260px]">{nextRadarEvent.title}</span>
+                  <span className="font-bold" style={{ color: 'var(--accent)' }}>
+                    {formatCountdown(nextRadarEvent.targetIso, nowMs)}
+                  </span>
+                </span>
+              </>
+            )}
+          </div>
           <button
             type="button"
-            onClick={() => setMobileRadarOpen((v) => !v)}
-            className="w-full cws-card rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-xs"
+            onClick={() => {
+              setRadarExpanded((v) => {
+                const next = !v;
+                try {
+                  localStorage.setItem('cws_v17_header_radar_open', String(next));
+                } catch {
+                  // ignore
+                }
+                return next;
+              });
+            }}
+            className="inline-flex items-center gap-1 shrink-0 text-xs font-semibold px-2.5 py-1 rounded-lg cws-elevated"
+            style={{ color: 'var(--accent)' }}
           >
-            <div className="flex items-center gap-3 overflow-x-auto whitespace-nowrap font-num">
-              <span>
-                <strong>BTC</strong> ${btcPrice.toLocaleString('en-US', { maximumFractionDigits: 0 })}{' '}
-                <span style={{ color: btcChg >= 0 ? 'var(--positive)' : 'var(--negative)' }}>
-                  {btcChg >= 0 ? '+' : ''}{Number(btcChg).toFixed(2)}%
-                </span>
-              </span>
-              <span style={{ color: 'var(--border-strong)' }}>|</span>
-              <span>
-                <strong>ETH</strong> ${ethPrice.toLocaleString('en-US', { maximumFractionDigits: 0 })}{' '}
-                <span style={{ color: ethChg >= 0 ? 'var(--positive)' : 'var(--negative)' }}>
-                  {ethChg >= 0 ? '+' : ''}{Number(ethChg).toFixed(2)}%
-                </span>
-              </span>
-              <span style={{ color: 'var(--border-strong)' }}>|</span>
-              <span style={{ color: 'var(--text-muted)' }}>ETH/BTC {ethBtcRatio.toFixed(4)}</span>
-            </div>
-            <span className="inline-flex items-center gap-1 shrink-0 font-semibold" style={{ color: 'var(--accent)' }}>
-              <span>{mobileRadarOpen ? '收合報價雷達' : '6幣・雷達'}</span>
-              {mobileRadarOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-            </span>
+            <span>{radarExpanded ? '收合 6 幣與走廊' : '展開 6 幣與走廊'}</span>
+            {radarExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
           </button>
         </div>
 
-        {/* Row 2 & 3: 6-Coin Live Ticker + Tactical Radar */}
-        <div className={`${mobileRadarOpen ? 'block' : 'hidden'} lg:block space-y-3`}>
-          {/* Row 2: 6-Coin 1s Live Ticker + 24h Range Strip */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+        {/* Row 2 & 3: Collapsible 6-Coin Ticker Grid + Tactical Radar */}
+        {radarExpanded && (
+        <div className="space-y-3">
+          {/* Row 2: 6-Coin Live Ticker + 24h Range Strip (Calm, zero border-strobing) */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
             {COINS_CONFIG.map((coin) => {
               const live = prices[coin.symbol] || {
                 price: coin.fallbackPrice,
@@ -582,7 +625,6 @@ export default function HeaderAndRadar({
                 low24h: null,
                 source: 'baseline',
               };
-              const flash = priceFlashes[coin.symbol];
               const isUp = live.change24h >= 0;
               const hasRange =
                 Number.isFinite(live.high24h) &&
@@ -595,21 +637,14 @@ export default function HeaderAndRadar({
               return (
                 <div
                   key={coin.symbol}
-                  className="cws-card rounded-xl px-3 py-2 flex flex-col gap-1.5 transition-colors duration-300"
-                  style={
-                    flash === 'up'
-                      ? { borderColor: 'var(--positive)', backgroundColor: 'rgba(52, 211, 153, 0.08)' }
-                      : flash === 'down'
-                      ? { borderColor: 'var(--negative)', backgroundColor: 'rgba(251, 113, 133, 0.08)' }
-                      : undefined
-                  }
+                  className="cws-card rounded-xl px-3 py-2.5 flex flex-col gap-1.5"
                 >
                   <div className="flex items-center justify-between">
                     <div>
                       <div className="flex items-center gap-1.5">
                         <span className="font-bold text-xs">{coin.symbol}</span>
                         <span
-                          className="text-[10px] px-1.5 py-0.2 rounded font-medium"
+                          className="text-[11px] px-1.5 py-0.2 rounded font-medium"
                           style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-muted)' }}
                         >
                           {coin.exchange}
@@ -630,7 +665,7 @@ export default function HeaderAndRadar({
                         {isUp ? '+' : ''}
                         {Number(live.change24h).toFixed(2)}%
                       </div>
-                      <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                      <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
                         {coin.symbol === 'ETH'
                           ? `Ratio ${ethBtcRatio.toFixed(4)}`
                           : coin.group}
@@ -645,7 +680,7 @@ export default function HeaderAndRadar({
                           style={{ width: `${rangePct}%`, backgroundColor: 'var(--accent)' }}
                         />
                       </div>
-                      <div className="flex justify-between font-num text-[9px]" style={{ color: 'var(--text-muted)' }}>
+                      <div className="flex justify-between font-num text-[11px]" style={{ color: 'var(--text-muted)' }}>
                         <span>L ${live.low24h.toLocaleString('en-US', { maximumFractionDigits: coin.decimals })}</span>
                         <span>H ${live.high24h.toLocaleString('en-US', { maximumFractionDigits: coin.decimals })}</span>
                       </div>
@@ -661,14 +696,11 @@ export default function HeaderAndRadar({
             {nextRadarEvent && (
               <div
                 title={nextRadarEvent.note}
-                className="cws-panel rounded-xl px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                className="cws-panel rounded-xl px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
               >
                 <div className="flex items-center gap-2 min-w-0">
                   <Clock className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--warning)' }} />
-                  <span
-                    className="text-[10px] font-semibold px-1.5 py-0.5 rounded shrink-0"
-                    style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--warning)' }}
-                  >
+                  <span className="text-xs font-semibold px-1.5 py-0.5 rounded shrink-0 cws-badge-warn">
                     {nextRadarEvent.level}
                   </span>
                   <span className="font-medium truncate">{nextRadarEvent.title}</span>
@@ -693,6 +725,7 @@ export default function HeaderAndRadar({
             </div>
           </div>
         </div>
+        )}
 
         {/* Row 4: Main Tabs */}
         <nav className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
@@ -729,7 +762,7 @@ export default function HeaderAndRadar({
 
       {/* Price, Custom Rules & Corridor Alert Settings Modal */}
       {isAlertModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-3 sm:p-4 backdrop-blur-sm">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-3 sm:p-4 backdrop-blur-sm">
           <div className="cws-panel rounded-2xl w-full max-w-xl max-h-[90vh] overflow-y-auto p-5 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between pb-2 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
               <h3 className="text-base font-bold flex items-center gap-2">
@@ -946,7 +979,7 @@ export default function HeaderAndRadar({
                     />
                   </label>
                   <label className="space-y-0.5">
-                    <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>ETH 高位線</span>
+                    <span className="text-xs" style={{ color: 'var(--text-muted)' }}>ETH 高位線</span>
                     <input
                       type="number"
                       value={corridorDraft?.ETH?.high ?? 1830}
@@ -957,6 +990,11 @@ export default function HeaderAndRadar({
                     />
                   </label>
                 </div>
+                {corridorError && (
+                  <div className="text-xs font-semibold pt-1" style={{ color: 'var(--negative)' }}>
+                    {corridorError}
+                  </div>
+                )}
               </div>
 
               {/* Custom 6-Coin Alert Rules */}

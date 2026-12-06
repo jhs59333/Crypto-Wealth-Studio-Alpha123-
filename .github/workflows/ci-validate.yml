@@ -1,0 +1,41 @@
+name: CI Validate & Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run unit & SSR tests
+        run: |
+          node --test scripts/test-dual-invest-engine.mjs
+          node --test scripts/test-wolfy-wave.mjs
+          node --test scripts/test-alpha-announcements.mjs
+          node --test scripts/test-autopilot-engine.mjs
+
+      - name: Syntax-check API handlers
+        run: |
+          for f in api/*.js; do
+            node --check "$f"
+          done
+
+      - name: Validate snapshot & build production bundle
+        run: |
+          npm run validate
+          npm run build
