@@ -748,15 +748,41 @@ function isEthDeepWaterLineFilled(linePrice, ethSpot, portfolio) {
 }
 
 function resolveEthDeepWaterTarget(ethSpot, portfolio) {
-  if (!isEthDeepWaterLineFilled(1558, ethSpot, portfolio) && ethSpot > 1558) {
-    return { line: 1558, tick: 1555, label: '$1,555（對齊 $1,558 第一槍）' };
+  const filledMap = portfolio?.realFilledOrderIds || {};
+  const orders = Array.isArray(portfolio?.deepWaterOrders) ? portfolio.deepWaterOrders : [];
+  const ethOrders = orders.filter(
+    (order) => order && String(order.symbol || '').toUpperCase() === 'ETH' && Number(order.limitPrice) > 0
+  );
+
+  // Dynamically derive the highest active unfilled ETH deep-water anchor below live spot
+  const activeBelowSpot = ethOrders
+    .filter((order) => !filledMap[order.id] && Number(order.limitPrice) < ethSpot)
+    .sort((a, b) => Number(b.limitPrice) - Number(a.limitPrice));
+
+  if (activeBelowSpot.length > 0) {
+    const bestOrder = activeBelowSpot[0];
+    const line = Number(bestOrder.limitPrice);
+    const tick = ensureBuyLowStrike(line, ethSpot, ETH_STRIKE_TICK, 'ETH');
+    return {
+      line,
+      tick,
+      label: bestOrder.label ? `${fmtUsdText('ETH', tick)}（對齊 ${bestOrder.label}）` : `${fmtUsdText('ETH', tick)} 深水掛單`,
+    };
   }
-  if (!isEthDeepWaterLineFilled(1360, ethSpot, portfolio) && ethSpot > 1360) {
-    return { line: 1360, tick: 1360, label: '$1,360 第二槍' };
+
+  // Fallback for synthetic/legacy test portfolios without explicit deepWaterOrders
+  if (ethOrders.length === 0) {
+    if (!isEthDeepWaterLineFilled(1558, ethSpot, portfolio) && ethSpot > 1558) {
+      return { line: 1558, tick: 1555, label: '$1,555（對齊 $1,558 第一槍）' };
+    }
+    if (!isEthDeepWaterLineFilled(1360, ethSpot, portfolio) && ethSpot > 1360) {
+      return { line: 1360, tick: 1360, label: '$1,360 第二槍' };
+    }
+    if (!isEthDeepWaterLineFilled(1160, ethSpot, portfolio) && ethSpot > 1160) {
+      return { line: 1160, tick: 1160, label: '$1,160 第三槍' };
+    }
   }
-  if (!isEthDeepWaterLineFilled(1160, ethSpot, portfolio) && ethSpot > 1160) {
-    return { line: 1160, tick: 1160, label: '$1,160 第三槍' };
-  }
+
   const fallbackTick = ensureBuyLowStrike(ethSpot * 0.95, ethSpot, ETH_STRIKE_TICK, 'ETH');
   return {
     line: fallbackTick,

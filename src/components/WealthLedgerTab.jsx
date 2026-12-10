@@ -1139,29 +1139,50 @@ export default function WealthLedgerTab({
       totalWeight: 100,
     });
 
-    if (!res || res.unchanged) {
+    const usePerExchange = res && res.exchangeWeights && res.exchangeWeights.binance && res.exchangeWeights.okx;
+    const isUnchanged = usePerExchange ? res.exchangeUnchanged : (!res || res.unchanged);
+    const feedbackChanges = usePerExchange && Array.isArray(res.exchangeChanges)
+      ? res.exchangeChanges
+      : Array.isArray(res?.changes)
+      ? res.changes
+      : [];
+
+    if (!res || isUnchanged) {
       setDcaAdjustFeedback({
         unchanged: true,
         prevDcaWeights: null,
-        changes: Array.isArray(res?.changes) ? res.changes : [],
+        changes: feedbackChanges,
         totalGapUsd: Number(res?.totalGapUsd || 0),
-        message: '目前 6 幣皆已達標或無正低配缺口，定投權重維持不變（僅補倉不觸發賣出）。',
+        message: '目前各交易所低配幣種權重已對齊缺口（或皆已達標），維持原配比（僅補倉不觸發賣出）。',
       });
       return;
     }
 
-    const nextDcaWeights = {
-      binance: {
-        BTC: Number(res.nextWeights?.BTC ?? 0),
-        ETH: Number(res.nextWeights?.ETH ?? 0),
-        ADA: Number(res.nextWeights?.ADA ?? 0),
-      },
-      okx: {
-        ONDO: Number(res.nextWeights?.ONDO ?? 0),
-        HBAR: Number(res.nextWeights?.HBAR ?? 0),
-        LINK: Number(res.nextWeights?.LINK ?? 0),
-      },
-    };
+    const nextDcaWeights = usePerExchange
+      ? {
+          binance: {
+            BTC: Number(res.exchangeWeights.binance.BTC ?? 0),
+            ETH: Number(res.exchangeWeights.binance.ETH ?? 0),
+            ADA: Number(res.exchangeWeights.binance.ADA ?? 0),
+          },
+          okx: {
+            ONDO: Number(res.exchangeWeights.okx.ONDO ?? 0),
+            HBAR: Number(res.exchangeWeights.okx.HBAR ?? 0),
+            LINK: Number(res.exchangeWeights.okx.LINK ?? 0),
+          },
+        }
+      : {
+          binance: {
+            BTC: Number(res.nextWeights?.BTC ?? 0),
+            ETH: Number(res.nextWeights?.ETH ?? 0),
+            ADA: Number(res.nextWeights?.ADA ?? 0),
+          },
+          okx: {
+            ONDO: Number(res.nextWeights?.ONDO ?? 0),
+            HBAR: Number(res.nextWeights?.HBAR ?? 0),
+            LINK: Number(res.nextWeights?.LINK ?? 0),
+          },
+        };
 
     commitPortfolio((prev) => ({
       ...prev,
@@ -1171,9 +1192,9 @@ export default function WealthLedgerTab({
     setDcaAdjustFeedback({
       unchanged: false,
       prevDcaWeights,
-      changes: Array.isArray(res.changes) ? res.changes : [],
+      changes: feedbackChanges,
       totalGapUsd: Number(res.totalGapUsd || 0),
-      message: '已依低配缺口微調 6 幣定投權重（僅加碼低配幣種，高於目標者權重設 0%）。',
+      message: '已依「幣安／OKX 各自低配缺口」微調雙線定投權重（各自合計 100%，僅買不賣）。',
     });
   };
 

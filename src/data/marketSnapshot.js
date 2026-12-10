@@ -3,11 +3,29 @@
  * 核心策略參數、即時 API 備援快照與近戰事件節點
  */
 
+export const BEAR_CYCLE_PEAK_ISO = '2025-10-06';
+
+/**
+ * Computes integer bear-market day count elapsed in UTC+8 since 2025-10-06 ATH.
+ * Verified baseline: 2026-12-10 => Day 430.
+ */
+export function computeBearMarketDay(nowMs = Date.now()) {
+  const safeMs = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const taipeiNow = new Date(safeMs + 8 * 3600_000);
+  const taipeiMidnightUtc = Date.UTC(
+    taipeiNow.getUTCFullYear(),
+    taipeiNow.getUTCMonth(),
+    taipeiNow.getUTCDate()
+  );
+  const peakMidnightUtc = Date.UTC(2025, 9, 6);
+  return Math.max(1, Math.floor((taipeiMidnightUtc - peakMidnightUtc) / 86400_000));
+}
+
 export const SNAPSHOT_META = {
   version: 'v17.0',
   updatedAt: '2026-12-10 09:05 (UTC+8)',
   baselineDate: '2026/12/10',
-  bearMarketDay: 430,
+  bearMarketDay: computeBearMarketDay(),
 };
 
 export const BINANCE_ALPHA_UPCOMING = {
@@ -143,6 +161,55 @@ export const RADAR_EVENTS = [
     targetIso: '2026-12-18T21:00:00+08:00',
     level: 'Alpha 競賽與發獎節點',
     note: 'STABLE 二期於 12/18 21:00 結算；Pieverse (PIEVERSE) 二期獎勵預計於 12/18 開放領取。',
+  },
+  {
+    id: 'us-ppi-nov',
+    title: '美國 11 月 PPI 生產者物價指數',
+    targetIso: '2026-12-15T21:30:00+08:00',
+    level: '一級通膨催化劑 (Tier-1)',
+    note: '12/15 21:30 UTC+8 (08:30 AM ET) 公布美國 11 月 PPI，嚴守雙幣投資 Tier-1 宏觀鎖倉紀律。',
+  },
+  {
+    id: 'us-pce-nov',
+    title: '美國 11 月 PCE 個人消費支出物價指數',
+    targetIso: '2026-12-23T21:30:00+08:00',
+    level: '一級聯準會通膨指標 (Tier-1)',
+    note: '12/23 21:30 UTC+8 (08:30 AM ET) 公布 Fed 最重視的 Core PCE 通膨數據。',
+  },
+  {
+    id: 'us-nfp-dec',
+    title: '美國 12 月非農就業報告 (NFP) 與失業率',
+    targetIso: '2027-01-08T21:30:00+08:00',
+    level: '一級就業報告 (Tier-1)',
+    note: '2027 開年首份非農報告（01/08 21:30 UTC+8），密切牽動 1 月 FOMC 利率定價。',
+  },
+  {
+    id: 'us-cpi-dec',
+    title: '美國 12 月 CPI 消費者物價指數',
+    targetIso: '2027-01-13T21:30:00+08:00',
+    level: '一級通膨催化劑 (Tier-1)',
+    note: '01/13 21:30 UTC+8 (08:30 AM ET) 公布美國 12 月 CPI。',
+  },
+  {
+    id: 'us-ppi-dec',
+    title: '美國 12 月 PPI 生產者物價指數',
+    targetIso: '2027-01-14T21:30:00+08:00',
+    level: '一級通膨催化劑 (Tier-1)',
+    note: '01/14 21:30 UTC+8 (08:30 AM ET) 公布美國 12 月 PPI。',
+  },
+  {
+    id: 'fomc-2027-01',
+    title: '美國 FOMC 利率決議（2027 首次會議）',
+    targetIso: '2027-01-28T03:00:00+08:00',
+    level: '最高級央行事件 (Tier-1)',
+    note: '01/28 03:00 UTC+8 (01/27 14:00 ET) 公布利率決議與 Powell 記者會。',
+  },
+  {
+    id: 'us-pce-dec',
+    title: '美國 12 月 PCE 物價指數',
+    targetIso: '2027-01-28T21:30:00+08:00',
+    level: '一級聯準會通膨指標 (Tier-1)',
+    note: '01/28 21:30 UTC+8 (08:30 AM ET) 公布美國 12 月 PCE。',
   },
 ];
 
@@ -389,7 +456,7 @@ export const ETF_AND_ONCHAIN = {
   fearGreedIndex: 5,
   fearGreedLabel: '極度恐慌 (Extreme Fear)',
   usdtSupply: '$171.8B',
-  bearMarketDay: 430,
+  bearMarketDay: SNAPSHOT_META.bearMarketDay,
   bearCycleTotalAvgDays: 450,
 };
 

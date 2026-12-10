@@ -9,6 +9,7 @@ import {
   Coins,
   Gift,
   Layers,
+  Scale,
   Target,
   X,
   Zap,
@@ -23,6 +24,7 @@ const SEVERITY_BADGE = {
 const KIND_BADGE = {
   macro_calendar_stale: 'cws-badge-warn',
   alpha_airdrop_new: 'cws-badge-pos',
+  allocation_drift: 'cws-badge-info',
 };
 
 const KIND_ICON = {
@@ -35,6 +37,7 @@ const KIND_ICON = {
   dual_golden_window: Layers,
   alpha_checkin_pending: CheckCircle2,
   macro_calendar_stale: CalendarClock,
+  allocation_drift: Scale,
 };
 
 export default function DailyAutopilotBar({

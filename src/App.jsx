@@ -1,12 +1,12 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { BellRing, Coins, ExternalLink, Gift, LayoutDashboard, LineChart, Wallet, Waves, X } from 'lucide-react';
 import HeaderAndRadar from './components/HeaderAndRadar';
 import OverviewTab from './components/OverviewTab';
-import WealthLedgerTab from './components/WealthLedgerTab';
-import MarketStructureTab from './components/MarketStructureTab';
-import AlphaLedgerTab from './components/AlphaLedgerTab';
-import WolfyWaveTab from './components/WolfyWaveTab';
-import CloudSyncModal from './components/CloudSyncModal';
+const WealthLedgerTab = lazy(() => import('./components/WealthLedgerTab'));
+const MarketStructureTab = lazy(() => import('./components/MarketStructureTab'));
+const AlphaLedgerTab = lazy(() => import('./components/AlphaLedgerTab'));
+const WolfyWaveTab = lazy(() => import('./components/WolfyWaveTab'));
+const CloudSyncModal = lazy(() => import('./components/CloudSyncModal'));
 import { COINS_CONFIG, RADAR_EVENTS } from './data/marketSnapshot';
 import {
   readPortfolioState,
@@ -400,7 +400,9 @@ export default function App() {
           res.action === 'pulled'
             ? `已拉取 ${timeLabel}`
             : res.action === 'pushed'
-            ? `已上傳 ${timeLabel}`
+            ? res.merged
+              ? `已合併同步 ${timeLabel}`
+              : `已上傳 ${timeLabel}`
             : `已同步 ${timeLabel}`,
       });
     } catch {
@@ -773,6 +775,8 @@ export default function App() {
     localStorage.removeItem('cws_v17_derivatives_all_cache');
     localStorage.removeItem('cws_v17_derivatives_all_at');
     localStorage.removeItem('cws_v17_klines_cache');
+    localStorage.removeItem('cws_v17_klines_cache_v2');
+    localStorage.removeItem('cws_v17_wolfy_wave_cache');
     const fresh = {};
     for (const c of COINS_CONFIG) {
       fresh[c.symbol] = {
@@ -1329,61 +1333,73 @@ export default function App() {
             />
           )}
           {activeTab === 'wealth' && (
-            <WealthLedgerTab
-              prices={prices}
-              privacyMode={privacyMode}
-              currencyPrefs={currencyPrefs}
-              sellPrefill={wealthSellPrefill}
-              onClearSellPrefill={() => setWealthSellPrefill(null)}
-            />
+            <Suspense fallback={<div className="cws-panel rounded-2xl p-6 text-sm" style={{ color: 'var(--text-muted)' }}>載入資產與止盈模組中...</div>}>
+              <WealthLedgerTab
+                prices={prices}
+                privacyMode={privacyMode}
+                currencyPrefs={currencyPrefs}
+                sellPrefill={wealthSellPrefill}
+                onClearSellPrefill={() => setWealthSellPrefill(null)}
+              />
+            </Suspense>
           )}
           {activeTab === 'market' && (
-            <MarketStructureTab
-              prices={prices}
-              privacyMode={privacyMode}
-              currencyPrefs={currencyPrefs}
-              onJumpToOverview={() => setActiveTab('overview')}
-            />
+            <Suspense fallback={<div className="cws-panel rounded-2xl p-6 text-sm" style={{ color: 'var(--text-muted)' }}>載入技術結構與 ETF 模組中...</div>}>
+              <MarketStructureTab
+                prices={prices}
+                privacyMode={privacyMode}
+                currencyPrefs={currencyPrefs}
+                onJumpToOverview={() => setActiveTab('overview')}
+              />
+            </Suspense>
           )}
           {activeTab === 'alpha' && (
-            <AlphaLedgerTab
-              privacyMode={privacyMode}
-              syncState={syncState}
-              onOpenSyncModal={() => setIsSyncModalOpen(true)}
-              currencyPrefs={currencyPrefs}
-              alertConfig={alertConfig}
-              onOpenAlertSettings={() => setOpenAlertModalTick((t) => t + 1)}
-              onTriggerAlphaBanner={setAlphaAlertBanner}
-              claimPrefill={alphaClaimPrefill}
-              onConsumeClaimPrefill={() => setAlphaClaimPrefill(null)}
-            />
+            <Suspense fallback={<div className="cws-panel rounded-2xl p-6 text-sm" style={{ color: 'var(--text-muted)' }}>載入 Alpha 記帳本模組中...</div>}>
+              <AlphaLedgerTab
+                privacyMode={privacyMode}
+                syncState={syncState}
+                onOpenSyncModal={() => setIsSyncModalOpen(true)}
+                currencyPrefs={currencyPrefs}
+                alertConfig={alertConfig}
+                onOpenAlertSettings={() => setOpenAlertModalTick((t) => t + 1)}
+                onTriggerAlphaBanner={setAlphaAlertBanner}
+                claimPrefill={alphaClaimPrefill}
+                onConsumeClaimPrefill={() => setAlphaClaimPrefill(null)}
+              />
+            </Suspense>
           )}
           {activeTab === 'wolfy' && (
-            <WolfyWaveTab
-              prices={prices}
-              privacyMode={privacyMode}
-              currencyPrefs={currencyPrefs}
-            />
+            <Suspense fallback={<div className="cws-panel rounded-2xl p-6 text-sm" style={{ color: 'var(--text-muted)' }}>載入狼波週期模組中...</div>}>
+              <WolfyWaveTab
+                prices={prices}
+                privacyMode={privacyMode}
+                currencyPrefs={currencyPrefs}
+              />
+            </Suspense>
           )}
         </TabErrorBoundary>
       </main>
 
-      <CloudSyncModal
-        isOpen={isSyncModalOpen}
-        onClose={() => setIsSyncModalOpen(false)}
-        syncState={syncState}
-        onSyncSuccess={(dir) => {
-          const timeLabel = new Date().toLocaleTimeString('zh-TW', {
-            hour: '2-digit',
-            minute: '2-digit',
-            hour12: false,
-          });
-          setSyncState({
-            status: 'synced',
-            label: dir === 'downloaded' ? `已拉取 ${timeLabel}` : `已同步 ${timeLabel}`,
-          });
-        }}
-      />
+      {isSyncModalOpen && (
+        <Suspense fallback={null}>
+          <CloudSyncModal
+            isOpen={isSyncModalOpen}
+            onClose={() => setIsSyncModalOpen(false)}
+            syncState={syncState}
+            onSyncSuccess={(dir) => {
+              const timeLabel = new Date().toLocaleTimeString('zh-TW', {
+                hour: '2-digit',
+                minute: '2-digit',
+                hour12: false,
+              });
+              setSyncState({
+                status: 'synced',
+                label: dir === 'downloaded' ? `已拉取 ${timeLabel}` : `已同步 ${timeLabel}`,
+              });
+            }}
+          />
+        </Suspense>
+      )}
 
       <footer className="border-t py-3 text-center text-xs" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
         Crypto Wealth Studio × Alpha123 (v17 旗艦整合版) ｜ 嚴守 Evidence First 與深水掛單紀律 ｜ 本地資料持久化前綴 <code className="font-num">cws_v17_*</code>

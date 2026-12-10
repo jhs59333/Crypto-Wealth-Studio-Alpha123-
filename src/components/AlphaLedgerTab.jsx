@@ -343,6 +343,15 @@ function buildDemoEntries(year, month1Based) {
   return entries;
 }
 
+function UtcResetCountdown() {
+  const [tickNow, setTickNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setTickNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return <strong style={{ color: 'var(--accent)' }}>{formatUtcResetCountdown(tickNow)}</strong>;
+}
+
 export default function AlphaLedgerTab({
   privacyMode,
   syncState,
@@ -354,16 +363,21 @@ export default function AlphaLedgerTab({
   claimPrefill = null,
   onConsumeClaimPrefill,
 }) {
-  const [nowMs, setNowMs] = useState(() => Date.now());
   const [useUtcCutoff, setUseUtcCutoff] = useState(() => {
     const saved = localStorage.getItem(ALPHA_UTC_CUTOFF_KEY);
     return saved === null ? true : saved === 'true';
   });
+  const [todayKey, setTodayKey] = useState(() => getCurrentDateKey(Date.now(), useUtcCutoff));
 
   useEffect(() => {
-    const timer = setInterval(() => setNowMs(Date.now()), 1000);
+    const syncKey = () => {
+      const next = getCurrentDateKey(Date.now(), useUtcCutoff);
+      setTodayKey((prev) => (prev === next ? prev : next));
+    };
+    syncKey();
+    const timer = setInterval(syncKey, 30000);
     return () => clearInterval(timer);
-  }, []);
+  }, [useUtcCutoff]);
 
   const utcMountedRef = useRef(false);
   useEffect(() => {
@@ -378,8 +392,6 @@ export default function AlphaLedgerTab({
       utcMountedRef.current = true;
     }
   }, [useUtcCutoff]);
-
-  const todayKey = getCurrentDateKey(nowMs, useUtcCutoff);
 
   const [accounts, setAccounts] = useState(() => {
     try {
@@ -1334,7 +1346,7 @@ export default function AlphaLedgerTab({
           >
             <Clock className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
             <span style={{ color: 'var(--text-muted)' }}>08:00 截單倒數</span>
-            <strong style={{ color: 'var(--accent)' }}>{formatUtcResetCountdown(nowMs)}</strong>
+            <UtcResetCountdown />
           </div>
           <label
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl cws-elevated cursor-pointer"

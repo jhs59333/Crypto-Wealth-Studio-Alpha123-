@@ -284,6 +284,56 @@ export function buildDailyAutopilotActions({
     });
   }
 
+  // 6-coin allocation drift / underweight gap advisory
+  const defaultTargets = { BTC: 40, ETH: 25, ADA: 10, ONDO: 9, HBAR: 8, LINK: 8 };
+  const targets = portfolio?.targetAllocation && typeof portfolio.targetAllocation === 'object'
+    ? { ...defaultTargets, ...portfolio.targetAllocation }
+    : defaultTargets;
+  const coinValuations = {};
+  let totalSpotValuation = 0;
+  for (const c of COINS_CONFIG) {
+    const sym = c.symbol;
+    const held = Math.max(0, Number(portfolio?.positions?.[sym]?.held || 0));
+    const px = Number(prices?.[sym]?.price || c.fallbackPrice || 0);
+    const val = held * (px > 0 ? px : 0);
+    coinValuations[sym] = val;
+    totalSpotValuation += val;
+  }
+  if (totalSpotValuation > 0) {
+    const underweight = COINS_CONFIG.map((c) => {
+      const sym = c.symbol;
+      const targetPct = Math.max(0, Number(targets[sym] ?? 0));
+      const actualPct = (coinValuations[sym] / totalSpotValuation) * 100;
+      return {
+        symbol: sym,
+        exchange: c.exchange,
+        targetPct,
+        actualPct,
+        driftPct: Number((targetPct - actualPct).toFixed(1)),
+      };
+    })
+      .filter((x) => x.driftPct >= 4)
+      .sort((a, b) => b.driftPct - a.driftPct);
+
+    if (underweight.length > 0) {
+      const topList = underweight.slice(0, 3);
+      const topSyms = topList.map((x) => x.symbol).join(' / ');
+      const topLeader = topList[0];
+      actions.push({
+        id: `allocation-drift-${todayKey}`,
+        kind: 'allocation_drift',
+        severity: 'low',
+        title: `低配缺口提醒：${topSyms} 低於目標配置`,
+        detail: privacyMode
+          ? `${topSyms} 目前佔比低於目標 ≥4%，建議前往依各交易所缺口微調雙線定投權重（僅買不賣）`
+          : `${topLeader.symbol}（${topLeader.exchange}）實際 ${topLeader.actualPct.toFixed(1)}% vs 目標 ${topLeader.targetPct.toFixed(0)}%（低配 ${topLeader.driftPct.toFixed(1)}%），建議前往依各交易所缺口微調定投權重`,
+        actionLabel: '前往微調定投權重',
+        tab: 'wealth',
+        payload: { underweight },
+      });
+    }
+  }
+
   return actions;
 }
 

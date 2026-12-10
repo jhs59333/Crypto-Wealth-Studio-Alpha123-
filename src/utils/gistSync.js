@@ -363,6 +363,121 @@ export async function inspectSyncGist(token, gistId) {
   };
 }
 
+export function mergeSyncPayloads(localPayload, cloudPayload) {
+  const localMs = parseTimestampMs(localPayload?.updatedAt);
+  const cloudMs = parseTimestampMs(cloudPayload?.updatedAt);
+  const preferLocal = localMs >= cloudMs;
+  const primary = preferLocal ? (localPayload?.data || {}) : (cloudPayload?.data || {});
+  const secondary = preferLocal ? (cloudPayload?.data || {}) : (localPayload?.data || {});
+
+  const mergedData = { ...secondary, ...primary };
+
+  // 1. Idempotent ID-based merge for Dual Invest records (prefer settled over open, then newer settledAt/openedAt)
+  const localDi = localPayload?.data?.cws_v17_dual_invest;
+  const cloudDi = cloudPayload?.data?.cws_v17_dual_invest;
+  if (localDi || cloudDi) {
+    const primaryDi = preferLocal ? (localDi || {}) : (cloudDi || {});
+    const secondaryDi = preferLocal ? (cloudDi || {}) : (localDi || {});
+    const recMap = new Map();
+    const ingestDual = (records) => {
+      for (const r of Array.isArray(records) ? records : []) {
+        if (!r || !r.id) continue;
+        const prev = recMap.get(r.id);
+        if (!prev) {
+          recMap.set(r.id, r);
+          continue;
+        }
+        const prevSettled = prev.outcome && prev.outcome !== 'open';
+        const currSettled = r.outcome && r.outcome !== 'open';
+        if (currSettled && !prevSettled) {
+          recMap.set(r.id, r);
+        } else if (currSettled === prevSettled) {
+          const prevTs = parseTimestampMs(prev.settledAt || prev.openedAt || prev.createdAt);
+          const currTs = parseTimestampMs(r.settledAt || r.openedAt || r.createdAt);
+          if (currTs > prevTs) recMap.set(r.id, r);
+        }
+      }
+    };
+    ingestDual(secondaryDi.records);
+    ingestDual(primaryDi.records);
+
+    mergedData.cws_v17_dual_invest = normalizeDualInvestState({
+      ...secondaryDi,
+      ...primaryDi,
+      records: Array.from(recMap.values()),
+    });
+  }
+
+  // 2. Idempotent ID-based union for Portfolio tradeHistory (keeping primary balances & positions)
+  const localPort = localPayload?.data?.cws_v17_portfolio_state;
+  const cloudPort = cloudPayload?.data?.cws_v17_portfolio_state;
+  if (localPort || cloudPort) {
+    const primaryPort = preferLocal ? (localPort || {}) : (cloudPort || {});
+    const secondaryPort = preferLocal ? (cloudPort || {}) : (localPort || {});
+    const tradeMap = new Map();
+    for (const t of Array.isArray(secondaryPort.tradeHistory) ? secondaryPort.tradeHistory : []) {
+      if (t?.id) tradeMap.set(t.id, t);
+    }
+    for (const t of Array.isArray(primaryPort.tradeHistory) ? primaryPort.tradeHistory : []) {
+      if (t?.id) tradeMap.set(t.id, t);
+    }
+    const mergedHistory = Array.from(tradeMap.values()).sort((a, b) => {
+      const tb = parseTimestampMs(b?.timestamp || b?.dateKey);
+      const ta = parseTimestampMs(a?.timestamp || a?.dateKey);
+      return tb - ta;
+    });
+    mergedData.cws_v17_portfolio_state = {
+      ...secondaryPort,
+      ...primaryPort,
+      realFilledOrderIds: {
+        ...(secondaryPort.realFilledOrderIds || {}),
+        ...(primaryPort.realFilledOrderIds || {}),
+      },
+      tradeHistory: mergedHistory,
+    };
+  }
+
+  // 3. Per-account & per-dateKey union for Alpha accounts (preserve mobile + desktop daily check-ins)
+  const localAlpha = Array.isArray(localPayload?.data?.cws_v17_alpha_accounts)
+    ? localPayload.data.cws_v17_alpha_accounts
+    : [];
+  const cloudAlpha = Array.isArray(cloudPayload?.data?.cws_v17_alpha_accounts)
+    ? cloudPayload.data.cws_v17_alpha_accounts
+    : [];
+  if (localAlpha.length > 0 || cloudAlpha.length > 0) {
+    const priAlpha = preferLocal ? localAlpha : cloudAlpha;
+    const secAlpha = preferLocal ? cloudAlpha : localAlpha;
+    const accMap = new Map();
+    for (const acc of secAlpha) {
+      if (!acc?.id) continue;
+      accMap.set(acc.id, { ...acc, entries: { ...(acc.entries || {}) } });
+    }
+    for (const acc of priAlpha) {
+      if (!acc?.id) continue;
+      const existing = accMap.get(acc.id);
+      if (!existing) {
+        accMap.set(acc.id, { ...acc, entries: { ...(acc.entries || {}) } });
+      } else {
+        accMap.set(acc.id, {
+          ...existing,
+          ...acc,
+          entries: {
+            ...(existing.entries || {}),
+            ...(acc.entries || {}),
+          },
+        });
+      }
+    }
+    mergedData.cws_v17_alpha_accounts = Array.from(accMap.values());
+  }
+
+  return {
+    schemaVersion: primary?.schemaVersion || 'cws_v17_sync_1',
+    updatedAt: new Date(Math.max(localMs, cloudMs, Date.now())).toISOString(),
+    data: mergedData,
+  };
+}
+
 export async function smartSyncWithGist(token, gistId) {
   const cleanId = (gistId || '').trim();
   if (!cleanId) return { action: 'skipped' };
@@ -406,8 +521,38 @@ export async function smartSyncWithGist(token, gistId) {
     return { action: 'pushed', updatedAt: localPayload.updatedAt };
   }
 
-  // If this device has never modified local data (or Alpha is empty while cloud has data), pull cloud
-  if ((localMs === 0 && cloudCount > 0) || (localCount === 0 && cloudCount > 0) || cloudMs > localMs + 1000) {
+  // First sync on a fresh device
+  if ((localMs === 0 && cloudCount > 0) || (localCount === 0 && cloudCount > 0)) {
+    applyCloudSyncData(cloudPayload);
+    saveGistConfig({
+      lastSyncedAt: new Date().toISOString(),
+      lastSyncDirection: 'download',
+    });
+    return { action: 'pulled', updatedAt: cloudPayload.updatedAt };
+  }
+
+  // Concurrent multi-device edits: idempotently merge before saving & pushing instead of coarse overwrite
+  if (localMs > 0 && cloudMs > 0 && Math.abs(localMs - cloudMs) > 1000) {
+    const merged = mergeSyncPayloads(localPayload, cloudPayload);
+    applyCloudSyncData(merged);
+    await githubGistRequest(`/gists/${cleanId}`, token, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        files: {
+          [GIST_FILENAME]: {
+            content: JSON.stringify(merged, null, 2),
+          },
+        },
+      }),
+    });
+    saveGistConfig({
+      lastSyncedAt: new Date().toISOString(),
+      lastSyncDirection: 'upload',
+    });
+    return { action: 'pushed', merged: true, updatedAt: merged.updatedAt };
+  }
+
+  if (cloudMs > localMs + 1000) {
     applyCloudSyncData(cloudPayload);
     saveGistConfig({
       lastSyncedAt: new Date().toISOString(),

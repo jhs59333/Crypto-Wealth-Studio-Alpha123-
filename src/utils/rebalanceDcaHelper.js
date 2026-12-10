@@ -1,4 +1,6 @@
-const COCKPIT_SYMBOLS = ['BTC', 'ETH', 'ADA', 'ONDO', 'HBAR', 'LINK'];
+const BINANCE_SYMBOLS = ['BTC', 'ETH', 'ADA'];
+const OKX_SYMBOLS = ['ONDO', 'HBAR', 'LINK'];
+const COCKPIT_SYMBOLS = [...BINANCE_SYMBOLS, ...OKX_SYMBOLS];
 
 const DEFAULT_FALLBACK_WEIGHTS = {
   BTC: 40,
@@ -7,6 +9,18 @@ const DEFAULT_FALLBACK_WEIGHTS = {
   ONDO: 9,
   HBAR: 8,
   LINK: 8,
+};
+
+const DEFAULT_BINANCE_WEIGHTS = {
+  BTC: 50,
+  ETH: 35,
+  ADA: 15,
+};
+
+const DEFAULT_OKX_WEIGHTS = {
+  ONDO: 34,
+  HBAR: 33,
+  LINK: 33,
 };
 
 function extractFlatWeights(currentWeights) {
@@ -37,16 +51,16 @@ function extractFlatWeights(currentWeights) {
  * Largest-remainder (Hamilton) integer apportionment summing strictly to targetTotal.
  * Zero-score coins strictly receive 0 weight.
  */
-function apportionLargestRemainder(scoresBySym, targetTotal) {
+function apportionLargestRemainder(scoresBySym, targetTotal, symbols = COCKPIT_SYMBOLS) {
   const totalInt = Math.max(0, Math.round(Number(targetTotal) || 0));
   const result = {};
-  for (const sym of COCKPIT_SYMBOLS) {
+  for (const sym of symbols) {
     result[sym] = 0;
   }
   if (totalInt <= 0) return result;
 
   let scoreSum = 0;
-  for (const sym of COCKPIT_SYMBOLS) {
+  for (const sym of symbols) {
     const s = Math.max(0, Number(scoresBySym[sym]) || 0);
     scoreSum += s;
   }
@@ -54,8 +68,8 @@ function apportionLargestRemainder(scoresBySym, targetTotal) {
 
   const entries = [];
   let baseSum = 0;
-  for (let i = 0; i < COCKPIT_SYMBOLS.length; i += 1) {
-    const sym = COCKPIT_SYMBOLS[i];
+  for (let i = 0; i < symbols.length; i += 1) {
+    const sym = symbols[i];
     const score = Math.max(0, Number(scoresBySym[sym]) || 0);
     const exact = (score / scoreSum) * totalInt;
     const base = Math.floor(exact);
@@ -188,7 +202,7 @@ export function computeGapAdjustedDcaWeights({
   const allZeroGaps = totalScore <= 0;
   const nextWeights = allZeroGaps
     ? { ...normalizedOldWeights }
-    : apportionLargestRemainder(scoreBySym, safeTotalWeight);
+    : apportionLargestRemainder(scoreBySym, safeTotalWeight, COCKPIT_SYMBOLS);
 
   let anyChanged = false;
   const changes = COCKPIT_SYMBOLS.map((sym) => {
@@ -205,9 +219,52 @@ export function computeGapAdjustedDcaWeights({
     };
   });
 
+  // Per-exchange independent normalization (Binance 3 coins -> 100%, OKX 3 coins -> 100%)
+  const buildExchangeSlice = (exchangeKey, symbols, defaultSlice) => {
+    const oldSubSum = symbols.reduce((sum, sym) => sum + rawOldWeights[sym], 0);
+    const oldNorm = apportionLargestRemainder(
+      oldSubSum > 0 ? rawOldWeights : defaultSlice,
+      100,
+      symbols
+    );
+    const subScoreSum = symbols.reduce((sum, sym) => sum + Math.max(0, Number(scoreBySym[sym]) || 0), 0);
+    const nextNorm =
+      subScoreSum <= 0
+        ? { ...oldNorm }
+        : apportionLargestRemainder(scoreBySym, 100, symbols);
+    const subChanges = symbols.map((sym) => {
+      const oldW = oldNorm[sym];
+      const newW = nextNorm[sym];
+      return {
+        exchange: exchangeKey,
+        symbol: sym,
+        oldWeight: oldW,
+        newWeight: newW,
+        delta: newW - oldW,
+        gapUsd: gapUsdBySym[sym],
+      };
+    });
+    const subChanged = subChanges.some((c) => c.delta !== 0);
+    return { oldNorm, nextNorm, subChanges, subChanged, subUnchanged: subScoreSum <= 0 };
+  };
+
+  const binSlice = buildExchangeSlice('Binance', BINANCE_SYMBOLS, DEFAULT_BINANCE_WEIGHTS);
+  const okxSlice = buildExchangeSlice('OKX', OKX_SYMBOLS, DEFAULT_OKX_WEIGHTS);
+  const exchangeWeights = {
+    binance: binSlice.nextNorm,
+    okx: okxSlice.nextNorm,
+  };
+  const exchangeChanges = [...binSlice.subChanges, ...okxSlice.subChanges];
+  const exchangeUnchanged =
+    (binSlice.subUnchanged && okxSlice.subUnchanged) ||
+    (!binSlice.subChanged && !okxSlice.subChanged);
+
   return {
     nextWeights,
     changes,
+    exchangeWeights,
+    exchangeChanges,
+    exchangeUnchanged,
     totalGapUsd: Number(totalGapUsdRaw.toFixed(2)),
     unchanged: allZeroGaps || !anyChanged,
   };
