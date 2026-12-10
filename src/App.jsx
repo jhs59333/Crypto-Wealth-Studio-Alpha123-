@@ -986,6 +986,7 @@ export default function App() {
         nowMs,
         ethUseDeepWater: Boolean(auto.ethUseDeepWater),
         allowTier1DeepOverride: Boolean(auto.allowTier1DeepOverride),
+        allowLowGapDeepOverride: Boolean(auto.allowLowGapDeepOverride),
         openRecords: openDualRecords,
         allRecords: allDualRecords,
         customAprs: {

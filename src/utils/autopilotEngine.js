@@ -215,6 +215,7 @@ export function buildDailyAutopilotActions({
       nowMs: safeNow,
       ethUseDeepWater: Boolean(dualState?.autoDecision?.ethUseDeepWater),
       allowTier1DeepOverride: Boolean(dualState?.autoDecision?.allowTier1DeepOverride),
+      allowLowGapDeepOverride: Boolean(dualState?.autoDecision?.allowLowGapDeepOverride),
       openRecords,
       allRecords: records,
     });

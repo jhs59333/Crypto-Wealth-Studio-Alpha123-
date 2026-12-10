@@ -53,6 +53,7 @@ import {
   TENOR_DAYS,
   TIER_META,
   applyDualSettlementToPortfolio,
+  buildBuyLowExecutionTicket,
   claimNotificationSlot,
   computeDailyDualDecision,
   computeMinFairApr,
@@ -422,6 +423,7 @@ export default function DualInvestmentPanel({
         nowMs: hasNowOverride ? effectiveNowMs : minuteBucket * 60000,
         ethUseDeepWater: Boolean(dualState.autoDecision?.ethUseDeepWater),
         allowTier1DeepOverride: Boolean(dualState.autoDecision?.allowTier1DeepOverride),
+        allowLowGapDeepOverride: Boolean(dualState.autoDecision?.allowLowGapDeepOverride),
         customAprs,
         marketSignals,
         openRecords,
@@ -436,6 +438,7 @@ export default function DualInvestmentPanel({
       minuteBucket,
       dualState.autoDecision?.ethUseDeepWater,
       dualState.autoDecision?.allowTier1DeepOverride,
+      dualState.autoDecision?.allowLowGapDeepOverride,
       customAprs,
       marketSignals,
       openRecords,
@@ -520,6 +523,10 @@ export default function DualInvestmentPanel({
       (Math.abs(Number(stored?.coins?.BTC?.gapQty ?? -1) - liveAutoDecision.coins.BTC.gapQty) > 1e-7 ||
         Math.abs(Number(stored?.coins?.ETH?.gapQty ?? -1) - liveAutoDecision.coins.ETH.gapQty) > 1e-7);
     const regimeChanged = stored && stored.regimeId !== liveAutoDecision.regimeId;
+    const overrideChanged =
+      stored &&
+      (Boolean(stored.allowLowGapDeepOverride) !== liveAutoDecision.allowLowGapDeepOverride ||
+        Boolean(stored.allowTier1DeepOverride) !== liveAutoDecision.allowTier1DeepOverride);
     const nextWarnChanged =
       stored &&
       (stored?.nextRoundMacroWarning?.id || '') !== (liveAutoDecision?.nextRoundMacroWarning?.id || '');
@@ -555,6 +562,7 @@ export default function DualInvestmentPanel({
       !cashDrifted &&
       !gapDrifted &&
       !regimeChanged &&
+      !overrideChanged &&
       !nextWarnChanged &&
       !aprDrifted &&
       !strikeDrifted &&
@@ -573,6 +581,7 @@ export default function DualInvestmentPanel({
       nowMs: evalMs,
       ethUseDeepWater: Boolean(auto.ethUseDeepWater),
       allowTier1DeepOverride: Boolean(auto.allowTier1DeepOverride),
+      allowLowGapDeepOverride: Boolean(auto.allowLowGapDeepOverride),
       customAprs,
       marketSignals,
       openRecords,
@@ -761,6 +770,7 @@ export default function DualInvestmentPanel({
       nowMs: evalMs,
       ethUseDeepWater: Boolean(dualState.autoDecision?.ethUseDeepWater),
       allowTier1DeepOverride: Boolean(dualState.autoDecision?.allowTier1DeepOverride),
+      allowLowGapDeepOverride: Boolean(dualState.autoDecision?.allowLowGapDeepOverride),
       customAprs,
       marketSignals: latestSignals,
       openRecords,
@@ -789,6 +799,7 @@ export default function DualInvestmentPanel({
       nowMs: evalMs,
       ethUseDeepWater: nextOverride,
       allowTier1DeepOverride: Boolean(dualState.autoDecision?.allowTier1DeepOverride),
+      allowLowGapDeepOverride: Boolean(dualState.autoDecision?.allowLowGapDeepOverride),
       customAprs,
       marketSignals,
       openRecords,
@@ -822,6 +833,7 @@ export default function DualInvestmentPanel({
       nowMs: evalMs,
       ethUseDeepWater: Boolean(dualState.autoDecision?.ethUseDeepWater),
       allowTier1DeepOverride: nextOverride,
+      allowLowGapDeepOverride: Boolean(dualState.autoDecision?.allowLowGapDeepOverride),
       customAprs,
       marketSignals,
       openRecords,
@@ -841,6 +853,166 @@ export default function DualInvestmentPanel({
       nextOverride
         ? '已開啟 Tier-1 深水手動覆寫（限 15% 退守深水防線）'
         : '已恢復 Tier-1 重大數據預設 0% NO-TRADE 保護'
+    );
+  };
+
+  const handleToggleLowGapDeepOverride = () => {
+    const nextOverride = !Boolean(dualState.autoDecision?.allowLowGapDeepOverride);
+    const evalMs = hasNowOverride ? effectiveNowMs : Date.now();
+    const curSlot = getDailySettlementSlot(evalMs);
+    const fresh = computeDailyDualDecision({
+      prices,
+      portfolio,
+      radarEvents,
+      nowMs: evalMs,
+      ethUseDeepWater: Boolean(dualState.autoDecision?.ethUseDeepWater),
+      allowTier1DeepOverride: Boolean(dualState.autoDecision?.allowTier1DeepOverride),
+      allowLowGapDeepOverride: nextOverride,
+      customAprs,
+      marketSignals,
+      openRecords,
+      allRecords,
+    });
+    setDualState((prev) => ({
+      ...prev,
+      autoDecision: {
+        ...(prev.autoDecision || {}),
+        allowLowGapDeepOverride: nextOverride,
+        lastEvaluatedSettlementDate: curSlot.cycleDateKey,
+        lastEvaluatedAt: fresh.evaluatedAt,
+        recommendation: fresh,
+      },
+    }));
+    showToast(
+      nextOverride
+        ? '已解鎖「缺口 < 15% 深水防線單檔」（嚴禁近價、仍受接飛刀與總經鎖保護）'
+        : '已恢復「剩餘缺口 < 15% 停開雙幣」保守鎖定'
+    );
+  };
+
+  const handleCopyBuyLowTicket = ({ sym, strikePrice, principalUsd, aprPct, trancheLabel }) => {
+    const rec = activeDecision.coins?.[sym];
+    const settlementLabel = activeDecision.settlementLabel || slotInfo.targetSettlementLabel;
+    const settlementDateKey = activeDecision.settlementDateKey || slotInfo.targetSettlementDateKey;
+    const ticket = buildBuyLowExecutionTicket({
+      sym,
+      strikePrice,
+      principalUsd,
+      aprPct: aprPct ?? rec?.suggestedAprPct ?? DEFAULT_REFERENCE_APR,
+      spot: rec?.spot,
+      settlementLabel,
+      settlementDateKey,
+      trancheLabel,
+      privacyMode,
+    });
+    if (!ticket.ok) {
+      showToast(ticket.error);
+      return;
+    }
+    navigator.clipboard?.writeText(ticket.clipboardText)?.catch(() => {});
+    showToast(
+      privacyMode
+        ? `已複製 ${ticket.symbol} 下單參數（目標 ${formatPriceUsd(ticket.symbol, ticket.strikePrice)} · 本金已遮罩）`
+        : `已複製 ${ticket.symbol} 下單參數（$${ticket.principalUsd.toFixed(2)} U @ ${formatPriceUsd(ticket.symbol, ticket.strikePrice)}）`
+    );
+  };
+
+  const handleQuickOpenBuyLowLeg = ({ sym, strikePrice, principalUsd, aprPct, trancheLabel, role = 'far' }) => {
+    const rec = activeDecision.coins?.[sym];
+    if (!rec) return;
+    if (rec.gapQty <= 0) {
+      showToast(`${sym} 目標底倉已補齊，依紀律不重複開低買單`);
+      return;
+    }
+    if (rec.knifeStatus?.triggered) {
+      showToast(`⛔ ${sym} 接飛刀熔斷觸發中，禁止開立雙幣低買`);
+      return;
+    }
+    if (activeDecision.isCurrentRoundMacroAlert && !activeDecision.allowTier1DeepOverride) {
+      showToast('⛔ Tier-1 總經封鎖期間禁開低買（請先評估是否開啟深水覆寫）');
+      return;
+    }
+
+    const settlementLabel = activeDecision.settlementLabel || slotInfo.targetSettlementLabel;
+    const settlementDateKey = activeDecision.settlementDateKey || slotInfo.targetSettlementDateKey;
+    const nowIso = hasNowOverride
+      ? new Date(effectiveNowMs).toISOString()
+      : new Date().toISOString();
+
+    const ticket = buildBuyLowExecutionTicket({
+      sym,
+      strikePrice,
+      principalUsd,
+      aprPct: aprPct ?? rec.suggestedAprPct,
+      spot: rec.spot,
+      settlementLabel,
+      settlementDateKey,
+      trancheLabel,
+      privacyMode,
+    });
+    if (!ticket.ok) {
+      showToast(ticket.error);
+      return;
+    }
+
+    const existingRecords = Array.isArray(dualState.records) ? dualState.records : [];
+    const alreadyOpenSame = existingRecords.some(
+      (r) =>
+        r.outcome === 'open' &&
+        (r.settlementTime === settlementLabel || r.nodeLabel === settlementLabel) &&
+        r.symbol === sym &&
+        Math.abs(Number(r.principalUsd) - ticket.principalUsd) < 0.01 &&
+        Math.abs(Number(r.targetPrice) - ticket.strikePrice) < 0.01
+    );
+    if (alreadyOpenSame) {
+      showToast(`本輪已存在相同 ${sym} ${formatPriceUsd(sym, ticket.strikePrice)} 進行中紀錄，未重複寫入`);
+      return;
+    }
+
+    setDualState((prev) => {
+      const nextRecords = [...(prev.records || [])];
+      const key = sym.toLowerCase();
+      nextRecords.unshift({
+        id: `di-${sym.toLowerCase()}-${role}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        symbol: sym,
+        trancheRole: role,
+        nodeLabel: settlementLabel,
+        roundLabel: `1 天期 · ${trancheLabel}`,
+        settlementTime: settlementLabel,
+        tenorDays: TENOR_DAYS,
+        migratedFrom8h: false,
+        openedAt: nowIso,
+        settledAt: '',
+        dateKey: settlementDateKey,
+        outcome: 'open',
+        principalUsd: ticket.principalUsd,
+        targetPrice: ticket.strikePrice,
+        aprPct: ticket.aprPct,
+        earnedInterestUsd: ticket.estInterest1d,
+        acquiredQty: ticket.acquiredQty,
+        effectiveEntryPrice: ticket.effectiveEntryPrice,
+        syncedToPortfolio: false,
+        portfolioSyncRefId: null,
+        note: `低買單筆執行 (${trancheLabel} · 結算 ${settlementLabel})`,
+      });
+      return {
+        ...prev,
+        [key]: {
+          ...(prev[key] || createDefaultCoinConfig(sym)),
+          principalMode: 'custom',
+          customPrincipalUsd: String(ticket.principalUsd),
+          tier: rec.isDeepWater || role === 'far' ? 'deepwater' : 'custom',
+          targetPrice: ticket.strikePrice,
+          aprPct: ticket.aprPct,
+        },
+        records: nextRecords.slice(0, RECORDS_CAP),
+      };
+    });
+
+    showToast(
+      privacyMode
+        ? `已執行記錄 ${sym} 雙幣低買（${trancheLabel} @ ${formatPriceUsd(sym, ticket.strikePrice)} · 本金已遮罩）`
+        : `已執行記錄 ${sym} $${ticket.principalUsd.toFixed(2)} U @ ${formatPriceUsd(sym, ticket.strikePrice)}（${trancheLabel}）`
     );
   };
 
@@ -1567,6 +1739,36 @@ export default function DualInvestmentPanel({
           </div>
         )}
 
+        {(activeDecision.hasLowGapUnlockCandidate || activeDecision.allowLowGapDeepOverride) && (
+          <div className="rounded-xl p-3 cws-badge-info flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="space-y-0.5">
+              <div className="font-bold flex items-center gap-1.5">
+                <ShieldCheck className="w-4 h-4 shrink-0" style={{ color: 'var(--accent)' }} />
+                <span>
+                  低缺口深水低買解鎖（剩餘缺口 &lt; 15% 進階模式）
+                </span>
+              </div>
+              <div className="text-[11px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                剩餘缺口 &lt; 15% 預設停開近防低買；手動解鎖後僅開「深水防線單檔」（嚴禁貼價近防、仍受接飛刀熔斷與總經鎖保護）。
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleToggleLowGapDeepOverride}
+              className="px-3 py-1.5 rounded-xl font-bold border transition hover:opacity-90"
+              style={
+                activeDecision.allowLowGapDeepOverride
+                  ? { backgroundColor: 'var(--accent)', borderColor: 'var(--accent)', color: 'var(--accent-contrast)' }
+                  : { backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-strong)', color: 'var(--text-secondary)' }
+              }
+            >
+              {activeDecision.allowLowGapDeepOverride
+                ? '已解鎖深水低買 ➔ 切回保守鎖定'
+                : '手動解鎖深水低買（缺口 <15%）'}
+            </button>
+          </div>
+        )}
+
         <div
           className="rounded-xl px-3.5 py-2.5 text-xs flex flex-wrap items-center justify-between gap-3"
           style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-secondary)' }}
@@ -1852,14 +2054,29 @@ export default function DualInvestmentPanel({
                         </div>
                       </div>
                       {[
-                        { item: refNear, fallbackTitle: '近防收息點位', tone: 'var(--positive)' },
-                        { item: refFar, fallbackTitle: '深防接針點位', tone: 'var(--accent)' },
-                        { item: refDeep, fallbackTitle: '極端深水線', tone: 'var(--text-primary)' },
-                      ].map(({ item, fallbackTitle, tone }, idx) => {
+                        { item: refNear, fallbackTitle: '近防收息點位', tone: 'var(--positive)', isDeepChoice: false },
+                        { item: refFar, fallbackTitle: '深防接針點位', tone: 'var(--accent)', isDeepChoice: true },
+                        { item: refDeep, fallbackTitle: '極端深水線', tone: 'var(--text-primary)', isDeepChoice: true },
+                      ].map(({ item, fallbackTitle, tone, isDeepChoice }, idx) => {
                         const strikeVal = item?.strikePrice ?? rec.strikePrice;
                         const disc = item?.discountPct ?? rec.discountPct;
                         const fair = item?.minFairAprPct ?? rec.minFairAprPct;
                         const title = item?.label || fallbackTitle;
+                        const deployFrac = Math.max(0.15, (activeDecision.deployRatioPct || 25) / 100);
+                        const rawDeepUsd =
+                          rec.gapQty > 0 && strikeVal > 0
+                            ? floor2(rec.gapQty * strikeVal * deployFrac)
+                            : 0;
+                        const capCash = Math.max(0, Number(activeDecision.deployableCashWithDeepWater || 0));
+                        const quickDeepUsd = Math.min(capCash, rawDeepUsd);
+                        const canDirectExecDeep =
+                          isDeepChoice &&
+                          rec.gapQty > 0 &&
+                          !rec.knifeStatus?.triggered &&
+                          (!activeDecision.isCurrentRoundMacroAlert || activeDecision.allowTier1DeepOverride) &&
+                          quickDeepUsd >= MIN_ORDER_USD &&
+                          strikeVal > 0 &&
+                          strikeVal < rec.spot;
                         return (
                           <div key={`${sym}-ref-${idx}`} className="space-y-1">
                             <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
@@ -1871,7 +2088,7 @@ export default function DualInvestmentPanel({
                             <div className="font-num text-[10px]" style={{ color: 'var(--positive)' }}>
                               -{disc.toFixed(2)}% · Fair {fair.toFixed(0)}%
                             </div>
-                            <div className="flex items-center gap-1 pt-0.5">
+                            <div className="flex flex-wrap items-center gap-1 pt-0.5">
                               <button
                                 type="button"
                                 onClick={() => copyStrike(strikeVal)}
@@ -1888,6 +2105,26 @@ export default function DualInvestmentPanel({
                               >
                                 帶入試算
                               </button>
+                              {canDirectExecDeep && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleQuickOpenBuyLowLeg({
+                                      sym,
+                                      strikePrice: strikeVal,
+                                      principalUsd: quickDeepUsd,
+                                      aprPct: rec.suggestedAprPct,
+                                      trancheLabel: title,
+                                      role: 'far',
+                                    })
+                                  }
+                                  className="px-1.5 py-0.5 rounded text-[10px] font-bold hover:opacity-90"
+                                  style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
+                                  title="按缺口上限一鍵記錄此深防低買單"
+                                >
+                                  執行深防
+                                </button>
+                              )}
                             </div>
                           </div>
                         );
@@ -1966,6 +2203,40 @@ export default function DualInvestmentPanel({
                             <span>
                               行權均價 {maskValue(privacyMode, formatPriceUsd(sym, effEntry))} · 理論觸發率 ~{tr.impliedExerciseProbPct.toFixed(1)}% · Fair {tr.minFairAprPct.toFixed(0)}%
                             </span>
+                          </div>
+                          <div className="flex flex-wrap items-center justify-end gap-1.5 pt-1 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleCopyBuyLowTicket({
+                                  sym,
+                                  strikePrice: tr.strikePrice,
+                                  principalUsd: tr.principalUsd,
+                                  aprPct: rec.suggestedAprPct,
+                                  trancheLabel: tr.label,
+                                })
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold cws-card hover:opacity-85"
+                            >
+                              <Copy className="w-3 h-3" /> 複製下單參數
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleQuickOpenBuyLowLeg({
+                                  sym,
+                                  strikePrice: tr.strikePrice,
+                                  principalUsd: tr.principalUsd,
+                                  aprPct: rec.suggestedAprPct,
+                                  trancheLabel: tr.label,
+                                  role: tr.role,
+                                })
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold hover:opacity-90"
+                              style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
+                            >
+                              <PlusCircle className="w-3 h-3" /> 執行並記錄此單
+                            </button>
                           </div>
                         </div>
                       );

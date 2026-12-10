@@ -826,6 +826,7 @@ export function computeDailyDualDecision({
   openRecords = [],
   allRecords = [],
   allowTier1DeepOverride = false,
+  allowLowGapDeepOverride = false,
 } = {}) {
   const safeNow = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
   const slot = getDailySettlementSlot(safeNow);
@@ -1099,13 +1100,45 @@ export function computeDailyDualDecision({
     };
   };
 
-  const btcStrikes = computeCoinStrikes('BTC');
-  const ethStrikes = computeCoinStrikes('ETH');
+  const rawBtcStrikes = computeCoinStrikes('BTC');
+  const rawEthStrikes = computeCoinStrikes('ETH');
+
+  const applyLowGapDeepOverride = (sym, baseStrikes, spot, gap, lowGap) => {
+    const unlocked = Boolean(
+      allowLowGapDeepOverride &&
+        lowGap &&
+        gap > 0 &&
+        !knifeBySym[sym].triggered &&
+        (!currentTier1 || allowTier1DeepOverride) &&
+        deployRatio > 0
+    );
+    if (!unlocked) {
+      return { ...baseStrikes, isLowGapDeepUnlocked: false };
+    }
+    const tick = getTickSize(sym);
+    const deepCeiling = sym === 'BTC' ? BTC_DEEP_WATER_TICK : ethDeepTarget.tick;
+    const candidate =
+      spot > deepCeiling ? Math.min(baseStrikes.farStrike, deepCeiling) : baseStrikes.farStrike;
+    const lockedDeepStrike = ensureBuyLowStrike(candidate, spot, tick, sym);
+    return {
+      ...baseStrikes,
+      farStrike: lockedDeepStrike,
+      alertStrike: lockedDeepStrike,
+      isSingleStrike: true,
+      isDeepWater: true,
+      isLowGapDeepUnlocked: true,
+    };
+  };
+
+  const btcStrikes = applyLowGapDeepOverride('BTC', rawBtcStrikes, btcSpot, btcGapQty, btcLowGapGuard);
+  const ethStrikes = applyLowGapDeepOverride('ETH', rawEthStrikes, ethSpot, ethGapQty, ethLowGapGuard);
 
   const isBlockedForCoin = (sym) => {
     const gap = sym === 'BTC' ? btcGapQty : ethGapQty;
     const lowGap = sym === 'BTC' ? btcLowGapGuard : ethLowGapGuard;
-    if (gap <= 0 || lowGap) return true;
+    const lowGapUnlocked = sym === 'BTC' ? btcStrikes.isLowGapDeepUnlocked : ethStrikes.isLowGapDeepUnlocked;
+    if (gap <= 0) return true;
+    if (lowGap && !lowGapUnlocked) return true;
     if (currentTier1 && !allowTier1DeepOverride) return true;
     if (knifeBySym[sym].triggered) return true;
     if (deployRatio <= 0) return true;
@@ -1117,8 +1150,16 @@ export function computeDailyDualDecision({
     return floor2(gapQty * primaryStrike * deployRatio);
   };
 
-  const btcRawBudget = rawCoinBudget('BTC', btcGapQty, btcStrikes.nearStrike);
-  const ethRawBudget = rawCoinBudget('ETH', ethGapQty, ethStrikes.nearStrike);
+  const btcRawBudget = rawCoinBudget(
+    'BTC',
+    btcGapQty,
+    btcStrikes.isLowGapDeepUnlocked ? btcStrikes.farStrike : btcStrikes.nearStrike
+  );
+  const ethRawBudget = rawCoinBudget(
+    'ETH',
+    ethGapQty,
+    ethStrikes.isLowGapDeepUnlocked ? ethStrikes.farStrike : ethStrikes.nearStrike
+  );
 
   const btcUnlockDeep = btcStrikes.farStrike <= BTC_DEEP_WATER_TICK;
   const ethUnlockDeep = ethStrikes.farStrike <= ethDeepTarget.tick;
@@ -1191,7 +1232,12 @@ export function computeDailyDualDecision({
     const tranches = [];
     if (effectiveBudget >= MIN_ORDER_USD) {
       if (strikes.isSingleStrike || effectiveBudget < MIN_SPLIT_COIN_USD) {
-        tranches.push(makeTranche('far', strikes.isDeepWater ? '深防單檔' : '精準單檔', effectiveBudget, strikes.farStrike));
+        const singleLabel = strikes.isLowGapDeepUnlocked
+          ? '低缺口深水單檔'
+          : strikes.isDeepWater
+          ? '深防單檔'
+          : '精準單檔';
+        tranches.push(makeTranche('far', singleLabel, effectiveBudget, strikes.farStrike));
       } else {
         const nearUsd = floor2(effectiveBudget * 0.4);
         const farUsd = floor2(effectiveBudget - nearUsd);
@@ -1255,6 +1301,7 @@ export function computeDailyDualDecision({
       discountPct: primaryTranche.discountPct,
       isDeepWater: strikes.isDeepWater,
       lowGapGuard,
+      isLowGapDeepUnlocked: Boolean(strikes.isLowGapDeepUnlocked),
       belowMinimum,
       isSkipped: totalCoinPrincipal <= 0,
       skipReason,
@@ -1341,6 +1388,11 @@ export function computeDailyDualDecision({
     remainingCashAfterUsd,
     isCashCapped,
     allowTier1DeepOverride: Boolean(allowTier1DeepOverride),
+    allowLowGapDeepOverride: Boolean(allowLowGapDeepOverride),
+    hasLowGapUnlockCandidate: Boolean(
+      (btcGapQty > 0 && btcLowGapGuard && btcGapQty * btcStrikes.farStrike * Math.max(deployRatio, 0.15) >= MIN_ORDER_USD) ||
+        (ethGapQty > 0 && ethLowGapGuard && ethGapQty * ethStrikes.farStrike * Math.max(deployRatio, 0.15) >= MIN_ORDER_USD)
+    ),
     isCurrentRoundMacroAlert: Boolean(currentTier1),
     currentRoundMacroEvent: currentTier1
       ? {
@@ -1419,6 +1471,7 @@ export function createDefaultAutoDecisionState() {
     notifyEnabled: true,
     ethUseDeepWater: false,
     allowTier1DeepOverride: false,
+    allowLowGapDeepOverride: false,
     lastEvaluatedSettlementDate: '',
     lastEvaluatedAt: '',
     lastNotifiedPreDate: '',
@@ -1583,6 +1636,7 @@ function normalizeAutoDecisionState(raw, isLegacySchema = false) {
     notifyEnabled: raw.notifyEnabled !== false,
     ethUseDeepWater: Boolean(raw.ethUseDeepWater),
     allowTier1DeepOverride: Boolean(raw.allowTier1DeepOverride),
+    allowLowGapDeepOverride: Boolean(raw.allowLowGapDeepOverride),
     lastEvaluatedSettlementDate: isLegacySchema || !isCurrentRec ? '' : lastEvaluatedSettlementDate,
     lastEvaluatedAt: isCurrentRec && typeof raw.lastEvaluatedAt === 'string' ? raw.lastEvaluatedAt : '',
     lastNotifiedPreDate:
@@ -1969,4 +2023,80 @@ export function triggerDailyRolloverNotification({ title, body }) {
     }
   }
   return { delivered: false, method: 'banner' };
+}
+
+/**
+ * Pure helper validating and formatting a single-leg Buy-Low execution ticket
+ * against live spot and Binance tick/minimum invariants.
+ */
+export function buildBuyLowExecutionTicket({
+  sym,
+  strikePrice,
+  principalUsd,
+  aprPct = DEFAULT_REFERENCE_APR,
+  spot,
+  settlementLabel = '',
+  settlementDateKey = '',
+  trancheLabel = '深防低買',
+  privacyMode = false,
+} = {}) {
+  const cleanSym = String(sym || '').trim().toUpperCase();
+  if (cleanSym !== 'BTC' && cleanSym !== 'ETH') {
+    return { ok: false, error: '雙幣投資僅支援 BTC 與 ETH' };
+  }
+  const liveSpot = Number(spot);
+  if (!Number.isFinite(liveSpot) || liveSpot <= 0) {
+    return { ok: false, error: '無有效現價，請等待行情連線後重試' };
+  }
+  const tick = getTickSize(cleanSym);
+  const rawStrike = Number(strikePrice);
+  if (!Number.isFinite(rawStrike) || rawStrike <= 0) {
+    return { ok: false, error: '請提供有效的買低目標價' };
+  }
+  if (rawStrike >= liveSpot) {
+    return { ok: false, error: `${cleanSym} 目標買低價必須嚴格低於即時現價` };
+  }
+  const alignedStrike = ensureBuyLowStrike(rawStrike, liveSpot, tick, cleanSym);
+  if (!(alignedStrike > 0 && alignedStrike < liveSpot)) {
+    return { ok: false, error: `${cleanSym} 目標買低價必須嚴格低於即時現價` };
+  }
+  const cleanPrincipal = round2(Number(principalUsd));
+  if (!Number.isFinite(cleanPrincipal) || cleanPrincipal < MIN_ORDER_USD) {
+    return { ok: false, error: `申購本金需達幣安最低門檻 $${MIN_ORDER_USD} U` };
+  }
+
+  const cleanApr =
+    Number.isFinite(Number(aprPct)) && Number(aprPct) >= 0 ? Number(aprPct) : DEFAULT_REFERENCE_APR;
+  const discountPct = round2(((liveSpot - alignedStrike) / liveSpot) * 100);
+  const rate1d = (cleanApr / 100) * (TENOR_DAYS / DAYS_PER_YEAR);
+  const estInterest1d = Number((cleanPrincipal * rate1d).toFixed(6));
+  const acquiredQty = Number(((cleanPrincipal + estInterest1d) / alignedStrike).toFixed(8));
+  const effectiveEntryPrice =
+    acquiredQty > 0 ? Number((cleanPrincipal / acquiredQty).toFixed(4)) : 0;
+
+  const strikeText =
+    cleanSym === 'BTC'
+      ? Math.round(alignedStrike).toLocaleString('en-US')
+      : alignedStrike.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
+  const settleText = settlementLabel || (settlementDateKey ? `${settlementDateKey} 16:00 CST` : '明日 16:00 CST');
+  const clipboardText = privacyMode
+    ? `[幣安雙幣 1D 買低] ${cleanSym}/USDT (${trancheLabel}) | 目標價 $${strikeText} (-${discountPct.toFixed(2)}%) | 本金 ••••• | APR ${cleanApr}% | 結算 ${settleText}`
+    : `[幣安雙幣 1D 買低] ${cleanSym}/USDT (${trancheLabel}) | 目標價 $${strikeText} (-${discountPct.toFixed(2)}%) | 本金 $${cleanPrincipal.toFixed(2)} U | APR ${cleanApr}% | 預估接幣 ${acquiredQty.toFixed(6)} ${cleanSym} | 結算 ${settleText}`;
+
+  return {
+    ok: true,
+    error: '',
+    symbol: cleanSym,
+    trancheLabel,
+    strikePrice: alignedStrike,
+    principalUsd: cleanPrincipal,
+    aprPct: cleanApr,
+    discountPct,
+    estInterest1d,
+    acquiredQty,
+    effectiveEntryPrice,
+    settlementLabel: settleText,
+    settlementDateKey,
+    clipboardText,
+  };
 }
