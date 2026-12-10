@@ -57,6 +57,23 @@ async function main() {
   assert(Number.isFinite(etf.fearGreedIndex) && etf.fearGreedIndex >= 0 && etf.fearGreedIndex <= 100, 'ETF_AND_ONCHAIN.fearGreedIndex out of range');
   assert(etf.bearMarketDay === meta.bearMarketDay, `ETF_AND_ONCHAIN.bearMarketDay (${etf.bearMarketDay}) !== SNAPSHOT_META.bearMarketDay (${meta.bearMarketDay})`);
 
+  const etfFlowTable = mod.ETF_DAILY_FLOW_TABLE;
+  assert(etfFlowTable && typeof etfFlowTable === 'object', 'ETF_DAILY_FLOW_TABLE missing');
+  if (etfFlowTable && typeof etfFlowTable === 'object') {
+    for (const kind of ['btc', 'eth']) {
+      const list = etfFlowTable[kind];
+      assert(Array.isArray(list) && list.length > 0, `ETF_DAILY_FLOW_TABLE.${kind} must be a non-empty array`);
+      if (Array.isArray(list)) {
+        for (const item of list) {
+          assert(
+            typeof item?.date === 'string' && item.date.trim().length > 0,
+            `ETF_DAILY_FLOW_TABLE.${kind} item missing non-empty date`
+          );
+        }
+      }
+    }
+  }
+
   const news = mod.FALLBACK_CROSS_MARKET_NEWS || [];
   assert(Array.isArray(news) && news.length >= 3, 'FALLBACK_CROSS_MARKET_NEWS must have >= 3 items');
   for (const item of news) {

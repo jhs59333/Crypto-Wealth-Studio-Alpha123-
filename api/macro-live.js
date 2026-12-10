@@ -15,6 +15,402 @@ const YAHOO_ANCHORS = [
   { id: 'gold', ticker: 'GC=F', kind: 'commodity' },
 ];
 
+const FARSIDE_URLS = {
+  btc: 'https://farside.co.uk/bitcoin-etf-flow-all-data/',
+  eth: 'https://farside.co.uk/ethereum-etf-flow-all-data/',
+};
+
+const FARSIDE_HEADERS = {
+  'User-Agent':
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+  Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+  'Accept-Language': 'en-US,en;q=0.9',
+};
+
+const MONTH_MAP = {
+  jan: 1,
+  january: 1,
+  feb: 2,
+  february: 2,
+  mar: 3,
+  march: 3,
+  apr: 4,
+  april: 4,
+  may: 5,
+  jun: 6,
+  june: 6,
+  jul: 7,
+  july: 7,
+  aug: 8,
+  august: 8,
+  sep: 9,
+  sept: 9,
+  september: 9,
+  oct: 10,
+  october: 10,
+  nov: 11,
+  november: 11,
+  dec: 12,
+  december: 12,
+};
+
+const ZH_WEEKDAYS = ['日', '一', '二', '三', '四', '五', '六'];
+const HOLIDAY_RE =
+  /\b(holiday|closed|thanksgiving|christmas|good friday|new year|mlk|presidents|memorial|juneteenth|independence|labor)\b/i;
+
+function decodeHtmlEntities(str) {
+  return String(str || '')
+    .replace(/&nbsp;|&#160;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&ndash;|&mdash;/gi, '-')
+    .replace(/&#(\d+);/g, (_, dec) => {
+      const code = Number(dec);
+      return Number.isFinite(code) ? String.fromCharCode(code) : '';
+    })
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => {
+      const code = parseInt(hex, 16);
+      return Number.isFinite(code) ? String.fromCharCode(code) : '';
+    });
+}
+
+function stripHtmlTags(str) {
+  return decodeHtmlEntities(
+    String(str || '')
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<br\s*\/?>/gi, ' ')
+      .replace(/<[^>]*>/g, ' ')
+  )
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function parseFarsideDate(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+
+  let year = 0;
+  let month = 0;
+  let day = 0;
+
+  // YYYY-MM-DD or YYYY/MM/DD
+  let m = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:\s.*)?$/);
+  if (m) {
+    year = Number(m[1]);
+    month = Number(m[2]);
+    day = Number(m[3]);
+  } else {
+    // 09 Dec 2026 or 9-Dec-2026 or 09 Dec 26
+    m = s.match(/^(\d{1,2})[\s-]+([A-Za-z]+)[\s,-]+(\d{2,4})$/);
+    if (m) {
+      day = Number(m[1]);
+      month = MONTH_MAP[m[2].toLowerCase()] || 0;
+      year = Number(m[3]);
+      if (year < 100) year += 2000;
+    } else {
+      // Dec 09, 2026
+      m = s.match(/^([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{4})$/);
+      if (m) {
+        month = MONTH_MAP[m[1].toLowerCase()] || 0;
+        day = Number(m[2]);
+        year = Number(m[3]);
+      }
+    }
+  }
+
+  if (year < 2020 || year > 2099 || month < 1 || month > 12 || day < 1 || day > 31) {
+    return null;
+  }
+
+  const utc = new Date(Date.UTC(year, month - 1, day));
+  if (
+    utc.getUTCFullYear() !== year ||
+    utc.getUTCMonth() !== month - 1 ||
+    utc.getUTCDate() !== day
+  ) {
+    return null;
+  }
+
+  const iso = `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  const weekdayZh = ZH_WEEKDAYS[utc.getUTCDay()];
+  return {
+    iso,
+    label: `${iso} (週${weekdayZh})`,
+  };
+}
+
+function parseFarsideNumber(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return null;
+  if (/^(?:-|—|–|n\/a|na|tbd|\.{2,})$/i.test(text)) return null;
+
+  let negative = false;
+  let cleaned = text;
+  const parenMatch = cleaned.match(/^\(\s*([^)]+?)\s*\)$/);
+  if (parenMatch) {
+    negative = true;
+    cleaned = parenMatch[1];
+  }
+
+  cleaned = cleaned.replace(/[$,\s]/g, '');
+  if (!cleaned || cleaned === '-') return null;
+  if (cleaned.startsWith('-')) {
+    negative = !negative;
+    cleaned = cleaned.slice(1);
+  } else if (cleaned.startsWith('+')) {
+    cleaned = cleaned.slice(1);
+  }
+
+  if (!/^\d+(?:\.\d+)?$/.test(cleaned)) return null;
+  const num = Number(cleaned);
+  if (!Number.isFinite(num)) return null;
+  const signed = negative ? -num : num;
+  const rounded = Math.round(signed * 10) / 10;
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
+function normalizeHeaderToken(cellText) {
+  const upper = String(cellText || '').trim().toUpperCase();
+  if (!upper) return '';
+  if (upper === 'DATE' || /^DATE\b/.test(upper)) return 'DATE';
+  if (upper === 'TOTAL' || /^TOTAL\b/.test(upper)) return 'TOTAL';
+  return upper.split(/[\s(/]+/)[0];
+}
+
+function formatFlowDelta(ticker, val) {
+  if (val === 0) return `${ticker} $0.0M`;
+  const sign = val > 0 ? '+' : '-';
+  return `${ticker} ${sign}$${Math.abs(val).toFixed(1)}M`;
+}
+
+function formatTaipeiTimestamp(date = new Date()) {
+  try {
+    const formatted = date.toLocaleString('sv-SE', {
+      timeZone: 'Asia/Taipei',
+      hour12: false,
+    });
+    return `${formatted.slice(0, 16)} (UTC+8)`;
+  } catch {
+    return date.toISOString();
+  }
+}
+
+export function parseFarsideEtfHtml(html, kind = 'btc') {
+  if (typeof html !== 'string' || !html.trim()) return null;
+
+  const expectedTickers =
+    kind === 'eth'
+      ? new Set(['ETHA', 'FETH', 'ETHW', 'ETHE', 'ETH', 'CETH', 'ETHV', 'QETH', 'EZET', 'ETHB'])
+      : new Set(['IBIT', 'FBTC', 'BITB', 'ARKB', 'GBTC', 'BTC', 'BTCO', 'EZBC', 'BRRR', 'HODL', 'BTCW']);
+
+  const tables = html.match(/<table[\s\S]*?<\/table>/gi) || [];
+  if (tables.length === 0) return null;
+
+  for (const tableHtml of tables) {
+    const trMatches = tableHtml.match(/<tr[\s\S]*?<\/tr>/gi) || [];
+    if (trMatches.length < 2) continue;
+
+    const rowsCells = trMatches.map((tr) => {
+      const cells = [];
+      const cellRe = /<t[hd][^>]*>([\s\S]*?)<\/t[hd]>/gi;
+      let m;
+      while ((m = cellRe.exec(tr)) !== null) {
+        cells.push(stripHtmlTags(m[1]));
+      }
+      return cells;
+    });
+
+    let headerIdx = -1;
+    let headerTokens = [];
+
+    for (let i = 0; i < rowsCells.length; i += 1) {
+      const cells = rowsCells[i];
+      if (cells.length < 3) continue;
+      const tokens = cells.map(normalizeHeaderToken);
+      const hasTotal = tokens.includes('TOTAL');
+      const hasKindTicker = tokens.some((t) => expectedTickers.has(t));
+      const hasDate = tokens.includes('DATE');
+
+      if (hasTotal && hasKindTicker && (hasDate || tokens[0] === '')) {
+        if (!hasDate && tokens[0] === '') tokens[0] = 'DATE';
+        headerIdx = i;
+        headerTokens = tokens;
+        break;
+      }
+    }
+
+    if (headerIdx === -1) continue;
+
+    const dateCol = headerTokens.indexOf('DATE');
+    const totalCol = headerTokens.indexOf('TOTAL');
+    if (dateCol === -1 || totalCol === -1) continue;
+
+    const parsedRows = [];
+    for (let i = headerIdx + 1; i < rowsCells.length; i += 1) {
+      const cells = rowsCells[i];
+      if (cells.length <= Math.max(dateCol, 1)) continue;
+
+      const dateInfo = parseFarsideDate(cells[dateCol]);
+      if (!dateInfo) continue;
+
+      const rowText = cells.join(' ');
+      const isHoliday = HOLIDAY_RE.test(rowText);
+
+      const valuesByTicker = {};
+      let hasAnyNumericIssuer = false;
+      for (let c = 0; c < headerTokens.length && c < cells.length; c += 1) {
+        const token = headerTokens[c];
+        if (!token || token === 'DATE') continue;
+        const num = parseFarsideNumber(cells[c]);
+        valuesByTicker[token] = num;
+        if (token !== 'TOTAL' && num !== null) {
+          hasAnyNumericIssuer = true;
+        }
+      }
+
+      const totalM = valuesByTicker.TOTAL ?? null;
+      if (!isHoliday && totalM === null && !hasAnyNumericIssuer) {
+        continue;
+      }
+
+      if (kind === 'eth') {
+        const ethaM = valuesByTicker.ETHA ?? null;
+        const fethM = valuesByTicker.FETH ?? null;
+        const etheM = valuesByTicker.ETHE ?? null;
+
+        const excluded = new Set(['DATE', 'TOTAL', 'ETHA', 'FETH', 'ETHE']);
+        const otherParts = [];
+        for (const token of headerTokens) {
+          if (!token || excluded.has(token)) continue;
+          const v = valuesByTicker[token];
+          if (v !== null && v !== 0) {
+            otherParts.push(formatFlowDelta(token, v));
+          }
+        }
+
+        const status = isHoliday ? '休市' : totalM === null ? '待確認' : '交易日';
+        const note = isHoliday
+          ? '美股休市（無現貨 ETF 交易）'
+          : totalM === null
+          ? otherParts.length > 0
+            ? `部分發行商結算待更新（${otherParts.join(' / ')}）`
+            : '部分發行商結算數據待更新'
+          : otherParts.length > 0
+          ? otherParts.join(' / ')
+          : 'Farside 即時日流數據';
+
+        parsedRows.push({
+          iso: dateInfo.iso,
+          row: {
+            date: dateInfo.label,
+            totalM: isHoliday ? null : totalM,
+            ethaM: isHoliday ? null : ethaM,
+            fethM: isHoliday ? null : fethM,
+            etheM: isHoliday ? null : etheM,
+            status,
+            note,
+          },
+        });
+      } else {
+        const ibitM = valuesByTicker.IBIT ?? null;
+        const fbtcM = valuesByTicker.FBTC ?? null;
+        const gbtcVal = valuesByTicker.GBTC ?? null;
+        const btcMiniVal = valuesByTicker.BTC ?? null;
+        const grayscaleM =
+          gbtcVal === null && btcMiniVal === null
+            ? null
+            : Math.round(((gbtcVal ?? 0) + (btcMiniVal ?? 0)) * 10) / 10;
+
+        const excluded = new Set(['DATE', 'TOTAL', 'IBIT', 'FBTC', 'GBTC', 'BTC']);
+        const otherParts = [];
+        for (const token of headerTokens) {
+          if (!token || excluded.has(token)) continue;
+          const v = valuesByTicker[token];
+          if (v !== null && v !== 0) {
+            otherParts.push(formatFlowDelta(token, v));
+          }
+        }
+        if (gbtcVal !== null && btcMiniVal !== null) {
+          otherParts.unshift(
+            `${formatFlowDelta('GBTC', gbtcVal)} / ${formatFlowDelta('BTC Mini', btcMiniVal)}`
+          );
+        }
+
+        const status = isHoliday ? '休市' : totalM === null ? '待確認' : '交易日';
+        const note = isHoliday
+          ? '美股休市（無現貨 ETF 交易）'
+          : totalM === null
+          ? otherParts.length > 0
+            ? `部分發行商結算待更新（${otherParts.join(' / ')}）`
+            : '部分發行商結算數據待更新'
+          : otherParts.length > 0
+          ? otherParts.join(' / ')
+          : 'Farside 即時日流數據';
+
+        parsedRows.push({
+          iso: dateInfo.iso,
+          row: {
+            date: dateInfo.label,
+            totalM: isHoliday ? null : totalM,
+            ibitM: isHoliday ? null : ibitM,
+            fbtcM: isHoliday ? null : fbtcM,
+            grayscaleM: isHoliday ? null : (Object.is(grayscaleM, -0) ? 0 : grayscaleM),
+            status,
+            note,
+          },
+        });
+      }
+    }
+
+    if (parsedRows.length === 0) return null;
+
+    parsedRows.sort((a, b) => b.iso.localeCompare(a.iso));
+    return parsedRows.slice(0, 15).map((item) => item.row);
+  }
+
+  return null;
+}
+
+async function fetchSingleFarsideFlow(kind) {
+  try {
+    const url = FARSIDE_URLS[kind];
+    if (!url) return null;
+    const res = await fetch(url, {
+      headers: FARSIDE_HEADERS,
+      signal: AbortSignal.timeout(4500),
+    });
+    if (!res.ok) return null;
+    const html = await res.text();
+    return parseFarsideEtfHtml(html, kind);
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchFarsideEtfFlows() {
+  try {
+    const [btcRes, ethRes] = await Promise.allSettled([
+      fetchSingleFarsideFlow('btc'),
+      fetchSingleFarsideFlow('eth'),
+    ]);
+    const btc = btcRes.status === 'fulfilled' && Array.isArray(btcRes.value) ? btcRes.value : [];
+    const eth = ethRes.status === 'fulfilled' && Array.isArray(ethRes.value) ? ethRes.value : [];
+    if (btc.length === 0 && eth.length === 0) return null;
+    return {
+      updatedAt: formatTaipeiTimestamp(new Date()),
+      source: 'Farside Investors (Live)',
+      btc,
+      eth,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function toBillions(val) {
   if (val === null || val === undefined || String(val).trim() === '') return null;
   const n = Number(val);
@@ -207,14 +603,19 @@ export default async function handler(req, res) {
     fetchFearAndGreed(),
     fetchStablecoins(),
     fetchLiveMacroAnchors(),
+    fetchFarsideEtfFlows(),
   ]);
   const fearGreed = tasks[0].status === 'fulfilled' ? tasks[0].value : null;
   const stablecoins = tasks[1].status === 'fulfilled' ? tasks[1].value : null;
   const anchors = tasks[2].status === 'fulfilled' ? tasks[2].value : null;
+  const etfFlows = tasks[3].status === 'fulfilled' ? tasks[3].value : null;
   const sources = [];
   if (fearGreed) sources.push('Alternative.me');
   if (stablecoins) sources.push('DefiLlama');
   if (anchors) sources.push('Yahoo Finance');
+  if (etfFlows && ((etfFlows.btc?.length || 0) > 0 || (etfFlows.eth?.length || 0) > 0)) {
+    sources.push('Farside ETF');
+  }
 
   res.setHeader(
     'Cache-Control',
@@ -227,5 +628,6 @@ export default async function handler(req, res) {
     fearGreed,
     stablecoins,
     anchors,
+    etfFlows,
   });
 }

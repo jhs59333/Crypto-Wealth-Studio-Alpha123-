@@ -2,8 +2,12 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity,
   AlertTriangle,
+  BarChart3,
   Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
+  ExternalLink,
   Flame,
   Globe,
   Layers,
@@ -18,7 +22,13 @@ import {
 } from '../utils/taMetrics';
 import { PORTFOLIO_UPDATED_EVENT, readPortfolioState } from '../utils/portfolioStore';
 import { CLOUD_APPLIED_EVENT } from '../utils/gistSync';
-import { COINS_CONFIG, ETF_AND_ONCHAIN, MACRO_ANCHORS } from '../data/marketSnapshot';
+import {
+  COINS_CONFIG,
+  ETF_AND_ONCHAIN,
+  ETF_DAILY_FLOW_TABLE,
+  MACRO_ANCHORS,
+} from '../data/marketSnapshot';
+import EtfFlowChart from './EtfFlowChart';
 
 const KLINES_CACHE_KEY = 'cws_v17_klines_cache_v2';
 const KLINES_TTL_MS = 5 * 60 * 1000;
@@ -189,6 +199,22 @@ function getRiskStyle(risk) {
   return { color: 'var(--text-muted)', bg: 'var(--bg-elevated)', border: 'var(--border-subtle)' };
 }
 
+function formatFlowM(val) {
+  if (val === null || val === undefined || !Number.isFinite(Number(val))) return '待公布';
+  const n = Number(val);
+  if (n === 0) return '$0.0M';
+  const sign = n > 0 ? '+' : '-';
+  return `${sign}$${Math.abs(n).toFixed(1)}M`;
+}
+
+function flowColor(val) {
+  if (val === null || val === undefined || !Number.isFinite(Number(val))) return 'var(--text-muted)';
+  const n = Number(val);
+  if (n > 0) return 'var(--positive)';
+  if (n < 0) return 'var(--negative)';
+  return 'var(--text-secondary)';
+}
+
 function readKlinesCacheEntry(bar) {
   try {
     const raw = localStorage.getItem(KLINES_CACHE_KEY);
@@ -243,6 +269,8 @@ export default function MarketStructureTab({
 
   const [liveMacro, setLiveMacro] = useState(null);
   const [macroSyncMeta, setMacroSyncMeta] = useState({ status: 'fallback', timeLabel: '' });
+  const [etfTab, setEtfTab] = useState('btc'); // 'btc' | 'eth'
+  const [showEtfTable, setShowEtfTable] = useState(true);
 
   // Hover & support copy state
   const [hoverIdx, setHoverIdx] = useState(null);
@@ -411,7 +439,7 @@ export default function MarketStructureTab({
     if (!force && cachedAtRaw > 0 && nowMs - cachedAtRaw < MACRO_TTL_MS && cachedRaw) {
       try {
         const parsed = JSON.parse(cachedRaw);
-        if (parsed && (parsed.fearGreed || parsed.stablecoins || parsed.anchors)) {
+        if (parsed && (parsed.fearGreed || parsed.stablecoins || parsed.anchors || parsed.etfFlows)) {
           setLiveMacro(parsed);
           setMacroSyncMeta({ status: 'cached-hourly', timeLabel: fmtTimeClock(cachedAtRaw) });
           return;
@@ -430,7 +458,7 @@ export default function MarketStructureTab({
       const ct = res.headers.get('content-type') || '';
       if (res.ok && ct.includes('application/json')) {
         const json = await res.json();
-        if (json?.fearGreed || json?.stablecoins || json?.anchors) {
+        if (json?.fearGreed || json?.stablecoins || json?.anchors || json?.etfFlows) {
           payload = json;
         }
       }
@@ -513,7 +541,7 @@ export default function MarketStructureTab({
       }
     }
 
-    if (payload && (payload.fearGreed || payload.stablecoins || payload.anchors)) {
+    if (payload && (payload.fearGreed || payload.stablecoins || payload.anchors || payload.etfFlows)) {
       setLiveMacro(payload);
       localStorage.setItem(MACRO_CACHE_TIME_KEY, String(nowMs));
       localStorage.setItem(MACRO_CACHE_DATA_KEY, JSON.stringify(payload));
@@ -1068,6 +1096,19 @@ export default function MarketStructureTab({
     });
   }, [liveMacro]);
 
+  const liveEtfList = liveMacro?.etfFlows?.[etfTab];
+  const isLiveEtf = Array.isArray(liveEtfList) && liveEtfList.length > 0;
+  const etfRows = useMemo(
+    () => (isLiveEtf ? liveEtfList : ETF_DAILY_FLOW_TABLE?.[etfTab] || []),
+    [isLiveEtf, liveEtfList, etfTab]
+  );
+  const etfSourceLabel = isLiveEtf
+    ? liveMacro?.etfFlows?.source || 'Farside Investors (Live)'
+    : ETF_DAILY_FLOW_TABLE?.source || 'Farside Investors / SoSoValue';
+  const etfUpdatedAt = isLiveEtf
+    ? liveMacro?.etfFlows?.updatedAt || macroSyncMeta.timeLabel || 'LIVE'
+    : ETF_DAILY_FLOW_TABLE?.updatedAt || '';
+
   const coinDecimals = COIN_MAP[selectedSymbol]?.decimals ?? 2;
   const rsiBadge = getRsiBadge(selectedStructure?.rsi14);
 
@@ -1093,7 +1134,7 @@ export default function MarketStructureTab({
               ) : null}
             </div>
             <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>
-              整合 6 幣 K 線均線與掛單疊圖、支撐價一鍵複製、零人工維護即時美股／F&G／穩定幣脈動與 6 幣合約費率雷達。
+              整合 6 幣 K 線均線與掛單疊圖、支撐價一鍵複製、零人工維護即時美股／F&G／穩定幣／現貨 ETF 流向脈動與 6 幣合約費率雷達。
             </p>
           </div>
 
@@ -2001,6 +2042,156 @@ export default function MarketStructureTab({
             </div>
           </div>
         </div>
+      </div>
+
+      {/* Section 4A-ETF: 美國現貨 BTC / ETH ETF 淨流向圖表與明細 */}
+      <div className="cws-panel rounded-2xl p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-sm sm:text-base font-bold flex items-center gap-2">
+                <BarChart3 className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+                美國現貨 BTC / ETH ETF 淨流向圖表與明細
+              </h3>
+              <span
+                className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                  isLiveEtf ? 'cws-badge-pos' : 'cws-badge-neutral'
+                }`}
+              >
+                {isLiveEtf ? 'LIVE (Farside)' : '快照基準'}
+              </span>
+            </div>
+            <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+              資料來源：{etfSourceLabel}
+              {etfUpdatedAt ? ` ｜ 更新：${etfUpdatedAt}` : ''}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <div className="cws-elevated rounded-xl p-1 flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setEtfTab('btc')}
+                className="px-3 py-1 rounded-lg font-semibold transition"
+                style={
+                  etfTab === 'btc'
+                    ? { backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }
+                    : { color: 'var(--text-secondary)' }
+                }
+              >
+                ₿ BTC ETF
+              </button>
+              <button
+                type="button"
+                onClick={() => setEtfTab('eth')}
+                className="px-3 py-1 rounded-lg font-semibold transition"
+                style={
+                  etfTab === 'eth'
+                    ? { backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }
+                    : { color: 'var(--text-secondary)' }
+                }
+              >
+                Ξ ETH ETF
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowEtfTable((v) => !v)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl cws-elevated font-semibold hover:opacity-85"
+              style={{ color: 'var(--text-secondary)' }}
+            >
+              {showEtfTable ? (
+                <>
+                  收合明細表 <ChevronUp className="w-3.5 h-3.5" />
+                </>
+              ) : (
+                <>
+                  展開明細表 <ChevronDown className="w-3.5 h-3.5" />
+                </>
+              )}
+            </button>
+
+            <a
+              href={etfTab === 'btc' ? 'https://farside.co.uk/btc/' : 'https://farside.co.uk/eth/'}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl cws-elevated font-semibold hover:opacity-85"
+              style={{ color: 'var(--accent)' }}
+            >
+              Farside 原表 <ExternalLink className="w-3 h-3" />
+            </a>
+          </div>
+        </div>
+
+        <EtfFlowChart
+          key={etfTab}
+          rows={etfRows}
+          etfTab={etfTab}
+          formatFlowM={formatFlowM}
+          flowColor={flowColor}
+        />
+
+        {showEtfTable && (
+          <div className="overflow-x-auto cws-card rounded-xl p-2 sm:p-3">
+            <table className="w-full text-xs border-collapse">
+              <thead>
+                <tr className="border-b text-left" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
+                  <th className="py-2 px-2">日期</th>
+                  <th className="py-2 px-2 text-right">當日總淨流</th>
+                  <th className="py-2 px-2 text-right">{etfTab === 'btc' ? 'IBIT (貝萊德)' : 'ETHA (貝萊德)'}</th>
+                  <th className="py-2 px-2 text-right">{etfTab === 'btc' ? 'FBTC (富達)' : 'FETH (富達)'}</th>
+                  <th className="py-2 px-2 text-right">{etfTab === 'btc' ? 'Grayscale (BTC/GBTC)' : 'ETHE (灰度)'}</th>
+                  <th className="py-2 px-2">備註 / 其他發行商</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
+                {etfRows.map((row) => {
+                  const isHoliday = row.status === '休市';
+                  const isPending = !isHoliday && typeof row.totalM !== 'number';
+                  const col1 = etfTab === 'btc' ? row.ibitM : row.ethaM;
+                  const col2 = etfTab === 'btc' ? row.fbtcM : row.fethM;
+                  const col3 = etfTab === 'btc' ? row.grayscaleM : row.etheM;
+                  return (
+                    <tr key={row.date} className={isHoliday ? 'opacity-65' : 'transition hover:opacity-95'}>
+                      <td className="py-2 px-2 font-num font-semibold whitespace-nowrap">{row.date}</td>
+                      <td
+                        className="py-2 px-2 text-right font-num font-bold whitespace-nowrap"
+                        style={{
+                          color: isHoliday
+                            ? 'var(--text-muted)'
+                            : isPending
+                            ? 'var(--warning)'
+                            : flowColor(row.totalM),
+                        }}
+                      >
+                        {isHoliday
+                          ? '休市 (無交易)'
+                          : isPending
+                          ? row.status === '待確認'
+                            ? '待確認'
+                            : '待結算'
+                          : formatFlowM(row.totalM)}
+                      </td>
+                      <td className="py-2 px-2 text-right font-num whitespace-nowrap" style={{ color: flowColor(col1) }}>
+                        {isHoliday ? '—' : formatFlowM(col1)}
+                      </td>
+                      <td className="py-2 px-2 text-right font-num whitespace-nowrap" style={{ color: flowColor(col2) }}>
+                        {isHoliday ? '—' : formatFlowM(col2)}
+                      </td>
+                      <td className="py-2 px-2 text-right font-num whitespace-nowrap" style={{ color: flowColor(col3) }}>
+                        {isHoliday ? '—' : formatFlowM(col3)}
+                      </td>
+                      <td className="py-2 px-2 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                        {row.note}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
       {/* Section 4B: 6 幣永續合約風控雷達 */}
