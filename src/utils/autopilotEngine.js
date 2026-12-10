@@ -1,15 +1,63 @@
 import { COINS_CONFIG, RADAR_EVENTS } from '../data/marketSnapshot.js';
 import {
   CST_OFFSET_MS,
+  classifyMacroEventTier,
   computeDailyDualDecision,
   getDailySettlementSlot,
   isLivePriceSource,
 } from './dualInvestEngine.js';
 import { buildDailyDcaPreview } from './portfolioStore.js';
 
+const MS_PER_DAY = 86400_000;
+
 function getTaipeiDateKey(nowMs = Date.now()) {
   const safe = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
   return new Date(safe + CST_OFFSET_MS).toISOString().slice(0, 10);
+}
+
+/**
+ * Pure guard checking whether at least one Tier-1 macro catalyst (FOMC/NFP/CPI/PCE/PPI)
+ * is scheduled inside (nowMs, nowMs + horizonDays * 86400_000].
+ */
+export function evaluateMacroCalendarStaleness(
+  radarEvents = RADAR_EVENTS,
+  nowMs = Date.now(),
+  horizonDays = 14
+) {
+  const safeNow = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const safeHorizonDays =
+    Number.isFinite(Number(horizonDays)) && Number(horizonDays) > 0 ? Number(horizonDays) : 14;
+  const horizonEndMs = safeNow + safeHorizonDays * MS_PER_DAY;
+  const list = Array.isArray(radarEvents) ? radarEvents : [];
+
+  const upcomingTier1 = [];
+  for (const ev of list) {
+    if (classifyMacroEventTier(ev) !== 1) continue;
+    const evMs = Date.parse(ev?.targetIso || '');
+    if (!Number.isFinite(evMs)) continue;
+    if (evMs > safeNow && evMs <= horizonEndMs) {
+      upcomingTier1.push({ ev, evMs });
+    }
+  }
+
+  upcomingTier1.sort((a, b) => a.evMs - b.evMs);
+  const upcomingTier1Count = upcomingTier1.length;
+  const isStale = upcomingTier1Count === 0;
+  const first = upcomingTier1[0] || null;
+  const nearestTier1 = first ? { ...first.ev, evMs: first.evMs } : null;
+  const daysUntilNext = first ? Number(((first.evMs - safeNow) / MS_PER_DAY).toFixed(2)) : null;
+
+  const message = isStale
+    ? `未來 ${safeHorizonDays} 天內無任何 Tier-1 總經催化劑（FOMC/NFP/CPI/PCE/PPI），請更新 marketSnapshot.js 總經行事曆，以免雙幣 0% 宏觀鎖定失效。`
+    : `未來 ${safeHorizonDays} 天內已排程 ${upcomingTier1Count} 筆 Tier-1 總經事件（最近：${nearestTier1.title}，約 ${daysUntilNext} 天後）。`;
+
+  return {
+    isStale,
+    upcomingTier1Count,
+    nearestTier1,
+    daysUntilNext,
+    message,
+  };
 }
 
 /**
@@ -218,6 +266,22 @@ export function buildDailyAutopilotActions({
         payload: { count: unlogged.length },
       });
     }
+  }
+
+  // Tier-1 macro calendar 14-day staleness guard
+  const macroStaleness = evaluateMacroCalendarStaleness(radarEvents, safeNow, 14);
+  if (macroStaleness.isStale) {
+    actions.push({
+      id: 'macro-calendar-stale-14d',
+      kind: 'macro_calendar_stale',
+      severity: 'medium',
+      title: '總經行事曆將近過期（未來 14 天無 Tier-1 事件）',
+      detail: macroStaleness.message,
+      actionLabel: '檢查行事曆同步',
+      tab: 'overview',
+      section: 'radar',
+      payload: { horizonDays: 14, upcomingTier1Count: 0 },
+    });
   }
 
   return actions;

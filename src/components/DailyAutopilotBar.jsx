@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   ArrowRight,
   Bot,
+  CalendarClock,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -19,14 +20,21 @@ const SEVERITY_BADGE = {
   low: 'cws-badge-neutral',
 };
 
+const KIND_BADGE = {
+  macro_calendar_stale: 'cws-badge-warn',
+  alpha_airdrop_new: 'cws-badge-pos',
+};
+
 const KIND_ICON = {
   dual_settlement_due: Layers,
   deep_water_hit: Target,
   take_profit_hit: Coins,
   alpha_airdrop_unread: Gift,
+  alpha_airdrop_new: Gift,
   dca_pending: Zap,
   dual_golden_window: Layers,
   alpha_checkin_pending: CheckCircle2,
+  macro_calendar_stale: CalendarClock,
 };
 
 export default function DailyAutopilotBar({
@@ -67,8 +75,25 @@ export default function DailyAutopilotBar({
     );
   }
 
-  const highCount = visibleActions.filter((a) => a.severity === 'high').length;
+  const warnCount = visibleActions.filter(
+    (a) => a.severity === 'high' || a.kind === 'macro_calendar_stale'
+  ).length;
   const topAction = visibleActions[0];
+
+  const handleActionClick = (act) => {
+    if (!act) return;
+    onExecuteAction?.(act);
+    if (typeof window === 'undefined') return;
+    if (
+      (act.section === 'radar' && (!act.tab || act.tab === 'overview')) ||
+      act.kind === 'alpha_airdrop_new'
+    ) {
+      window.dispatchEvent(new CustomEvent('cws-autopilot-navigate', { detail: act }));
+      if (act.section === 'radar' && (!act.tab || act.tab === 'overview')) {
+        window.scrollTo?.({ top: 0, behavior: 'smooth' });
+      }
+    }
+  };
 
   return (
     <section
@@ -90,7 +115,7 @@ export default function DailyAutopilotBar({
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2 text-sm font-bold">
               <span>每日自動巡檢待辦</span>
-              <span className={`text-xs px-2 py-0.5 rounded-full font-num ${highCount > 0 ? 'cws-badge-warn' : 'cws-badge-info'}`}>
+              <span className={`text-xs px-2 py-0.5 rounded-full font-num ${warnCount > 0 ? 'cws-badge-warn' : 'cws-badge-info'}`}>
                 {visibleActions.length} 項待執行
               </span>
               {!expanded && topAction && (
@@ -106,7 +131,7 @@ export default function DailyAutopilotBar({
           {!expanded && topAction && (
             <button
               type="button"
-              onClick={() => onExecuteAction?.(topAction)}
+              onClick={() => handleActionClick(topAction)}
               className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-semibold transition hover:opacity-90"
               style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
             >
@@ -130,6 +155,8 @@ export default function DailyAutopilotBar({
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5 pt-1">
           {visibleActions.map((act) => {
             const Icon = KIND_ICON[act.kind] || Bot;
+            const badgeClass =
+              KIND_BADGE[act.kind] || SEVERITY_BADGE[act.severity] || 'cws-badge-neutral';
             return (
               <div
                 key={act.id}
@@ -137,7 +164,7 @@ export default function DailyAutopilotBar({
               >
                 <div className="flex items-start gap-2.5 min-w-0">
                   <span
-                    className={`mt-0.5 p-1.5 rounded-lg shrink-0 ${SEVERITY_BADGE[act.severity] || 'cws-badge-neutral'}`}
+                    className={`mt-0.5 p-1.5 rounded-lg shrink-0 ${badgeClass}`}
                   >
                     <Icon className="w-3.5 h-3.5" />
                   </span>
@@ -151,7 +178,7 @@ export default function DailyAutopilotBar({
                 <div className="flex items-center gap-1.5 shrink-0">
                   <button
                     type="button"
-                    onClick={() => onExecuteAction?.(act)}
+                    onClick={() => handleActionClick(act)}
                     className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition hover:opacity-90"
                     style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
                   >

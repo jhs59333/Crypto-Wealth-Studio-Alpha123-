@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { evaluateMacroCalendarStaleness } from '../src/utils/autopilotEngine.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -89,6 +90,11 @@ async function main() {
       console.error(`  - ${err}`);
     }
     process.exit(1);
+  }
+
+  const macroStaleness = evaluateMacroCalendarStaleness(radar, Date.now(), 14);
+  if (macroStaleness.isStale) {
+    console.warn(`[WARN] Tier-1 Macro Calendar Staleness (14d): ${macroStaleness.message}`);
   }
 
   console.log(

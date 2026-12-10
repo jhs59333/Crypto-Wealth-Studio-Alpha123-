@@ -18,6 +18,7 @@ import {
   Trash2,
   TrendingDown,
   TrendingUp,
+  Upload,
   Wallet,
 } from 'lucide-react';
 import { COINS_CONFIG } from '../data/marketSnapshot';
@@ -40,6 +41,8 @@ import {
   readAlphaAccounts,
   summarizeAlphaLedger,
 } from '../utils/alphaStore';
+import { computeGapAdjustedDcaWeights } from '../utils/rebalanceDcaHelper';
+import CsvReconcileModal from './CsvReconcileModal';
 
 const DEFAULT_TARGET_ALLOCATION = {
   BTC: 40,
@@ -718,6 +721,8 @@ export default function WealthLedgerTab({
     JSON.stringify({ ...DEFAULT_TARGET_ALLOCATION, ...(portfolio.targetAllocation || {}) })
   );
   const [allocNotice, setAllocNotice] = useState('');
+  const [dcaAdjustFeedback, setDcaAdjustFeedback] = useState(null);
+  const [csvModalOpen, setCsvModalOpen] = useState(false);
 
   // Ledger filters
   const [typeFilter, setTypeFilter] = useState('all');
@@ -1101,6 +1106,87 @@ export default function WealthLedgerTab({
       }
     });
     handleSaveTargetAllocation(normalized);
+  };
+
+  const handleGapAdjustDcaWeights = () => {
+    const latest = readPortfolioState();
+    const prevDcaWeights = {
+      binance: { ...(latest.dcaWeights?.binance || { BTC: 50, ETH: 35, ADA: 15 }) },
+      okx: { ...(latest.dcaWeights?.okx || { ONDO: 34, HBAR: 33, LINK: 33 }) },
+    };
+    const currentWeights = {
+      BTC: Number(prevDcaWeights.binance.BTC ?? 0),
+      ETH: Number(prevDcaWeights.binance.ETH ?? 0),
+      ADA: Number(prevDcaWeights.binance.ADA ?? 0),
+      ONDO: Number(prevDcaWeights.okx.ONDO ?? 0),
+      HBAR: Number(prevDcaWeights.okx.HBAR ?? 0),
+      LINK: Number(prevDcaWeights.okx.LINK ?? 0),
+    };
+    const gapRows = rebalanceRows.map((r) => ({
+      symbol: r.symbol,
+      currentUsd: r.actualUsd,
+      actualUsd: r.actualUsd,
+      currentPct: r.actualPct,
+      actualPct: r.actualPct,
+      targetUsd: r.targetUsd,
+      targetPct: r.targetPct,
+      deltaUsd: r.deltaUsd,
+    }));
+
+    const res = computeGapAdjustedDcaWeights({
+      rows: gapRows,
+      currentWeights,
+      totalWeight: 100,
+    });
+
+    if (!res || res.unchanged) {
+      setDcaAdjustFeedback({
+        unchanged: true,
+        prevDcaWeights: null,
+        changes: Array.isArray(res?.changes) ? res.changes : [],
+        totalGapUsd: Number(res?.totalGapUsd || 0),
+        message: '目前 6 幣皆已達標或無正低配缺口，定投權重維持不變（僅補倉不觸發賣出）。',
+      });
+      return;
+    }
+
+    const nextDcaWeights = {
+      binance: {
+        BTC: Number(res.nextWeights?.BTC ?? 0),
+        ETH: Number(res.nextWeights?.ETH ?? 0),
+        ADA: Number(res.nextWeights?.ADA ?? 0),
+      },
+      okx: {
+        ONDO: Number(res.nextWeights?.ONDO ?? 0),
+        HBAR: Number(res.nextWeights?.HBAR ?? 0),
+        LINK: Number(res.nextWeights?.LINK ?? 0),
+      },
+    };
+
+    commitPortfolio((prev) => ({
+      ...prev,
+      dcaWeights: nextDcaWeights,
+    }));
+
+    setDcaAdjustFeedback({
+      unchanged: false,
+      prevDcaWeights,
+      changes: Array.isArray(res.changes) ? res.changes : [],
+      totalGapUsd: Number(res.totalGapUsd || 0),
+      message: '已依低配缺口微調 6 幣定投權重（僅加碼低配幣種，高於目標者權重設 0%）。',
+    });
+  };
+
+  const handleUndoDcaWeights = () => {
+    if (!dcaAdjustFeedback?.prevDcaWeights) return;
+    const restored = dcaAdjustFeedback.prevDcaWeights;
+    commitPortfolio((prev) => ({
+      ...prev,
+      dcaWeights: restored,
+    }));
+    setDcaAdjustFeedback(null);
+    setAllocNotice('已撤銷此次定投權重微調，恢復調整前配比。');
+    setTimeout(() => setAllocNotice(''), 2500);
   };
 
   useEffect(() => {
@@ -1936,6 +2022,14 @@ export default function WealthLedgerTab({
               )}
               <button
                 type="button"
+                onClick={handleGapAdjustDcaWeights}
+                className="px-2.5 py-1 rounded-lg text-[11px] font-semibold cws-badge-info hover:opacity-90 transition"
+                title="僅依低配缺口微調 6 幣定投權重，不觸發任何賣出"
+              >
+                依缺口微調定投權重
+              </button>
+              <button
+                type="button"
                 onClick={() => handleSaveTargetAllocation(DEFAULT_TARGET_ALLOCATION)}
                 className="px-2.5 py-1 rounded-lg text-[11px] font-semibold cws-elevated"
                 style={{ color: 'var(--text-secondary)' }}
@@ -1953,9 +2047,60 @@ export default function WealthLedgerTab({
             </div>
           </div>
 
+          <div
+            className="cws-elevated rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]"
+            style={{ color: 'var(--text-secondary)' }}
+          >
+            <span className="font-semibold">目前雙線定投權重：</span>
+            <span className="font-num">
+              Binance（BTC {portfolio.dcaWeights?.binance?.BTC ?? 0}% · ETH {portfolio.dcaWeights?.binance?.ETH ?? 0}% · ADA {portfolio.dcaWeights?.binance?.ADA ?? 0}%）
+              {' ｜ '}
+              OKX（ONDO {portfolio.dcaWeights?.okx?.ONDO ?? 0}% · HBAR {portfolio.dcaWeights?.okx?.HBAR ?? 0}% · LINK {portfolio.dcaWeights?.okx?.LINK ?? 0}%）
+            </span>
+          </div>
+
           {allocNotice && (
             <div className="text-xs font-semibold" style={{ color: 'var(--positive)' }}>
               ✓ {allocNotice}
+            </div>
+          )}
+
+          {dcaAdjustFeedback && (
+            <div
+              className={`rounded-xl p-3 space-y-2 text-xs ${
+                dcaAdjustFeedback.unchanged ? 'cws-badge-info' : 'cws-badge-pos'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-semibold">
+                  {dcaAdjustFeedback.message}
+                  {!dcaAdjustFeedback.unchanged && (
+                    <span className="ml-2 font-num">
+                      （總低配缺口：{maskText(privacyMode, formatMoney(dcaAdjustFeedback.totalGapUsd, currencyPrefs))}）
+                    </span>
+                  )}
+                </div>
+                {!dcaAdjustFeedback.unchanged && dcaAdjustFeedback.prevDcaWeights && (
+                  <button
+                    type="button"
+                    onClick={handleUndoDcaWeights}
+                    className="px-2.5 py-1 rounded-lg text-[11px] font-bold cws-elevated hover:opacity-90"
+                    style={{ color: 'var(--text-primary)' }}
+                  >
+                    撤銷此次微調
+                  </button>
+                )}
+              </div>
+              {Array.isArray(dcaAdjustFeedback.changes) && dcaAdjustFeedback.changes.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 font-num text-[11px]">
+                  {dcaAdjustFeedback.changes.map((c) => (
+                    <span key={c.symbol} className="px-2 py-0.5 rounded-lg cws-elevated">
+                      {c.symbol} {c.oldWeight}% → {c.newWeight}% ({c.delta >= 0 ? `+${c.delta}` : c.delta}% · 缺口{' '}
+                      {maskText(privacyMode, formatMoney(Math.max(0, Number(c.gapUsd || 0)), currencyPrefs))})
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
@@ -2076,14 +2221,23 @@ export default function WealthLedgerTab({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={handleExportCsv}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold cws-elevated"
-            style={{ color: 'var(--accent)' }}
-          >
-            <Download className="w-3.5 h-3.5" /> 匯出 CSV ({filteredTradeHistory.length} 筆)
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setCsvModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold cws-badge-info hover:opacity-90 transition"
+            >
+              <Upload className="w-3.5 h-3.5" /> CSV 匯入對帳
+            </button>
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold cws-elevated"
+              style={{ color: 'var(--accent)' }}
+            >
+              <Download className="w-3.5 h-3.5" /> 匯出 CSV ({filteredTradeHistory.length} 筆)
+            </button>
+          </div>
         </div>
 
         {/* Inline Forms: Real Sell + Cash Flow */}
@@ -2547,8 +2701,12 @@ export default function WealthLedgerTab({
                           </span>
                         )}
                       </td>
-                      <td className="py-2.5 px-3 max-w-[220px] truncate" style={{ color: 'var(--text-secondary)' }} title={row.note || ''}>
-                        {row.note || '—'}
+                      <td
+                        className="py-2.5 px-3 max-w-[220px] truncate"
+                        style={{ color: 'var(--text-secondary)' }}
+                        title={privacyMode && row.source === 'csv-reconcile' ? '•••••' : row.note || ''}
+                      >
+                        {privacyMode && row.source === 'csv-reconcile' ? '•••••' : row.note || '—'}
                       </td>
                       <td className="py-2.5 px-3 text-right">
                         <button
@@ -2569,6 +2727,16 @@ export default function WealthLedgerTab({
           </div>
         )}
       </section>
+
+      {csvModalOpen && (
+        <CsvReconcileModal
+          onClose={() => setCsvModalOpen(false)}
+          portfolio={portfolio}
+          onCommitPortfolio={commitPortfolio}
+          privacyMode={privacyMode}
+          currencyPrefs={currencyPrefs}
+        />
+      )}
     </div>
   );
 }

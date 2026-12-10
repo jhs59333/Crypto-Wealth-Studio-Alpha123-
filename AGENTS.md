@@ -26,6 +26,7 @@
 - **Zero-leak Privacy Mode**: Every monetary/principal/quantity readout (and strategy health-check summary) must render `•••••` when `privacyMode` is true, and sensitive numeric inputs must mask values (`type={privacyMode ? 'password' : 'number'}`).
 - **Verification before commit**: Run `node --test scripts/test-dual-invest-engine.mjs`, `npm run validate`, and `npm run build` (all exit `0`) before staging/committing.
 
-## 4. Shell & Git Hygiene (Windows)
+## 4. Shell, Git & Notion Hygiene (Windows)
 - Windows PowerShell 5.1 does not support `&&`; chain commands with `; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }`.
 - Never run `git add .`; always stage explicit tracked paths per `.agent/rules/auto-sync-github.md`.
+- **Auto-sync feature updates to Notion**: After every verified feature upgrade, UI change, bug fix, or real-trade/settlement commit pushed to `origin/main`, automatically update Notion chronicle page `432e3fb6-33cc-813c-9cd3-e79bca57c4a8` (`Crypto Wealth Studio × Alpha123 — 專案演進與實戰歷程總覽`) per `.agent/rules/auto-sync-notion.md`.

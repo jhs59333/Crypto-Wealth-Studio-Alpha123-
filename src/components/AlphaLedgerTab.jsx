@@ -51,6 +51,56 @@ import {
 
 const POWER2_AMOUNTS = [4096, 8192, 16384, 32768, 65536, 131072, 262144];
 const WEEKDAY_LABELS = ['日', '一', '二', '三', '四', '五', '六'];
+const NON_ALPHA_TICKER_TOKENS = new Set([
+  'UTC',
+  'USD',
+  'USDT',
+  'USDC',
+  'TGE',
+  'API',
+  'APR',
+  'APY',
+  'CST',
+  'FAQ',
+  'NEW',
+  'LIVE',
+  'ALPHA',
+  'BINANCE',
+  'AIRDROP',
+  'BOX',
+  'BNB',
+]);
+
+function extractAlphaTokenSymbol({ symbol, title } = {}) {
+  const direct = String(symbol || '')
+    .trim()
+    .replace(/^\$/, '')
+    .toUpperCase();
+  if (
+    direct &&
+    /^[A-Z0-9][A-Z0-9_-]{0,15}$/.test(direct) &&
+    !NON_ALPHA_TICKER_TOKENS.has(direct)
+  ) {
+    return direct;
+  }
+  const rawTitle = String(title || '');
+  for (const m of rawTitle.matchAll(/\(\$?([A-Za-z0-9]{2,12})\)/g)) {
+    const cand = m[1].toUpperCase();
+    if (!NON_ALPHA_TICKER_TOKENS.has(cand)) return cand;
+  }
+  const dollarMatch = rawTitle.match(/\$([A-Za-z0-9]{2,12})\b/);
+  if (dollarMatch) {
+    const cand = dollarMatch[1].toUpperCase();
+    if (!NON_ALPHA_TICKER_TOKENS.has(cand)) return cand;
+  }
+  const listMatch = rawTitle.match(
+    /(?:will\s+(?:list|feature|launch)|lists|airdrop(?:\s+for)?|上線|空投)\s+([A-Z0-9]{2,12})\b/
+  );
+  if (listMatch && !NON_ALPHA_TICKER_TOKENS.has(listMatch[1])) {
+    return listMatch[1];
+  }
+  return '';
+}
 
 function csvCell(v) {
   const s = String(v ?? '');
@@ -301,6 +351,8 @@ export default function AlphaLedgerTab({
   alertConfig,
   onOpenAlertSettings,
   onTriggerAlphaBanner,
+  claimPrefill = null,
+  onConsumeClaimPrefill,
 }) {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [useUtcCutoff, setUseUtcCutoff] = useState(() => {
@@ -993,12 +1045,14 @@ export default function AlphaLedgerTab({
   // Modal state helper
   const activeModalSlot = modalDay ? daySlots31[modalDay - 1] : null;
   const [modalDraft, setModalDraft] = useState(null);
+  const [claimContextNote, setClaimContextNote] = useState('');
 
   const openModalForDay = (slot) => {
     if (!slot.isValid) return;
     const initAirdrops = slot.airdrops.length > 0
       ? slot.airdrops.map((a) => ({ name: a.name, income: String(a.income || 0) }))
       : [];
+    setClaimContextNote('');
     setModalDay(slot.day);
     setModalDraft({
       actualVolume: String(slot.entry ? Number(slot.entry.actualVolume ?? 0) : 16384),
@@ -1011,6 +1065,71 @@ export default function AlphaLedgerTab({
       airdropIncome: String(slot.airdropIncome || 0),
     });
   };
+
+  const openClaimModalForToday = ({ symbol = '', title = '', claimDeductPts = 15 } = {}) => {
+    const todayMonth = todayKey.slice(0, 7);
+    const todayDay = Number(todayKey.slice(8, 10));
+    if (!Number.isInteger(todayDay) || todayDay < 1 || todayDay > 31) return;
+    if (selectedMonth !== todayMonth) {
+      setSelectedMonth(todayMonth);
+    }
+
+    const cleanSymbol = extractAlphaTokenSymbol({ symbol, title });
+    const deduct =
+      Number.isFinite(Number(claimDeductPts)) && Number(claimDeductPts) > 0
+        ? Number(claimDeductPts)
+        : 15;
+    const todayEntry = activeAccount?.entries?.[todayKey] || null;
+    const existingDrops = getEntryAirdrops(todayEntry);
+    const existingDeduct = Number(todayEntry?.claimDeductPts || 0);
+    const alreadyHasToken =
+      cleanSymbol &&
+      existingDrops.some((d) => String(d.name || '').trim().toUpperCase() === cleanSymbol);
+
+    let nextAirdrops = [];
+    let nextAirdropName = cleanSymbol;
+    let nextAirdropIncome = String(todayEntry?.airdropIncome || 0);
+    let nextDeduct = existingDeduct > 0 ? existingDeduct : deduct;
+
+    if (existingDrops.length > 0) {
+      nextAirdrops = existingDrops.map((a) => ({
+        name: a.name,
+        income: String(a.income || 0),
+      }));
+      if (!alreadyHasToken) {
+        nextAirdrops.push({ name: cleanSymbol, income: '' });
+        nextDeduct = existingDeduct + deduct;
+      }
+      nextAirdropName = '';
+      nextAirdropIncome = '0';
+    }
+
+    setClaimContextNote(String(title || '').trim());
+    setModalDay(todayDay);
+    setModalDraft({
+      actualVolume: String(todayEntry ? Number(todayEntry.actualVolume ?? 0) : 16384),
+      multiplier: todayEntry?.multiplier || 4,
+      balancePts: todayEntry
+        ? Number(todayEntry.balancePts ?? activeAccount.defaultBalancePts ?? 2)
+        : activeAccount.defaultBalancePts ?? 2,
+      wearCost: String(todayEntry?.wearCost || 0),
+      claimDeductPts: nextDeduct,
+      airdrops: nextAirdrops,
+      airdropName: nextAirdropName,
+      airdropIncome: nextAirdropIncome,
+    });
+  };
+
+  useEffect(() => {
+    if (!claimPrefill) return;
+    openClaimModalForToday({
+      symbol: claimPrefill.symbol,
+      title: claimPrefill.title,
+      claimDeductPts: claimPrefill.claimDeductPts ?? 15,
+    });
+    onConsumeClaimPrefill?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [claimPrefill]);
 
   const saveModalDraft = () => {
     if (!activeModalSlot || !modalDraft) return;
@@ -1041,6 +1160,7 @@ export default function AlphaLedgerTab({
       airdropIncome: legacyIncome,
     });
     setModalDay(null);
+    setClaimContextNote('');
   };
 
   // Forecast SVG chart path coordinates
@@ -1432,19 +1552,37 @@ export default function AlphaLedgerTab({
                           {item.title}
                         </div>
                       </div>
-                      {item.url && (
-                        <a
-                          href={item.url}
-                          target="_blank"
-                          rel="noreferrer"
-                          onClick={() => markAlphaAnnouncementsRead([item.id])}
-                          className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-lg cws-elevated hover:opacity-80 text-[11px]"
-                          style={{ color: 'var(--accent)' }}
+                      <div className="flex flex-col items-end gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            markAlphaAnnouncementsRead([item.id]);
+                            openClaimModalForToday({
+                              symbol: item.tokenHint || extractAlphaTokenSymbol({ title: item.title }),
+                              title: item.title,
+                              claimDeductPts: 15,
+                            });
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold transition hover:opacity-90"
+                          style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
                         >
-                          <span>詳情</span>
-                          <ExternalLink className="w-3 h-3" />
-                        </a>
-                      )}
+                          <Gift className="w-3 h-3" />
+                          <span>登記領獎 (-15分)</span>
+                        </button>
+                        {item.url && (
+                          <a
+                            href={item.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            onClick={() => markAlphaAnnouncementsRead([item.id])}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg cws-elevated hover:opacity-80 text-[11px]"
+                            style={{ color: 'var(--accent)' }}
+                          >
+                            <span>詳情</span>
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        )}
+                      </div>
                     </div>
                   );
                 })}
@@ -2343,10 +2481,27 @@ export default function AlphaLedgerTab({
               <h3 className="text-base font-bold">
                 快速記帳 · {activeModalSlot.dateKey} (週{activeModalSlot.weekday})
               </h3>
-              <button type="button" onClick={() => setModalDay(null)} className="p-1 rounded hover:opacity-75">
+              <button
+                type="button"
+                onClick={() => {
+                  setModalDay(null);
+                  setClaimContextNote('');
+                }}
+                className="p-1 rounded hover:opacity-75"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>
+
+            {claimContextNote && (
+              <div className="rounded-xl px-3 py-2 text-xs cws-badge-pos flex items-start gap-2">
+                <Gift className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <span className="font-bold">已帶入空投領獎預填（-{modalDraft.claimDeductPts} 分）：</span>
+                  <span className="break-words">{claimContextNote}</span>
+                </div>
+              </div>
+            )}
 
             {/* Multiplier */}
             <div className="space-y-1.5">
@@ -2617,6 +2772,7 @@ export default function AlphaLedgerTab({
                   onClick={() => {
                     deleteEntry(activeModalSlot.dateKey);
                     setModalDay(null);
+                    setClaimContextNote('');
                   }}
                   className="px-3 py-2 rounded-xl text-xs font-semibold"
                   style={{ color: 'var(--negative)' }}
@@ -2629,7 +2785,10 @@ export default function AlphaLedgerTab({
               <div className="flex gap-2">
                 <button
                   type="button"
-                  onClick={() => setModalDay(null)}
+                  onClick={() => {
+                    setModalDay(null);
+                    setClaimContextNote('');
+                  }}
                   className="px-4 py-2 rounded-xl text-xs font-semibold cws-elevated"
                 >
                   取消

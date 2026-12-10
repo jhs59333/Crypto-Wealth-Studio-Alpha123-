@@ -28,6 +28,9 @@ jobs:
           node --test scripts/test-wolfy-wave.mjs
           node --test scripts/test-alpha-announcements.mjs
           node --test scripts/test-autopilot-engine.mjs
+          node --test scripts/test-backlog-automation.mjs
+          node --test scripts/test-csv-reconciler.mjs
+          node scripts/notify-dual-invest-digest.mjs --dry-run --test
 
       - name: Syntax-check API handlers
         run: |

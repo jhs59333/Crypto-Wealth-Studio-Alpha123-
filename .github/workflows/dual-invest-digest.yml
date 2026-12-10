@@ -1,0 +1,49 @@
+name: Daily Dual Invest Digest Push
+
+on:
+  schedule:
+    - cron: '05 08 * * *'
+    - cron: '30 14 * * *'
+  workflow_dispatch:
+    inputs:
+      window:
+        description: 'Digest window mode (auto, 1605 CST settlement review, or 2230 CST golden window)'
+        required: false
+        default: 'auto'
+        type: choice
+        options:
+          - auto
+          - '1605'
+          - '2230'
+      dry_run:
+        description: 'Dry run without sending push notifications'
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  send-dual-invest-digest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Compute & push Dual Investment daily digest
+        env:
+          ALPHA_WEBHOOK_URL: ${{ secrets.ALPHA_WEBHOOK_URL }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          BARK_URL: ${{ secrets.BARK_URL }}
+        run: |
+          WINDOW_ARG="${{ inputs.window || 'auto' }}"
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            node scripts/notify-dual-invest-digest.mjs --window="$WINDOW_ARG" --dry-run
+          else
+            node scripts/notify-dual-invest-digest.mjs --window="$WINDOW_ARG"
+          fi

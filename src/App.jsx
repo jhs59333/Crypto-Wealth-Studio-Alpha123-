@@ -183,6 +183,57 @@ class TabErrorBoundary extends React.Component {
   }
 }
 
+const NON_ALPHA_TICKER_TOKENS = new Set([
+  'UTC',
+  'USD',
+  'USDT',
+  'USDC',
+  'TGE',
+  'API',
+  'APR',
+  'APY',
+  'CST',
+  'FAQ',
+  'NEW',
+  'LIVE',
+  'ALPHA',
+  'BINANCE',
+  'AIRDROP',
+  'BOX',
+  'BNB',
+]);
+
+function extractAlphaTokenSymbol({ symbol, title } = {}) {
+  const direct = String(symbol || '')
+    .trim()
+    .replace(/^\$/, '')
+    .toUpperCase();
+  if (
+    direct &&
+    /^[A-Z0-9][A-Z0-9_-]{0,15}$/.test(direct) &&
+    !NON_ALPHA_TICKER_TOKENS.has(direct)
+  ) {
+    return direct;
+  }
+  const rawTitle = String(title || '');
+  for (const m of rawTitle.matchAll(/\(\$?([A-Za-z0-9]{2,12})\)/g)) {
+    const cand = m[1].toUpperCase();
+    if (!NON_ALPHA_TICKER_TOKENS.has(cand)) return cand;
+  }
+  const dollarMatch = rawTitle.match(/\$([A-Za-z0-9]{2,12})\b/);
+  if (dollarMatch) {
+    const cand = dollarMatch[1].toUpperCase();
+    if (!NON_ALPHA_TICKER_TOKENS.has(cand)) return cand;
+  }
+  const listMatch = rawTitle.match(
+    /(?:will\s+(?:list|feature|launch)|lists|airdrop(?:\s+for)?|上線|空投)\s+([A-Z0-9]{2,12})\b/
+  );
+  if (listMatch && !NON_ALPHA_TICKER_TOKENS.has(listMatch[1])) {
+    return listMatch[1];
+  }
+  return '';
+}
+
 export default function App() {
   const [theme, setTheme] = useState(() => {
     if (!localStorage.getItem('cws_v17_cyber_init')) {
@@ -214,6 +265,8 @@ export default function App() {
   const [dualInvestBanner, setDualInvestBanner] = useState(null);
   const [dualJumpTick, setDualJumpTick] = useState(0);
   const [alphaAlertBanner, setAlphaAlertBanner] = useState(null);
+  const [alphaClaimPrefill, setAlphaClaimPrefill] = useState(null);
+  const [macroStaleBanner, setMacroStaleBanner] = useState(null);
   const [wealthSellPrefill, setWealthSellPrefill] = useState(null);
   const [openAlertModalTick, setOpenAlertModalTick] = useState(0);
   const [alphaAnnState, setAlphaAnnState] = useState(readAlphaAnnState);
@@ -748,6 +801,57 @@ export default function App() {
     return saved;
   }, []);
 
+  const handlePrefillAlphaClaim = useCallback(({ symbol, title, itemIds } = {}) => {
+    const cleanSymbol = extractAlphaTokenSymbol({ symbol, title });
+    setAlphaClaimPrefill({
+      symbol: cleanSymbol,
+      title: String(title || '').trim(),
+      claimDeductPts: 15,
+      timestamp: Date.now(),
+    });
+    if (Array.isArray(itemIds) && itemIds.length > 0) {
+      markAlphaAnnouncementsRead(itemIds);
+    } else {
+      markAlphaAnnouncementsRead();
+    }
+    setAlphaAlertBanner(null);
+    setActiveTab('alpha');
+  }, []);
+
+  useEffect(() => {
+    const onAutopilotNavigate = (evt) => {
+      const act = evt?.detail;
+      if (!act || typeof act !== 'object') return;
+      if (act.section === 'radar' && (!act.tab || act.tab === 'overview')) {
+        setActiveTab('overview');
+        setMacroStaleBanner({
+          id: act.id || 'macro-calendar-stale-14d',
+          title: act.title || '總經行事曆將近過期（未來 14 天無 Tier-1 事件）',
+          detail:
+            act.detail ||
+            '請檢查 src/data/marketSnapshot.js 中的 RADAR_EVENTS，補充未來 14 天內 FOMC / NFP / CPI / PCE / PPI 排程後執行 npm run validate。',
+        });
+        window.scrollTo?.({ top: 0, behavior: 'smooth' });
+        return;
+      }
+      if (act.kind === 'alpha_airdrop_new') {
+        const sym = act.payload?.symbol || act.payload?.tokenHint || '';
+        const ttl = act.payload?.title || act.title || '';
+        if (sym || ttl) {
+          handlePrefillAlphaClaim({
+            symbol: sym,
+            title: ttl,
+            itemIds: act.payload?.itemIds,
+          });
+        } else {
+          setActiveTab('alpha');
+        }
+      }
+    };
+    window.addEventListener('cws-autopilot-navigate', onAutopilotNavigate);
+    return () => window.removeEventListener('cws-autopilot-navigate', onAutopilotNavigate);
+  }, [handlePrefillAlphaClaim]);
+
   const alertConfigRef = useRef(alertConfig);
   alertConfigRef.current = alertConfig;
   const lastAlphaPollMsRef = useRef(0);
@@ -1081,14 +1185,30 @@ export default function App() {
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  const firstItem = alphaAlertBanner.items?.[0];
+                  handlePrefillAlphaClaim({
+                    symbol: firstItem?.tokenHint || '',
+                    title: firstItem?.title || alphaAlertBanner.title || '',
+                    itemIds: (alphaAlertBanner.items || []).map((it) => it.id).filter(Boolean),
+                  });
+                }}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl font-bold transition hover:opacity-90"
+                style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
+              >
+                <Gift className="w-3.5 h-3.5" />
+                <span>登記空投 (-15分)</span>
+              </button>
               {alphaAlertBanner.url && (
                 <a
                   href={alphaAlertBanner.url}
                   target="_blank"
                   rel="noreferrer"
                   onClick={() => markAlphaAnnouncementsRead()}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl font-semibold transition hover:opacity-90"
-                  style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl font-semibold cws-elevated transition hover:opacity-90"
+                  style={{ color: 'var(--accent)' }}
                 >
                   <span>開啟官方公告</span>
                   <ExternalLink className="w-3.5 h-3.5" />
@@ -1168,6 +1288,27 @@ export default function App() {
           </div>
         )}
 
+        {macroStaleBanner && (
+          <div className="mb-4 rounded-2xl px-4 py-3 cws-badge-warn flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm shadow-sm">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <BellRing className="w-4 h-4 shrink-0 mt-0.5" style={{ color: 'var(--warning)' }} />
+              <div className="space-y-0.5 min-w-0">
+                <div className="font-bold text-sm">{macroStaleBanner.title}</div>
+                <div style={{ color: 'var(--text-secondary)' }}>{macroStaleBanner.detail}</div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setMacroStaleBanner(null)}
+              title="關閉提醒"
+              className="p-1.5 rounded-lg hover:opacity-75 shrink-0"
+              style={{ color: 'var(--text-muted)' }}
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
         <TabErrorBoundary tabKey={activeTab} onResetCache={handleResetCache}>
           {activeTab === 'overview' && (
             <OverviewTab
@@ -1213,6 +1354,8 @@ export default function App() {
               alertConfig={alertConfig}
               onOpenAlertSettings={() => setOpenAlertModalTick((t) => t + 1)}
               onTriggerAlphaBanner={setAlphaAlertBanner}
+              claimPrefill={alphaClaimPrefill}
+              onConsumeClaimPrefill={() => setAlphaClaimPrefill(null)}
             />
           )}
           {activeTab === 'wolfy' && (
