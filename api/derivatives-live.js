@@ -18,17 +18,155 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function toFiniteOrNull(val) {
+  if (val === null || val === undefined) return null;
+  if (typeof val === 'string' && val.trim() === '') return null;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : null;
+}
+
+function computeAnnualizedPct(fundingRatePct, fundingIntervalHours = 8) {
+  if (!Number.isFinite(fundingRatePct)) return null;
+  const interval =
+    Number.isFinite(fundingIntervalHours) && fundingIntervalHours > 0
+      ? fundingIntervalHours
+      : 8;
+  return fundingRatePct * (24 / interval) * 365;
+}
+
 export function classifyFundingRisk(fundingRatePct) {
-  if (!Number.isFinite(fundingRatePct)) {
+  const rate = toFiniteOrNull(fundingRatePct);
+  if (rate === null) {
     return { level: 'unknown', label: '數據不足', tone: 'muted' };
   }
-  if (fundingRatePct >= 0.03) {
+  if (rate >= 0.03) {
     return { level: 'overheated', label: '過熱防插針', tone: 'negative' };
   }
-  if (fundingRatePct < 0) {
+  if (rate < 0) {
     return { level: 'squeeze', label: '空頭擁擠・接針高勝率', tone: 'positive' };
   }
   return { level: 'neutral', label: '中性槓桿', tone: 'info' };
+}
+
+async function fetchBinanceFuturesAll(targetSymbols) {
+  const coins = {};
+  try {
+    const [premRes, infoRes] = await Promise.allSettled([
+      fetch('https://fapi.binance.com/fapi/v1/premiumIndex', {
+        signal: AbortSignal.timeout(4500),
+      }),
+      fetch('https://fapi.binance.com/fapi/v1/fundingInfo', {
+        signal: AbortSignal.timeout(4500),
+      }),
+    ]);
+
+    if (premRes.status !== 'fulfilled' || !premRes.value.ok) {
+      return coins;
+    }
+
+    const premRows = await premRes.value.json();
+    if (!Array.isArray(premRows) || premRows.length === 0) {
+      return coins;
+    }
+
+    const premByPair = {};
+    for (const row of premRows) {
+      if (row?.symbol) premByPair[String(row.symbol).toUpperCase()] = row;
+    }
+
+    const intervalByPair = {};
+    if (infoRes.status === 'fulfilled' && infoRes.value.ok) {
+      try {
+        const infoRows = await infoRes.value.json();
+        if (Array.isArray(infoRows)) {
+          for (const row of infoRows) {
+            const iv = toFiniteOrNull(row?.fundingIntervalHours);
+            if (row?.symbol && iv !== null && iv > 0) {
+              intervalByPair[String(row.symbol).toUpperCase()] = iv;
+            }
+          }
+        }
+      } catch {
+        // default to 8H
+      }
+    }
+
+    await Promise.all(
+      targetSymbols.map(async ({ symbol }) => {
+        const pair = `${symbol}USDT`;
+        const pRow = premByPair[pair];
+        if (!pRow) return;
+
+        const rawRate = toFiniteOrNull(pRow.lastFundingRate);
+        const fundingRatePct = rawRate !== null ? rawRate * 100 : null;
+        const markPrice = toFiniteOrNull(pRow.markPrice);
+        const indexPrice = toFiniteOrNull(pRow.indexPrice);
+        const nextFundingTimeMs = toFiniteOrNull(pRow.nextFundingTime);
+        const fundingIntervalHours = intervalByPair[pair] ?? 8;
+
+        const [oiRes, lsRes] = await Promise.allSettled([
+          fetch(`https://fapi.binance.com/fapi/v1/openInterest?symbol=${pair}`, {
+            signal: AbortSignal.timeout(4000),
+          }),
+          fetch(
+            `https://fapi.binance.com/futures/data/globalLongShortAccountRatio?symbol=${pair}&period=5m&limit=1`,
+            { signal: AbortSignal.timeout(4000) }
+          ),
+        ]);
+
+        let openInterestCoin = null;
+        let openInterestUsd = null;
+        if (oiRes.status === 'fulfilled' && oiRes.value.ok) {
+          try {
+            const oj = await oiRes.value.json();
+            const oi = toFiniteOrNull(oj?.openInterest);
+            if (oi !== null && oi > 0) {
+              openInterestCoin = oi;
+              if (markPrice !== null && markPrice > 0) {
+                openInterestUsd = oi * markPrice;
+              }
+            }
+          } catch {
+            // ignore OI JSON error
+          }
+        }
+
+        let longShortRatio = null;
+        if (lsRes.status === 'fulfilled' && lsRes.value.ok) {
+          try {
+            const lj = await lsRes.value.json();
+            const ratio = toFiniteOrNull(Array.isArray(lj) ? lj[0]?.longShortRatio : null);
+            if (ratio !== null && ratio > 0) {
+              longShortRatio = ratio;
+            }
+          } catch {
+            // ignore L/S JSON error
+          }
+        }
+
+        if (fundingRatePct === null && openInterestCoin === null) return;
+        coins[symbol] = {
+          symbol,
+          provider: 'Binance Futures',
+          fundingRatePct,
+          fundingIntervalHours,
+          annualizedPct: computeAnnualizedPct(fundingRatePct, fundingIntervalHours),
+          markPrice,
+          indexPrice,
+          nextFundingTimeMs,
+          nextFundingTime: nextFundingTimeMs ? new Date(nextFundingTimeMs).toISOString() : '',
+          openInterestUsd,
+          openInterestCoin,
+          longShortRatio,
+          updatedAtMs: Date.now(),
+          risk: classifyFundingRisk(fundingRatePct),
+        };
+      })
+    );
+  } catch {
+    // return whatever succeeded; caller falls back to OKX
+  }
+  return coins;
 }
 
 async function fetchOkxDerivativesForCoin({ symbol, instId, ccy }) {
@@ -49,16 +187,19 @@ async function fetchOkxDerivativesForCoin({ symbol, instId, ccy }) {
 
   let fundingRatePct = null;
   let nextFundingTime = '';
+  let nextFundingTimeMs = null;
   if (frRes.status === 'fulfilled' && frRes.value.ok) {
     try {
       const fj = await frRes.value.json();
       const row = fj?.data?.[0];
-      const r = Number(row?.fundingRate);
-      if (row && Number.isFinite(r)) {
+      const r = toFiniteOrNull(row?.fundingRate);
+      if (row && r !== null) {
         fundingRatePct = r * 100;
-        nextFundingTime = row?.nextFundingTime
-          ? new Date(Number(row.nextFundingTime)).toISOString()
-          : '';
+        const nft = toFiniteOrNull(row?.nextFundingTime);
+        if (nft !== null && nft > 0) {
+          nextFundingTimeMs = nft;
+          nextFundingTime = new Date(nft).toISOString();
+        }
       }
     } catch {
       // ignore malformed funding JSON
@@ -71,10 +212,10 @@ async function fetchOkxDerivativesForCoin({ symbol, instId, ccy }) {
     try {
       const oj = await oiRes.value.json();
       const row = oj?.data?.[0];
-      const oiUsd = Number(row?.oiUsd);
-      const oiCcy = Number(row?.oiCcy);
-      if (Number.isFinite(oiUsd) && oiUsd > 0) openInterestUsd = oiUsd;
-      if (Number.isFinite(oiCcy) && oiCcy > 0) openInterestCoin = oiCcy;
+      const oiUsd = toFiniteOrNull(row?.oiUsd);
+      const oiCcy = toFiniteOrNull(row?.oiCcy);
+      if (oiUsd !== null && oiUsd > 0) openInterestUsd = oiUsd;
+      if (oiCcy !== null && oiCcy > 0) openInterestCoin = oiCcy;
     } catch {
       // ignore malformed OI JSON
     }
@@ -86,11 +227,8 @@ async function fetchOkxDerivativesForCoin({ symbol, instId, ccy }) {
       const lj = await lsRes.value.json();
       const first = Array.isArray(lj?.data) ? lj.data[0] : null;
       const rawRatio = Array.isArray(first) ? first[1] : first?.longShortRatio;
-      const ratio =
-        rawRatio !== null && rawRatio !== undefined && String(rawRatio).trim() !== ''
-          ? Number(rawRatio)
-          : NaN;
-      if (Number.isFinite(ratio) && ratio > 0) longShortRatio = ratio;
+      const ratio = toFiniteOrNull(rawRatio);
+      if (ratio !== null && ratio > 0) longShortRatio = ratio;
     } catch {
       // gracefully leave longShortRatio as null for smaller caps / empty rubik responses
     }
@@ -100,80 +238,20 @@ async function fetchOkxDerivativesForCoin({ symbol, instId, ccy }) {
     return null;
   }
 
-  const annualizedPct = fundingRatePct !== null ? fundingRatePct * 3 * 365 : null;
   return {
     symbol,
     provider: 'OKX Public Futures',
     fundingRatePct,
-    annualizedPct,
+    fundingIntervalHours: 8,
+    annualizedPct: computeAnnualizedPct(fundingRatePct, 8),
+    nextFundingTimeMs,
     nextFundingTime,
     openInterestUsd,
     openInterestCoin,
     longShortRatio,
+    updatedAtMs: Date.now(),
     risk: classifyFundingRisk(fundingRatePct),
   };
-}
-
-async function fetchBinanceFuturesFallback({ symbol }) {
-  const pair = `${symbol}USDT`;
-  const [premRes, oiRes] = await Promise.allSettled([
-    fetch(`https://fapi.binance.com/fapi/v1/premiumIndex?symbol=${pair}`, {
-      signal: AbortSignal.timeout(4500),
-    }),
-    fetch(`https://fapi.binance.com/fapi/v1/openInterest?symbol=${pair}`, {
-      signal: AbortSignal.timeout(4500),
-    }),
-  ]);
-
-  let fundingRatePct = null;
-  let markPrice = null;
-  let nextFundingTime = '';
-  if (premRes.status === 'fulfilled' && premRes.value.ok) {
-    const pj = await premRes.value.json();
-    const r = Number(pj?.lastFundingRate);
-    const mp = Number(pj?.markPrice);
-    if (Number.isFinite(r)) fundingRatePct = r * 100;
-    if (Number.isFinite(mp) && mp > 0) markPrice = mp;
-    if (pj?.nextFundingTime) nextFundingTime = new Date(Number(pj.nextFundingTime)).toISOString();
-  }
-
-  let openInterestCoin = null;
-  let openInterestUsd = null;
-  if (oiRes.status === 'fulfilled' && oiRes.value.ok) {
-    const oj = await oiRes.value.json();
-    const oi = Number(oj?.openInterest);
-    if (Number.isFinite(oi) && oi > 0) {
-      openInterestCoin = oi;
-      if (markPrice) openInterestUsd = oi * markPrice;
-    }
-  }
-
-  if (fundingRatePct === null && openInterestCoin === null) return null;
-  return {
-    symbol,
-    provider: 'Binance Futures',
-    fundingRatePct,
-    annualizedPct: fundingRatePct !== null ? fundingRatePct * 3 * 365 : null,
-    nextFundingTime,
-    openInterestUsd,
-    openInterestCoin,
-    longShortRatio: null,
-    risk: classifyFundingRisk(fundingRatePct),
-  };
-}
-
-async function fetchCoinDerivatives(item) {
-  try {
-    const okxData = await fetchOkxDerivativesForCoin(item);
-    if (okxData) return okxData;
-  } catch {
-    // fallback below
-  }
-  try {
-    return await fetchBinanceFuturesFallback(item);
-  } catch {
-    return null;
-  }
 }
 
 export default async function handler(req, res) {
@@ -184,12 +262,21 @@ export default async function handler(req, res) {
   const coins = {};
   const sourceSet = new Set();
 
-  for (let i = 0; i < targetSymbols.length; i += BATCH_SIZE) {
+  // Primary source: Binance USDⓈ-M Futures (matches user's Binance trading desk)
+  const binanceCoins = await fetchBinanceFuturesAll(targetSymbols);
+  for (const [sym, data] of Object.entries(binanceCoins)) {
+    coins[sym] = data;
+    sourceSet.add(data.provider);
+  }
+
+  // Fallback for any missing symbol (e.g. Vercel geo-restriction on fapi.binance.com)
+  const missingSymbols = targetSymbols.filter((item) => !coins[item.symbol]);
+  for (let i = 0; i < missingSymbols.length; i += BATCH_SIZE) {
     if (i > 0) {
       await sleep(BATCH_DELAY_MS);
     }
-    const batch = targetSymbols.slice(i, i + BATCH_SIZE);
-    const results = await Promise.all(batch.map((item) => fetchCoinDerivatives(item)));
+    const batch = missingSymbols.slice(i, i + BATCH_SIZE);
+    const results = await Promise.all(batch.map((item) => fetchOkxDerivativesForCoin(item)));
     for (const data of results) {
       if (data) {
         coins[data.symbol] = data;
@@ -202,7 +289,7 @@ export default async function handler(req, res) {
   const ok = Object.keys(coins).length > 0;
   res.setHeader(
     'Cache-Control',
-    isForce || !ok ? 'no-store' : 'public, s-maxage=300, stale-while-revalidate=600'
+    isForce || !ok ? 'no-store' : 'public, s-maxage=15, stale-while-revalidate=30'
   );
 
   return res.status(200).json({

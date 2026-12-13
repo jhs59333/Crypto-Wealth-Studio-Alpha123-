@@ -164,13 +164,17 @@ function writeDualKlinesCache(payload) {
 function readDerivativesFundingHint() {
   try {
     if (typeof localStorage === 'undefined') return {};
-    const raw = localStorage.getItem(DERIVATIVES_CACHE_KEY);
+    const raw =
+      localStorage.getItem('cws_v17_derivatives_all_cache') ||
+      localStorage.getItem(DERIVATIVES_CACHE_KEY);
     if (!raw) return {};
     const parsed = JSON.parse(raw);
     const coins = parsed?.data?.coins || parsed?.coins || {};
     const out = {};
     for (const sym of DUAL_SYMBOLS) {
-      const fr = Number(coins?.[sym]?.fundingRatePct);
+      const rawRate = coins?.[sym]?.fundingRatePct;
+      if (rawRate === null || rawRate === undefined || String(rawRate).trim() === '') continue;
+      const fr = Number(rawRate);
       if (Number.isFinite(fr)) out[sym] = fr;
     }
     return out;

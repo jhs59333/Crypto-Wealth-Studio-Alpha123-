@@ -29,12 +29,11 @@ import {
   MACRO_ANCHORS,
 } from '../data/marketSnapshot';
 import EtfFlowChart from './EtfFlowChart';
+import PerpetualFundingRadar from './PerpetualFundingRadar';
 
 const KLINES_CACHE_KEY = 'cws_v17_klines_cache_v2';
 const KLINES_TTL_MS = 5 * 60 * 1000;
-const DERIV_ALL_CACHE_KEY = 'cws_v17_derivatives_all_cache';
-const DERIV_ALL_AT_KEY = 'cws_v17_derivatives_all_at';
-const DERIV_TTL_MS = 5 * 60 * 1000;
+const MACRO_REFRESH_MS = 5 * 60 * 1000;
 const MACRO_CACHE_TIME_KEY = 'cws_v17_macro_live_at';
 const MACRO_CACHE_DATA_KEY = 'cws_v17_macro_live_cache';
 const MACRO_TTL_MS = 60 * 60 * 1000;
@@ -121,15 +120,6 @@ function fmtPrice(val, decimals = 2) {
   })}`;
 }
 
-function fmtCompactUsd(val) {
-  const n = Number(val);
-  if (!Number.isFinite(n) || n <= 0) return '—';
-  if (n >= 1e9) return `$${(n / 1e9).toFixed(2)}B`;
-  if (n >= 1e6) return `$${(n / 1e6).toFixed(2)}M`;
-  if (n >= 1e3) return `$${(n / 1e3).toFixed(1)}K`;
-  return `$${n.toFixed(0)}`;
-}
-
 function fmtCandleTime(ts, bar) {
   const n = Number(ts);
   if (!Number.isFinite(n) || n <= 0) return '—';
@@ -183,20 +173,6 @@ function getRsiBadge(rsi) {
     bg: 'var(--accent-soft)',
     border: 'var(--border-subtle)',
   };
-}
-
-function getRiskStyle(risk) {
-  const tone = risk?.tone || 'muted';
-  if (tone === 'negative') {
-    return { color: 'var(--negative)', bg: 'rgba(244, 63, 94, 0.14)', border: 'rgba(244, 63, 94, 0.35)' };
-  }
-  if (tone === 'positive') {
-    return { color: 'var(--positive)', bg: 'rgba(16, 185, 129, 0.14)', border: 'rgba(16, 185, 129, 0.35)' };
-  }
-  if (tone === 'info') {
-    return { color: 'var(--info)', bg: 'var(--accent-soft)', border: 'var(--border-subtle)' };
-  }
-  return { color: 'var(--text-muted)', bg: 'var(--bg-elevated)', border: 'var(--border-subtle)' };
 }
 
 function formatFlowM(val) {
@@ -264,8 +240,7 @@ export default function MarketStructureTab({
   const [klinesLoading, setKlinesLoading] = useState(false);
   const [klinesErrorByBar, setKlinesErrorByBar] = useState({ '1D': '', '4H': '', '1W': '' });
 
-  const [derivatives, setDerivatives] = useState(null);
-  const [derivMeta, setDerivMeta] = useState({ status: 'idle', timeLabel: '', sources: [] });
+  const [derivSyncNonce, setDerivSyncNonce] = useState(0);
 
   const [liveMacro, setLiveMacro] = useState(null);
   const [macroSyncMeta, setMacroSyncMeta] = useState({ status: 'fallback', timeLabel: '' });
@@ -556,117 +531,6 @@ export default function MarketStructureTab({
     }
   }, []);
 
-  const fetchDerivativesAll = useCallback(async (force = false) => {
-    const nowMs = Date.now();
-    if (!force) {
-      const cachedAt = Number(localStorage.getItem(DERIV_ALL_AT_KEY) || '0');
-      const cachedRaw = localStorage.getItem(DERIV_ALL_CACHE_KEY);
-      if (cachedAt > 0 && nowMs - cachedAt < DERIV_TTL_MS && cachedRaw) {
-        try {
-          const parsed = JSON.parse(cachedRaw);
-          if (parsed?.coins && Object.keys(parsed.coins).length > 0) {
-            setDerivatives(parsed);
-            setDerivMeta({
-              status: 'cached',
-              timeLabel: fmtTimeClock(cachedAt),
-              sources: Array.isArray(parsed.sources) ? parsed.sources : [],
-            });
-            return;
-          }
-        } catch {
-          // ignore malformed cache
-        }
-      }
-    }
-
-    setDerivMeta((prev) => ({ ...prev, status: 'loading' }));
-    try {
-      let json = null;
-      try {
-        const url = `/api/derivatives-live?scope=all${force ? '&force=1' : ''}`;
-        const res = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(7000) });
-        const ct = res.headers.get('content-type') || '';
-        if (res.ok && ct.includes('application/json')) {
-          const parsed = await res.json();
-          if (parsed?.coins && Object.keys(parsed.coins).length > 0) {
-            json = parsed;
-          }
-        }
-      } catch {
-        // fallback directly to public OKX derivatives endpoints (e.g., local Vite dev)
-      }
-
-      if (!json) {
-        const coins = {};
-        const classifyFr = (frPct) => {
-          if (!Number.isFinite(frPct)) return { level: 'unknown', label: '數據不足', tone: 'muted' };
-          if (frPct >= 0.03) return { level: 'overheated', label: '過熱防插針', tone: 'negative' };
-          if (frPct < 0) return { level: 'squeeze', label: '空頭擁擠・接針高勝率', tone: 'positive' };
-          return { level: 'neutral', label: '中性槓桿', tone: 'info' };
-        };
-        await Promise.all(
-          COINS_CONFIG.map(async (c) => {
-            const instId = `${c.symbol}-USDT-SWAP`;
-            try {
-              const [frRes, oiRes] = await Promise.allSettled([
-                fetch(`https://www.okx.com/api/v5/public/funding-rate?instId=${instId}`, { signal: AbortSignal.timeout(4500) }),
-                fetch(`https://www.okx.com/api/v5/public/open-interest?instType=SWAP&instId=${instId}`, { signal: AbortSignal.timeout(4500) }),
-              ]);
-              let fundingRatePct = null;
-              let openInterestUsd = null;
-              if (frRes.status === 'fulfilled' && frRes.value.ok) {
-                const fj = await frRes.value.json();
-                const r = Number(fj?.data?.[0]?.fundingRate);
-                if (Number.isFinite(r)) fundingRatePct = r * 100;
-              }
-              if (oiRes.status === 'fulfilled' && oiRes.value.ok) {
-                const oj = await oiRes.value.json();
-                const oi = Number(oj?.data?.[0]?.oiUsd);
-                if (Number.isFinite(oi) && oi > 0) openInterestUsd = oi;
-              }
-              if (fundingRatePct !== null || openInterestUsd !== null) {
-                coins[c.symbol] = {
-                  symbol: c.symbol,
-                  provider: 'OKX Public Direct',
-                  fundingRatePct,
-                  annualizedPct: fundingRatePct !== null ? fundingRatePct * 3 * 365 : null,
-                  openInterestUsd,
-                  longShortRatio: null,
-                  risk: classifyFr(fundingRatePct),
-                };
-              }
-            } catch {
-              // ignore coin failure
-            }
-          })
-        );
-        if (Object.keys(coins).length > 0) {
-          json = {
-            ok: true,
-            scope: 'all',
-            fetchedAt: new Date().toISOString(),
-            sources: ['OKX Public Direct'],
-            coins,
-          };
-        }
-      }
-
-      if (!json?.coins || Object.keys(json.coins).length === 0) {
-        throw new Error('Empty derivatives payload');
-      }
-      localStorage.setItem(DERIV_ALL_CACHE_KEY, JSON.stringify(json));
-      localStorage.setItem(DERIV_ALL_AT_KEY, String(nowMs));
-      setDerivatives(json);
-      setDerivMeta({
-        status: 'live',
-        timeLabel: fmtTimeClock(nowMs),
-        sources: Array.isArray(json.sources) ? json.sources : [],
-      });
-    } catch {
-      setDerivMeta((prev) => ({ ...prev, status: 'error' }));
-    }
-  }, []);
-
   // Load klines for active bar + 1D matrix + 1W Bull Market Support Band
   useEffect(() => {
     fetchKlines(bar, false);
@@ -678,16 +542,14 @@ export default function MarketStructureTab({
     }
   }, [bar, fetchKlines]);
 
-  // Load live macro & 6-coin derivatives on mount and refresh periodically
+  // Load live macro on mount and refresh periodically (derivatives 1s stream lives in PerpetualFundingRadar)
   useEffect(() => {
     fetchLiveMacro(false);
-    fetchDerivativesAll(false);
     const timer = setInterval(() => {
       fetchLiveMacro(false);
-      fetchDerivativesAll(false);
-    }, DERIV_TTL_MS);
+    }, MACRO_REFRESH_MS);
     return () => clearInterval(timer);
-  }, [fetchLiveMacro, fetchDerivativesAll]);
+  }, [fetchLiveMacro]);
 
   // Reset hover index when symbol or timeframe changes
   useEffect(() => {
@@ -1163,11 +1025,10 @@ export default function MarketStructureTab({
             </button>
             <button
               type="button"
-              onClick={() => fetchDerivativesAll(true)}
-              disabled={derivMeta.status === 'loading'}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold cws-elevated hover:opacity-90 disabled:opacity-50"
+              onClick={() => setDerivSyncNonce((n) => n + 1)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold cws-elevated hover:opacity-90"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${derivMeta.status === 'loading' ? 'animate-spin' : ''}`} />
+              <RefreshCw className="w-3.5 h-3.5" />
               刷新合約
             </button>
           </div>
@@ -2194,103 +2055,8 @@ export default function MarketStructureTab({
         )}
       </div>
 
-      {/* Section 4B: 6 幣永續合約風控雷達 */}
-      <div className="cws-panel rounded-2xl p-4 sm:p-5 space-y-3.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 className="text-sm sm:text-base font-bold flex items-center gap-2">
-              <Flame className="w-4 h-4" style={{ color: 'var(--accent)' }} />
-              6 幣永續合約風控雷達
-            </h3>
-            <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-              監控 6 幣永續資金費率、年化槓桿成本、未平倉量 (OI) 與多空帳戶比，識別過熱防插針或空頭擠壓窗口。
-            </p>
-          </div>
-          <div className="text-[11px] font-num" style={{ color: 'var(--text-muted)' }}>
-            {derivMeta.status === 'error'
-              ? '永續合約即時端點暫時無回應'
-              : derivMeta.timeLabel
-              ? `更新時間：${derivMeta.timeLabel}${derivMeta.sources.length ? ` · ${derivMeta.sources.join(' / ')}` : ''}`
-              : '載入中...'}
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-          {COINS_CONFIG.map((cfg) => {
-            const d = derivatives?.coins?.[cfg.symbol] || null;
-            const riskStyle = getRiskStyle(d?.risk);
-            const fr = Number.isFinite(Number(d?.fundingRatePct)) ? Number(d.fundingRatePct) : null;
-            const ann = Number.isFinite(Number(d?.annualizedPct)) ? Number(d.annualizedPct) : null;
-            const oiUsd = Number.isFinite(Number(d?.openInterestUsd)) ? Number(d.openInterestUsd) : null;
-            const lsr = Number.isFinite(Number(d?.longShortRatio)) ? Number(d.longShortRatio) : null;
-
-            return (
-              <div key={cfg.symbol} className="cws-card rounded-xl p-3.5 space-y-2.5 text-xs">
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <span className="font-bold text-sm">{cfg.symbol}-USDT-SWAP</span>
-                    <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                      {d?.provider || cfg.exchange}
-                    </div>
-                  </div>
-                  <span
-                    className="px-2 py-0.5 rounded-full text-[11px] font-bold border"
-                    style={{
-                      color: riskStyle.color,
-                      backgroundColor: riskStyle.bg,
-                      borderColor: riskStyle.border,
-                    }}
-                  >
-                    {d?.risk?.label || '數據不足'}
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2 pt-1">
-                  <div className="cws-elevated rounded-lg p-2">
-                    <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>資金費率 (8H)</div>
-                    <div
-                      className="font-num font-bold text-sm mt-0.5"
-                      style={{
-                        color:
-                          fr === null
-                            ? 'var(--text-muted)'
-                            : fr < 0
-                            ? 'var(--positive)'
-                            : fr >= 0.03
-                            ? 'var(--negative)'
-                            : 'var(--text-primary)',
-                      }}
-                    >
-                      {fr !== null ? `${fr >= 0 ? '+' : ''}${fr.toFixed(4)}%` : '—'}
-                    </div>
-                  </div>
-
-                  <div className="cws-elevated rounded-lg p-2">
-                    <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>年化資金費率</div>
-                    <div className="font-num font-bold text-sm mt-0.5">
-                      {ann !== null ? `${ann >= 0 ? '+' : ''}${ann.toFixed(2)}%` : '—'}
-                    </div>
-                  </div>
-
-                  <div className="cws-elevated rounded-lg p-2">
-                    <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>未平倉量 (OI)</div>
-                    <div className="font-num font-bold text-sm mt-0.5">
-                      {fmtCompactUsd(oiUsd)}
-                    </div>
-                  </div>
-
-                  <div className="cws-elevated rounded-lg p-2">
-                    <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>多空帳戶比</div>
-                    <div className="font-num font-bold text-sm mt-0.5">
-                      {lsr !== null ? lsr.toFixed(2) : '—'}
-                    </div>
-                  </div>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </div>
+      {/* Section 4B: 6 幣永續合約風控雷達 (1s Binance Futures WebSocket + REST 隔離元件) */}
+      <PerpetualFundingRadar syncTrigger={derivSyncNonce} />
     </div>
   );
 }
