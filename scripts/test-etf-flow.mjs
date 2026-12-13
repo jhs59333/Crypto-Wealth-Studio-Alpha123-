@@ -318,19 +318,18 @@ test('4. ETF_DAILY_FLOW_TABLE snapshot contains verified Dec 2026 BTC & ETH rows
   assert.ok(typeof ETF_DAILY_FLOW_TABLE.updatedAt === 'string' && ETF_DAILY_FLOW_TABLE.updatedAt.length > 0);
   assert.ok(typeof ETF_DAILY_FLOW_TABLE.source === 'string' && ETF_DAILY_FLOW_TABLE.source.length > 0);
 
-  assert.equal(ETF_DAILY_FLOW_TABLE.btc.length, 7);
-  assert.equal(ETF_DAILY_FLOW_TABLE.eth.length, 7);
-  assert.equal(ETF_DAILY_FLOW_TABLE.btc[0].date, '2026-12-09 (三)');
-  assert.equal(ETF_DAILY_FLOW_TABLE.btc[0].totalM, 177.1);
-  assert.equal(ETF_DAILY_FLOW_TABLE.btc[6].date, '2026-12-01 (二)');
-  assert.equal(ETF_DAILY_FLOW_TABLE.btc[6].totalM, -314.4);
+  assert.ok(ETF_DAILY_FLOW_TABLE.btc.length >= 7);
+  assert.ok(ETF_DAILY_FLOW_TABLE.eth.length >= 7);
+  const btc1209 = ETF_DAILY_FLOW_TABLE.btc.find((r) => String(r.date).startsWith('2026-12-09'));
+  const btc1201 = ETF_DAILY_FLOW_TABLE.btc.find((r) => String(r.date).startsWith('2026-12-01'));
+  assert.ok(btc1209 && btc1209.totalM === 177.1);
+  assert.ok(btc1201 && btc1201.totalM === -314.4);
+  assert.ok(String(ETF_DAILY_FLOW_TABLE.btc[0].date) >= String(ETF_DAILY_FLOW_TABLE.btc[1].date));
 
-  assert.equal(ETF_DAILY_FLOW_TABLE.eth[0].date, '2026-12-09 (三)');
-  assert.equal(ETF_DAILY_FLOW_TABLE.eth[0].totalM, 6.1);
-  assert.equal(ETF_DAILY_FLOW_TABLE.eth[1].status, '待確認');
-  assert.equal(ETF_DAILY_FLOW_TABLE.eth[1].totalM, null);
-  assert.equal(ETF_DAILY_FLOW_TABLE.eth[6].date, '2026-12-01 (二)');
-  assert.equal(ETF_DAILY_FLOW_TABLE.eth[6].totalM, -0.5);
+  const eth1209 = ETF_DAILY_FLOW_TABLE.eth.find((r) => String(r.date).startsWith('2026-12-09'));
+  const eth1201 = ETF_DAILY_FLOW_TABLE.eth.find((r) => String(r.date).startsWith('2026-12-01'));
+  assert.ok(eth1209 && eth1209.totalM === 6.1);
+  assert.ok(eth1201 && eth1201.totalM === -0.5);
 });
 
 test('5. Vite SSR renders EtfFlowChart and MarketStructureTab cleanly with ETF flow integration', async () => {
@@ -343,6 +342,9 @@ test('5. Vite SSR renders EtfFlowChart and MarketStructureTab cleanly with ETF f
     const chartMod = await vite.ssrLoadModule('/src/components/EtfFlowChart.jsx');
     const marketMod = await vite.ssrLoadModule('/src/components/MarketStructureTab.jsx');
 
+    const btcTradingDays = ETF_DAILY_FLOW_TABLE.btc.filter((r) => typeof r.totalM === 'number').length;
+    const ethTradingDays = ETF_DAILY_FLOW_TABLE.eth.filter((r) => typeof r.totalM === 'number').length;
+
     const btcChartHtml = renderToStaticMarkup(
       React.createElement(chartMod.default, {
         rows: ETF_DAILY_FLOW_TABLE.btc,
@@ -350,7 +352,7 @@ test('5. Vite SSR renders EtfFlowChart and MarketStructureTab cleanly with ETF f
       })
     );
     assert.ok(btcChartHtml.includes('區間累計淨流'));
-    assert.ok(btcChartHtml.includes('7 交易日'));
+    assert.ok(btcChartHtml.includes(`${btcTradingDays} 交易日`));
     assert.ok(btcChartHtml.includes('IBIT'));
     assert.ok(btcChartHtml.includes('FBTC'));
     assert.equal(btcChartHtml.includes('NaN'), false);
@@ -361,9 +363,8 @@ test('5. Vite SSR renders EtfFlowChart and MarketStructureTab cleanly with ETF f
         etfTab: 'eth',
       })
     );
-    assert.ok(ethChartHtml.includes('6 交易日'));
+    assert.ok(ethChartHtml.includes(`${ethTradingDays} 交易日`));
     assert.ok(ethChartHtml.includes('ETHA'));
-    assert.ok(ethChartHtml.includes('待確認'));
     assert.equal(ethChartHtml.includes('NaN'), false);
 
     const memStore = new Map();

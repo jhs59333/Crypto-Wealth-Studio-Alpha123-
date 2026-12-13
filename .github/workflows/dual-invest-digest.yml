@@ -2,7 +2,6 @@ name: Daily Dual Invest Digest Push
 
 on:
   schedule:
-    - cron: '05 08 * * *'
     - cron: '30 14 * * *'
   workflow_dispatch:
     inputs:

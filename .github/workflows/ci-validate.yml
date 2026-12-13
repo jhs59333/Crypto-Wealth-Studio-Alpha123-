@@ -33,7 +33,9 @@ jobs:
           node --test scripts/test-etf-flow.mjs
           node --test scripts/test-p0-upgrades.mjs
           node --test scripts/test-dual-buy-low-exec.mjs
+          node --test scripts/test-wealth-loop.mjs
           node scripts/notify-dual-invest-digest.mjs --dry-run --test
+          node scripts/notify-wealth-loop.mjs --dry-run --test
 
       - name: Syntax-check API handlers
         run: |

@@ -1,0 +1,46 @@
+name: Daily Wealth Operating Loop Push (16:00 CST)
+
+on:
+  schedule:
+    - cron: '0 8 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Dry run without sending Telegram / Bark / Webhook push notifications'
+        required: false
+        default: false
+        type: boolean
+      privacy:
+        description: 'Mask monetary balances in notification text'
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  send-wealth-loop:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Execute 16:00 CST Wealth Operating Loop & push to Telegram
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          BARK_URL: ${{ secrets.BARK_URL }}
+          ALPHA_WEBHOOK_URL: ${{ secrets.ALPHA_WEBHOOK_URL }}
+          CWS_GIST_TOKEN: ${{ secrets.CWS_GIST_TOKEN }}
+          CWS_GIST_ID: ${{ secrets.CWS_GIST_ID }}
+          WEALTH_LOOP_PRIVACY: ${{ inputs.privacy }}
+        run: |
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            node scripts/notify-wealth-loop.mjs --dry-run
+          else
+            node scripts/notify-wealth-loop.mjs
+          fi
