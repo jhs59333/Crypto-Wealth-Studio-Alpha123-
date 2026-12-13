@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-04T01:00:00.000Z",
+  "updatedAt": "2026-12-13T01:05:00.000Z",
   "inlineDates": [
     "2026-11-29",
     "2026-11-28",
@@ -10,6 +10,11 @@
     "2026-11"
   ],
   "dates": [
+    {
+      "date": "2026-12-13",
+      "month": "2026-12",
+      "headline": "BTC 挖礦難度急降 7.18% 緩解礦工投降壓力、12/11 BTC ETF 確認流出 -$197.2M，下週迎 11 月 PPI 與超級央行週"
+    },
     {
       "date": "2026-12-04",
       "month": "2026-12",
@@ -188,6 +193,17 @@
       "hawkDims": 4,
       "doveDims": 1,
       "neutralDims": 1
+    },
+    {
+      "date": "2026-12-13",
+      "month": "2026-12",
+      "headline": "BTC 挖礦難度急降 7.18% 緩解礦工投降壓力、12/11 BTC ETF 確認流出 -$197.2M，下週迎 11 月 PPI 與超級央行週",
+      "doveConf": 50,
+      "hawkConf": 85,
+      "neutralConf": 88,
+      "hawkDims": 2,
+      "doveDims": 1,
+      "neutralDims": 3
     }
   ]
 }
