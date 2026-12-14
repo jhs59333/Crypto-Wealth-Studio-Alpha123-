@@ -8,13 +8,15 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { createServer as createViteServer } from 'vite';
 import { Coins } from 'lucide-react';
 import {
+  buildTodayAlphaForecast,
   classifyAlphaAirdropAnnouncement,
   detectNewAlphaAnnouncements,
+  extractAlphaEventDetails,
   fetchBinanceAlphaAnnouncements,
   formatAlphaAirdropNotification,
   normalizeAndFilterAnnouncements,
 } from '../src/utils/alphaAnnouncementCore.js';
-import { runWatchPass } from './watch-binance-alpha-airdrops.mjs';
+import { runDailyAlphaBrief, runWatchPass } from './watch-binance-alpha-airdrops.mjs';
 
 test('1. Classifier accurately identifies Alpha Airdrop / Box / TGE / Listing and rejects noise', () => {
   const airdrop = classifyAlphaAirdropAnnouncement({
@@ -317,4 +319,147 @@ test('5. Vite SSR verification of AlphaLedgerTab announcement radar, HeaderAndRa
   } finally {
     await vite.close();
   }
+});
+
+test('6. Binance News v4 + Alpha Token Schedule upcoming preview, competition separation, and TG daily brief', async () => {
+  // Dec 14, 2026 09:30:00 CST = 01:30:00Z
+  const nowMs = Date.parse('2026-12-14T01:30:00Z');
+  const futureListingMs = Date.parse('2026-12-14T10:00:00Z'); // 18:00 CST today!
+  const staleCompMs = Date.parse('2026-12-10T11:00:00Z');
+
+  // Trading competition without airdrop wording must be separated
+  const compCls = classifyAlphaAirdropAnnouncement({
+    title: 'Binance Alpha Trading Competition: Trade Saturn (STRN) and Share Rewards',
+  });
+  assert.ok(compCls);
+  assert.equal(compCls.category, 'trading_competition');
+  assert.equal(compCls.isAirdropConfirmed, false);
+
+  // Extract points threshold & early preview cues
+  const det = extractAlphaEventDetails(
+    'Binance Alpha will feature Nebula (NEB) and launch airdrop with 245 Alpha Points threshold',
+    { publishedTs: nowMs, scheduledTimeMs: futureListingMs, nowMs }
+  );
+  assert.equal(det.pointsThreshold, 245);
+  assert.equal(det.isEarlyPreview, true);
+  assert.equal(det.isTodayCst, true);
+  assert.equal(det.timingStage, 'upcoming_early');
+
+  const tgPosts = [];
+  const mockFetch = async (url, opts) => {
+    const u = String(url);
+    if (u.startsWith('https://api.telegram.org/')) {
+      tgPosts.push({ url: u, body: JSON.parse(opts.body) });
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    }
+    if (u.includes('pgc/feed/news/list')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          code: '000000',
+          data: {
+            vos: [
+              {
+                id: '998877',
+                date: Math.floor(nowMs / 1000) - 60,
+                title: 'Binance Alpha Will Launch Nebula (NEB) Airdrop With 245-Point Threshold at 18:00 CST',
+                subTitle: 'Eligible users with 245 Alpha Points can claim Nebula (NEB) airdrop.',
+                webLink: 'https://www.binance.com/en/square/post/998877',
+              },
+              {
+                id: '112233',
+                date: Math.floor(staleCompMs / 1000),
+                title: 'Binance Alpha Trading Competition: Trade Saturn (STRN)',
+                subTitle: 'Trade STRN on Binance Alpha',
+                webLink: 'https://www.binance.com/en/square/post/112233',
+              },
+            ],
+          },
+        }),
+      };
+    }
+    if (u.includes('alpha/all/token/list')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          code: '000000',
+          data: [
+            {
+              alphaId: 'ALPHA_999',
+              symbol: 'ORBIT',
+              name: 'Orbit Protocol',
+              chainName: 'BSC',
+              listingTime: futureListingMs + 3600 * 1000,
+              onlineAirdrop: true,
+              onlineTge: false,
+              mulPoint: 4,
+              fullyDelisted: false,
+            },
+          ],
+        }),
+      };
+    }
+    if (u.includes('binance.com')) {
+      return { ok: true, status: 200, json: async () => ({ code: '000000', data: { catalogs: [] } }) };
+    }
+    return { ok: true, status: 200, text: async () => '<rss><channel></channel></rss>' };
+  };
+
+  const fetched = await fetchBinanceAlphaAnnouncements({
+    fetchImpl: mockFetch,
+    timeoutMs: 2500,
+    nowMs,
+  });
+  assert.equal(fetched.ok, true);
+  assert.equal(fetched.officialAvailable, true);
+  assert.ok(fetched.sources.includes('BinanceNews快訊(EN)'));
+  assert.ok(fetched.sources.includes('Alpha官方代幣清單'));
+  assert.equal(fetched.forecast.statusCode, 'UPCOMING_CONFIRMED');
+  assert.equal(fetched.forecast.hasAirdropTodayOrUpcoming, true);
+  assert.ok(fetched.forecast.upcomingItems.some((it) => it.tokenHint === 'NEB' && it.pointsThreshold === 245));
+  assert.ok(fetched.forecast.upcomingItems.some((it) => it.tokenHint === 'ORBIT'));
+  // Trading competition must NOT appear inside today's airdrop forecast
+  assert.equal(
+    fetched.forecast.upcomingItems.some((it) => it.category === 'trading_competition'),
+    false
+  );
+
+  // Trigger live mocked TG daily morning brief
+  const briefRes = await runDailyAlphaBrief({
+    slot: 'morning',
+    dryRun: false,
+    fetchImpl: mockFetch,
+    env: { TELEGRAM_BOT_TOKEN: '12345:TESTTOKEN', TELEGRAM_CHAT_ID: '5031703667' },
+    nowMs,
+  });
+  assert.equal(briefRes.ok, true);
+  assert.equal(briefRes.deliveries.length, 1);
+  assert.equal(briefRes.deliveries[0].channel, 'telegram');
+  assert.equal(briefRes.deliveries[0].ok, true);
+  assert.equal(tgPosts.length, 1);
+  assert.ok(tgPosts[0].body.text.includes('早盤 09:30 空投預報'));
+  assert.ok(tgPosts[0].body.text.includes('[NEB]'));
+  assert.ok(tgPosts[0].body.text.includes('245 分'));
+  assert.ok(tgPosts[0].body.text.includes('[ORBIT]'));
+
+  // Empty forecast still produces explicit NO_AIRDROP_TODAY status ignoring competitions
+  const compOnlyForecast = buildTodayAlphaForecast(
+    normalizeAndFilterAnnouncements(
+      [
+        {
+          source: 'Binance 官方',
+          sourceTier: 'official',
+          code: 'comp1',
+          title: 'Binance Alpha Trading Competition: Trade Saturn (STRN)',
+          publishedTs: nowMs - 1000,
+        },
+      ],
+      { nowMs }
+    ),
+    nowMs
+  );
+  assert.equal(compOnlyForecast.statusCode, 'NO_AIRDROP_TODAY');
+  assert.equal(compOnlyForecast.hasAirdropTodayOrUpcoming, false);
 });

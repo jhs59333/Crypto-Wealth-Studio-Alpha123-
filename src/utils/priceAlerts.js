@@ -33,7 +33,7 @@ export function createDefaultAlertConfig() {
     customRules: [],
     alphaAirdropEnabled: true,
     alphaOnlyConfirmedAirdrops: false,
-    alphaPollMinutes: 3,
+    alphaPollMinutes: 1,
   };
 }
 

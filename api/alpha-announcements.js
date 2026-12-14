@@ -12,7 +12,7 @@ export default async function handler(req, res) {
 
     res.setHeader(
       'Cache-Control',
-      isForce || !result.ok ? 'no-store' : 'public, s-maxage=90, stale-while-revalidate=180'
+      isForce || !result.ok ? 'no-store' : 'public, s-maxage=25, stale-while-revalidate=45'
     );
 
     return res.status(200).json(result);

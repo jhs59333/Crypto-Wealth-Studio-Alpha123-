@@ -1,4 +1,5 @@
 import {
+  buildTodayAlphaForecast,
   detectNewAlphaAnnouncements,
   formatAlphaAirdropNotification,
   normalizeAndFilterAnnouncements,
@@ -17,6 +18,7 @@ export function createDefaultAlphaAnnState() {
     sources: [],
     officialAvailable: false,
     lastCheckedAt: '',
+    forecast: null,
   };
 }
 
@@ -43,6 +45,7 @@ export function normalizeAlphaAnnState(raw) {
     sources,
     officialAvailable: Boolean(raw.officialAvailable),
     lastCheckedAt: typeof raw.lastCheckedAt === 'string' ? raw.lastCheckedAt : '',
+    forecast: raw.forecast && typeof raw.forecast === 'object' ? raw.forecast : null,
   };
 }
 
@@ -182,12 +185,22 @@ export async function pollAlphaAnnouncements({ force = false, alertConfig = null
       }
     );
 
+    const nowMs = Date.now();
+    const cutoff24h = nowMs - 24 * 3600 * 1000;
+    const isFreshAlertItem = (it) =>
+      Boolean(it?.id) &&
+      it.category !== 'trading_competition' &&
+      ((it.scheduledTimeMs && it.scheduledTimeMs > nowMs) || (it.publishedTs || 0) >= cutoff24h);
+
+    const alertItems = newItems.filter(isFreshAlertItem);
+    const itemsMap = new Map((fetched.items || []).map((it) => [it.id, it]));
+
     let alertPayload = null;
-    if (newItems.length > 0 && cfg?.alphaAirdropEnabled !== false) {
-      alertPayload = formatAlphaAirdropNotification(newItems);
+    if (alertItems.length > 0 && cfg?.alphaAirdropEnabled !== false) {
+      alertPayload = formatAlphaAirdropNotification(alertItems);
       appendAlertHistory([
         {
-          key: `alpha-${newItems[0].id}`,
+          key: `alpha-${alertItems[0].id}`,
           title: alertPayload.title,
           body: alertPayload.body,
         },
@@ -200,23 +213,30 @@ export async function pollAlphaAnnouncements({ force = false, alertConfig = null
     }
 
     const mergedUnread = [
-      ...newItems.map((i) => i.id),
+      ...alertItems.map((i) => i.id),
       ...(Array.isArray(prev.unreadIds) ? prev.unreadIds : []),
-    ];
+    ].filter((id) => {
+      const it = itemsMap.get(id);
+      return it ? isFreshAlertItem(it) : false;
+    });
+
+    const latestItems = (fetched.items || []).slice(0, 40);
+    const forecast = fetched.forecast || buildTodayAlphaForecast(latestItems, nowMs);
 
     const saved = saveAlphaAnnState({
       initialized: true,
       seenIds: nextSeenIds,
       unreadIds: mergedUnread,
-      items: (fetched.items || []).slice(0, 40),
+      items: latestItems,
       sources: fetched.sources || [],
       officialAvailable: Boolean(fetched.officialAvailable),
       lastCheckedAt: nowIso,
+      forecast,
     });
 
     return {
       state: saved,
-      newItems,
+      newItems: alertItems,
       alertPayload,
       ok: true,
     };

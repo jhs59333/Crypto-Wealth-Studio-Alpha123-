@@ -885,7 +885,7 @@ export default function App() {
 
   useEffect(() => {
     runAlphaAnnPoll(false);
-    const pollMs = Math.max(1, Number(alertConfig?.alphaPollMinutes || 3)) * 60 * 1000;
+    const pollMs = Math.max(1, Number(alertConfig?.alphaPollMinutes || 1)) * 60 * 1000;
     const timer = setInterval(() => {
       if (alertConfigRef.current?.alphaAirdropEnabled !== false) {
         runAlphaAnnPoll(false);
@@ -894,7 +894,7 @@ export default function App() {
     const onVisibility = () => {
       if (
         document.visibilityState === 'visible' &&
-        Date.now() - lastAlphaPollMsRef.current >= 60 * 1000
+        Date.now() - lastAlphaPollMsRef.current >= 30 * 1000
       ) {
         runAlphaAnnPoll(false);
       }

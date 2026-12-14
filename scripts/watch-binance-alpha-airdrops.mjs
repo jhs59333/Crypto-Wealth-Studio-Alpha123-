@@ -3,15 +3,19 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
+  buildTodayAlphaForecast,
   detectNewAlphaAnnouncements,
   fetchBinanceAlphaAnnouncements,
   formatAlphaAirdropNotification,
+  formatAlphaDailyBriefNotification,
 } from '../src/utils/alphaAnnouncementCore.js';
 import { validateAllowedWebhookUrl } from '../api/send-alert.js';
 
 function parseCliArgs(argv) {
   const args = {
     watch: false,
+    dailyBrief: false,
+    slot: 'auto',
     intervalSec: 180,
     statePath: '.alpha-airdrop-state.json',
     onlyAirdrop: false,
@@ -23,7 +27,13 @@ function parseCliArgs(argv) {
     const a = argv[i];
     if (a === '--watch') args.watch = true;
     else if (a === '--once') args.watch = false;
-    else if (a === '--only-airdrop') args.onlyAirdrop = true;
+    else if (a === '--daily-brief') args.dailyBrief = true;
+    else if (a === '--slot' && argv[i + 1]) {
+      args.slot = String(argv[i + 1]).trim();
+      i += 1;
+    } else if (a.startsWith('--slot=')) {
+      args.slot = a.slice('--slot='.length).trim();
+    } else if (a === '--only-airdrop') args.onlyAirdrop = true;
     else if (a === '--dry-run') args.dryRun = true;
     else if (a === '--test') args.test = true;
     else if (a === '--win-notify') args.winNotify = true;
@@ -259,10 +269,13 @@ export async function runWatchPass({
     }
   );
 
+  // Separate trading competitions from actual airdrop/TGE pushes
+  const alertNewItems = newItems.filter((it) => it.category !== 'trading_competition');
+
   let deliveries = [];
   let payload = null;
-  if (newItems.length > 0) {
-    payload = formatAlphaAirdropNotification(newItems);
+  if (alertNewItems.length > 0) {
+    payload = formatAlphaAirdropNotification(alertNewItems);
     deliveries = await dispatchMultiChannelPush(payload, { env, fetchImpl, dryRun, winNotify });
   }
 
@@ -271,24 +284,110 @@ export async function runWatchPass({
     initialized: true,
     seenIds: nextSeenIds,
     lastCheckedAt: nowIso,
-    lastNotifiedAt: newItems.length > 0 ? nowIso : prev.lastNotifiedAt,
+    lastNotifiedAt: alertNewItems.length > 0 ? nowIso : prev.lastNotifiedAt,
   });
 
   return {
     ok: true,
     isFirstRun,
-    newItems,
+    newItems: alertNewItems,
     scannedCount: fetched.totalScanned,
     matchedCount: fetched.items.length,
     officialAvailable: fetched.officialAvailable,
     sources: fetched.sources,
+    forecast: fetched.forecast,
     deliveries,
     payload,
   };
 }
 
+function resolveDailyBriefSlotLabel(slot, nowMs = Date.now()) {
+  const norm = String(slot || 'auto').toLowerCase();
+  if (norm === 'morning') return '早盤 09:30 空投預報';
+  if (norm === 'afternoon') return '午盤 15:00 空投預報';
+  if (norm === 'manual') return '即時空投預報';
+  const cstHour = Number(
+    new Date(nowMs).toLocaleString('en-US', {
+      timeZone: 'Asia/Taipei',
+      hour: 'numeric',
+      hour12: false,
+    })
+  );
+  if (Number.isFinite(cstHour) && cstHour < 12) return '早盤 09:30 空投預報';
+  if (Number.isFinite(cstHour) && cstHour >= 14 && cstHour < 17) return '午盤 15:00 空投預報';
+  return '今日空投預報';
+}
+
+export async function runDailyAlphaBrief({
+  slot = 'auto',
+  dryRun = false,
+  winNotify = false,
+  fetchImpl = fetch,
+  env = process.env,
+  nowMs = Date.now(),
+} = {}) {
+  const fetched = await fetchBinanceAlphaAnnouncements({
+    fetchImpl,
+    includeListings: true,
+    timeoutMs: 6500,
+    nowMs,
+  });
+
+  const forecast = fetched.forecast || buildTodayAlphaForecast(fetched.items || [], nowMs);
+  const slotLabel = resolveDailyBriefSlotLabel(slot, nowMs);
+  const payload = formatAlphaDailyBriefNotification(forecast, {
+    slotLabel,
+    sources: fetched.sources || [],
+    officialAvailable: Boolean(fetched.officialAvailable),
+  });
+  const deliveries = await dispatchMultiChannelPush(payload, { env, fetchImpl, dryRun, winNotify });
+
+  return {
+    ok: Boolean(fetched.ok),
+    dailyBrief: true,
+    slot,
+    slotLabel,
+    officialAvailable: Boolean(fetched.officialAvailable),
+    sources: fetched.sources || [],
+    scannedCount: fetched.totalScanned || 0,
+    matchedCount: (fetched.items || []).length,
+    forecast,
+    payload,
+    deliveries,
+  };
+}
+
 async function main() {
   const args = parseCliArgs(process.argv.slice(2));
+  if (args.dailyBrief) {
+    const res = await runDailyAlphaBrief({
+      slot: args.slot,
+      dryRun: args.dryRun,
+      winNotify: args.winNotify,
+    });
+    console.log(
+      JSON.stringify({
+        checkedAt: new Date().toISOString(),
+        ok: res.ok,
+        dailyBrief: true,
+        slot: res.slot,
+        slotLabel: res.slotLabel,
+        officialAvailable: res.officialAvailable,
+        sources: res.sources,
+        scannedCount: res.scannedCount,
+        matchedCount: res.matchedCount,
+        statusCode: res.forecast?.statusCode,
+        hasAirdropTodayOrUpcoming: Boolean(res.forecast?.hasAirdropTodayOrUpcoming),
+        upcomingCount: res.forecast?.upcomingItems?.length || 0,
+        todayCount: res.forecast?.todayItems?.length || 0,
+        title: res.payload?.title,
+        body: res.payload?.body,
+        deliveries: res.deliveries,
+      })
+    );
+    return;
+  }
+
   const execPass = async () => {
     const res = await runWatchPass({
       statePath: args.statePath,
