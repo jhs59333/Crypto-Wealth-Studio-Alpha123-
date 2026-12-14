@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-13T01:05:00.000Z",
+  "updatedAt": "2026-12-14T01:05:00.000Z",
   "inlineDates": [
     "2026-11-29",
     "2026-11-28",
@@ -10,6 +10,11 @@
     "2026-11"
   ],
   "dates": [
+    {
+      "date": "2026-12-14",
+      "month": "2026-12",
+      "headline": "BTC 終結歷史 9 連黑、日本 Q4 短觀跳升至 +27 引爆 BoJ/ECB/BoE 超級央行週，恐懼指數再降至 6"
+    },
     {
       "date": "2026-12-13",
       "month": "2026-12",
@@ -204,6 +209,17 @@
       "hawkDims": 2,
       "doveDims": 1,
       "neutralDims": 3
+    },
+    {
+      "date": "2026-12-14",
+      "month": "2026-12",
+      "headline": "BTC 終結歷史 9 連黑、日本 Q4 短觀跳升至 +27 引爆 BoJ/ECB/BoE 超級央行週，恐懼指數再降至 6",
+      "doveConf": 53,
+      "hawkConf": 84,
+      "neutralConf": 88,
+      "hawkDims": 2,
+      "doveDims": 2,
+      "neutralDims": 2
     }
   ]
 }
