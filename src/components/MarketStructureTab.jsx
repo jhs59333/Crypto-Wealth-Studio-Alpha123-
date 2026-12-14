@@ -30,6 +30,7 @@ import {
 } from '../data/marketSnapshot';
 import EtfFlowChart from './EtfFlowChart';
 import PerpetualFundingRadar from './PerpetualFundingRadar';
+import UsDebtChart from './UsDebtChart';
 
 const KLINES_CACHE_KEY = 'cws_v17_klines_cache_v2';
 const KLINES_TTL_MS = 5 * 60 * 1000;
@@ -1904,6 +1905,9 @@ export default function MarketStructureTab({
           </div>
         </div>
       </div>
+
+      {/* Section 4A-DEBT: 美國聯邦總國債趨勢圖表 */}
+      <UsDebtChart us10yAnchor={liveMacro?.anchors?.us10y || null} />
 
       {/* Section 4A-ETF: 美國現貨 BTC / ETH ETF 淨流向圖表與明細 */}
       <div className="cws-panel rounded-2xl p-4 sm:p-5 space-y-4">

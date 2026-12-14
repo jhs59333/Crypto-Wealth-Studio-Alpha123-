@@ -59,6 +59,7 @@ import { readDualTwapCache } from '../utils/dualTwap';
 import { readAlphaAccounts } from '../utils/alphaStore';
 import DualInvestmentPanel, { DualInvestCountdownBadge } from './DualInvestmentPanel';
 import DailyAutopilotBar from './DailyAutopilotBar';
+import UsDebtChart from './UsDebtChart';
 
 const NEWS_FILTERS = [
   { id: 'all', label: '全部快訊' },
@@ -1710,6 +1711,9 @@ export default function OverviewTab({
             })}
           </div>
       </div>
+
+      {/* Section 4: US National Debt Trend Chart */}
+      <UsDebtChart />
 
       {/* Portfolio & DCA Weights Edit Modal */}
       {isEditPortfolioOpen && portfolioDraft && (

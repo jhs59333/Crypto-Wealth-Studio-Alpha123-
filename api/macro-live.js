@@ -596,8 +596,59 @@ async function fetchLiveMacroAnchors() {
   return hitCount > 0 ? anchors : null;
 }
 
+async function fetchUs10yHistory() {
+  const url = 'https://query1.finance.yahoo.com/v8/finance/chart/%5ETNX?range=10y&interval=1wk';
+  const res = await fetch(url, {
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (compatible; CryptoWealthStudio/17.0)',
+      Accept: 'application/json',
+    },
+    signal: AbortSignal.timeout(5500),
+  });
+  if (!res.ok) throw new Error(`Yahoo ^TNX HTTP ${res.status}`);
+  const json = await res.json();
+  const result = json?.chart?.result?.[0];
+  const timestamps = Array.isArray(result?.timestamp) ? result.timestamp : [];
+  const closes = Array.isArray(result?.indicators?.quote?.[0]?.close)
+    ? result.indicators.quote[0].close
+    : [];
+  const points = [];
+  for (let i = 0; i < timestamps.length; i += 1) {
+    const ts = Number(timestamps[i]);
+    const raw = Number(closes[i]);
+    if (!Number.isFinite(ts) || ts <= 0 || !Number.isFinite(raw) || raw <= 0) continue;
+    const yieldPct = raw > 15 ? raw / 10 : raw;
+    const date = new Date(ts * 1000).toISOString().slice(0, 10);
+    points.push({ date, yieldPct: Number(yieldPct.toFixed(3)) });
+  }
+  return points;
+}
+
 export default async function handler(req, res) {
   const isForce = String(req?.query?.force || '') === '1';
+
+  if (String(req?.query?.us10yHistory || '') === '1') {
+    try {
+      const points = await fetchUs10yHistory();
+      res.setHeader(
+        'Cache-Control',
+        isForce || points.length === 0 ? 'no-store' : 's-maxage=21600, stale-while-revalidate=43200'
+      );
+      return res.status(200).json({
+        ok: points.length > 0,
+        source: 'Yahoo Finance (^TNX)',
+        updatedAt: new Date().toISOString(),
+        points,
+      });
+    } catch {
+      res.setHeader('Cache-Control', 'no-store');
+      return res.status(200).json({
+        ok: false,
+        source: 'Yahoo Finance (^TNX)',
+        points: [],
+      });
+    }
+  }
 
   const tasks = await Promise.allSettled([
     fetchFearAndGreed(),
