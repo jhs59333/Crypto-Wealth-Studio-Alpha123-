@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-14T01:05:00.000Z",
+  "updatedAt": "2026-12-15T01:05:00.000Z",
   "inlineDates": [
     "2026-11-29",
     "2026-11-28",
@@ -10,6 +10,11 @@
     "2026-11"
   ],
   "dates": [
+    {
+      "date": "2026-12-15",
+      "month": "2026-12",
+      "headline": "S&P 500 跌破 7,000、BTC 回測 $46.4K 與 ETH 下探 $1,420，今夜 21:30 迎美國 11 月 PPI"
+    },
     {
       "date": "2026-12-14",
       "month": "2026-12",
@@ -219,6 +224,17 @@
       "neutralConf": 88,
       "hawkDims": 2,
       "doveDims": 2,
+      "neutralDims": 2
+    },
+    {
+      "date": "2026-12-15",
+      "month": "2026-12",
+      "headline": "S&P 500 跌破 7,000、BTC 回測 $46.4K 與 ETH 下探 $1,420，今夜 21:30 迎美國 11 月 PPI",
+      "doveConf": 49,
+      "hawkConf": 86,
+      "neutralConf": 90,
+      "hawkDims": 3,
+      "doveDims": 1,
       "neutralDims": 2
     }
   ]
