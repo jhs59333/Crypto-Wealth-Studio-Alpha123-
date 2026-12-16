@@ -37,6 +37,7 @@ jobs:
           node --test scripts/test-derivatives-realtime.mjs
           node --test scripts/test-us-debt-chart.mjs
           node --test scripts/test-realtime-sync.mjs
+          node --test scripts/test-chunk-retry.mjs
           node scripts/notify-dual-invest-digest.mjs --dry-run --test
           node scripts/notify-wealth-loop.mjs --dry-run --test
           node scripts/watch-binance-alpha-airdrops.mjs --daily-brief --dry-run

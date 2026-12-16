@@ -1,4 +1,4 @@
-const CACHE_NAME = 'cws-v17-shell-v2';
+const CACHE_NAME = 'cws-v17-shell-v3';
 const PRECACHE_URLS = ['/', '/manifest.webmanifest', '/icon.svg'];
 
 self.addEventListener('install', (event) => {
@@ -28,10 +28,12 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith('/api/')) return;
+  // Never intercept or serve hashed Vite JS/CSS chunks from stale SW caches
+  if (url.pathname.startsWith('/assets/')) return;
 
   if (request.mode === 'navigate') {
     event.respondWith(
-      fetch(request)
+      fetch(request, { cache: 'no-cache' })
         .then((response) => {
           if (response.ok && response.type === 'basic') {
             const copy = response.clone();

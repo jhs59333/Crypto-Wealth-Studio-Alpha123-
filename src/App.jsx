@@ -1,12 +1,17 @@
-import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { BellRing, Coins, ExternalLink, Gift, LayoutDashboard, LineChart, Wallet, Waves, X } from 'lucide-react';
 import HeaderAndRadar from './components/HeaderAndRadar';
 import OverviewTab from './components/OverviewTab';
-const WealthLedgerTab = lazy(() => import('./components/WealthLedgerTab'));
-const MarketStructureTab = lazy(() => import('./components/MarketStructureTab'));
-const AlphaLedgerTab = lazy(() => import('./components/AlphaLedgerTab'));
-const WolfyWaveTab = lazy(() => import('./components/WolfyWaveTab'));
-const CloudSyncModal = lazy(() => import('./components/CloudSyncModal'));
+import {
+  isChunkLoadError,
+  lazyWithChunkRetry,
+  triggerFreshReload,
+} from './utils/chunkRetry';
+const WealthLedgerTab = lazyWithChunkRetry(() => import('./components/WealthLedgerTab'));
+const MarketStructureTab = lazyWithChunkRetry(() => import('./components/MarketStructureTab'));
+const AlphaLedgerTab = lazyWithChunkRetry(() => import('./components/AlphaLedgerTab'));
+const WolfyWaveTab = lazyWithChunkRetry(() => import('./components/WolfyWaveTab'));
+const CloudSyncModal = lazyWithChunkRetry(() => import('./components/CloudSyncModal'));
 import { COINS_CONFIG, RADAR_EVENTS } from './data/marketSnapshot';
 import {
   readPortfolioState,
@@ -133,47 +138,69 @@ function buildInitialPrices() {
 class TabErrorBoundary extends React.Component {
   constructor(props) {
     super(props);
-    this.state = { hasError: false, errorMessage: '' };
+    this.state = { hasError: false, errorMessage: '', isChunkError: false };
   }
 
   static getDerivedStateFromError(error) {
     return {
       hasError: true,
       errorMessage: error?.message || '未知介面錯誤',
+      isChunkError: isChunkLoadError(error),
     };
   }
 
   componentDidUpdate(prevProps) {
     if (prevProps.tabKey !== this.props.tabKey && this.state.hasError) {
-      this.setState({ hasError: false, errorMessage: '' });
+      this.setState({ hasError: false, errorMessage: '', isChunkError: false });
     }
   }
 
   render() {
     if (this.state.hasError) {
+      const { isChunkError, errorMessage } = this.state;
       return (
         <div className="cws-panel rounded-2xl p-6 text-center space-y-3">
           <div className="text-base font-bold" style={{ color: 'var(--negative)' }}>
-            此分頁載入時發生錯誤
+            {isChunkError ? '偵測到網站已發布新版本' : '此分頁載入時發生錯誤'}
           </div>
+          {isChunkError && (
+            <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+              偵測到網站已發布新版本，舊分頁快取已失效。點擊下方「重新整理載入新版」即可恢復。
+            </p>
+          )}
           <p className="text-xs font-num" style={{ color: 'var(--text-muted)' }}>
-            {this.state.errorMessage}
+            {errorMessage}
           </p>
           <div className="flex items-center justify-center gap-2 pt-1">
-            <button
-              type="button"
-              onClick={() => this.setState({ hasError: false, errorMessage: '' })}
-              className="px-3.5 py-2 rounded-xl text-xs font-semibold"
-              style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
-            >
-              重試載入
-            </button>
+            {isChunkError ? (
+              <button
+                type="button"
+                onClick={() => triggerFreshReload({ bypassCooldown: true })}
+                className="px-3.5 py-2 rounded-xl text-xs font-semibold"
+                style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
+              >
+                重新整理載入新版
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => this.setState({ hasError: false, errorMessage: '', isChunkError: false })}
+                className="px-3.5 py-2 rounded-xl text-xs font-semibold"
+                style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
+              >
+                重試載入
+              </button>
+            )}
             {this.props.onResetCache && (
               <button
                 type="button"
                 onClick={() => {
                   this.props.onResetCache();
-                  this.setState({ hasError: false, errorMessage: '' });
+                  if (isChunkError) {
+                    triggerFreshReload({ bypassCooldown: true });
+                  } else {
+                    this.setState({ hasError: false, errorMessage: '', isChunkError: false });
+                  }
                 }}
                 className="px-3.5 py-2 rounded-xl text-xs font-semibold cws-elevated"
               >
