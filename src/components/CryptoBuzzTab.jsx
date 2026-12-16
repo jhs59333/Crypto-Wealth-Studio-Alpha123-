@@ -1,0 +1,717 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowUpRight,
+  ExternalLink,
+  Flame,
+  Hash,
+  MessageSquare,
+  RefreshCw,
+  Search,
+  Sparkles,
+  ThumbsUp,
+  TrendingUp,
+  X,
+} from 'lucide-react';
+import {
+  BUZZ_CACHE_TTL_MS,
+  BUZZ_NARRATIVES,
+  rankCryptoBuzz,
+  readCryptoBuzzCache,
+  writeCryptoBuzzCache,
+} from '../utils/cryptoBuzzEngine';
+import { FORCE_REALTIME_SYNC_EVENT, isPageVisible } from '../utils/realtimeBus';
+
+const BUZZ_VIEW_TABS = [
+  { id: 'all', label: '全部總覽' },
+  { id: 'narratives', label: '熱門賽道' },
+  { id: 'discussions', label: '社群熱議' },
+  { id: 'trending', label: '全球熱搜幣' },
+];
+
+const SOURCE_FILTER_OPTIONS = [
+  { id: 'all', label: '全部來源' },
+  { id: 'community', label: '社群熱議' },
+  { id: 'zh_media', label: '繁中快訊' },
+  { id: 'global_media', label: '國際熱點' },
+];
+
+const SENTIMENT_BADGE = {
+  熱議偏多: 'cws-badge-pos',
+  警覺偏空: 'cws-badge-neg',
+  觀點交鋒: 'cws-badge-info',
+};
+
+const EMPTY_BASELINE = rankCryptoBuzz({ discussions: [], cgTrendingCoins: [], cgCategories: [] });
+
+function fmtPct(val) {
+  const n = Number(val);
+  if (!Number.isFinite(val) || !Number.isFinite(n) || val === null) return '—';
+  return `${n >= 0 ? '+' : ''}${n.toFixed(2)}%`;
+}
+
+export default function CryptoBuzzTab() {
+  const [data, setData] = useState(() => readCryptoBuzzCache());
+  const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
+  const [isCachedFallback, setIsCachedFallback] = useState(false);
+
+  const [viewMode, setViewMode] = useState('all');
+  const [narrativeSort, setNarrativeSort] = useState('buzz'); // 'buzz' | 'change'
+  const [selectedNarrativeId, setSelectedNarrativeId] = useState('all');
+  const [sourceFilter, setSourceFilter] = useState('all');
+  const [keywordFilter, setKeywordFilter] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
+
+  const dataRef = useRef(data);
+  dataRef.current = data;
+  const inflightRef = useRef(0);
+
+  const fetchBuzz = useCallback(async (force = false) => {
+    const cached = readCryptoBuzzCache();
+    const nowMs = Date.now();
+    if (!force && cached?.updatedAtMs && nowMs - cached.updatedAtMs < BUZZ_CACHE_TTL_MS) {
+      setData(cached);
+      setIsCachedFallback(false);
+      return;
+    }
+
+    const reqId = ++inflightRef.current;
+    setLoading(true);
+    setErrorMsg('');
+
+    try {
+      const endpoint = force ? '/api/crypto-buzz?force=1' : '/api/crypto-buzz';
+      const res = await fetch(endpoint, { cache: 'no-store' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const json = await res.json();
+      if (reqId !== inflightRef.current) return;
+
+      if (json && Array.isArray(json.hotNarratives) && json.hotNarratives.length > 0) {
+        setData(json);
+        setIsCachedFallback(!json.ok);
+        if (json.ok) {
+          writeCryptoBuzzCache(json);
+        }
+      } else {
+        throw new Error(json?.error || '無法取得即時熱點資料');
+      }
+    } catch (err) {
+      if (reqId !== inflightRef.current) return;
+      if (dataRef.current || cached) {
+        setData(dataRef.current || cached);
+        setIsCachedFallback(true);
+      } else {
+        setErrorMsg(err?.message || '網路請求失敗，暫以離線基準賽道架構顯示');
+      }
+    } finally {
+      if (reqId === inflightRef.current) {
+        setLoading(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchBuzz(false);
+    const intervalId = setInterval(() => {
+      if (isPageVisible()) {
+        fetchBuzz(false);
+      }
+    }, BUZZ_CACHE_TTL_MS);
+
+    const onVisibility = () => {
+      if (isPageVisible()) {
+        fetchBuzz(false);
+      }
+    };
+    const onForceSync = () => fetchBuzz(true);
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibility);
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener(FORCE_REALTIME_SYNC_EVENT, onForceSync);
+    }
+    return () => {
+      clearInterval(intervalId);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibility);
+      }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener(FORCE_REALTIME_SYNC_EVENT, onForceSync);
+      }
+    };
+  }, [fetchBuzz]);
+
+  const activePayload = data || EMPTY_BASELINE;
+  const narrativeMetaById = useMemo(
+    () => Object.fromEntries(BUZZ_NARRATIVES.map((n) => [n.id, n])),
+    []
+  );
+
+  const sortedNarratives = useMemo(() => {
+    const list = Array.isArray(activePayload.hotNarratives) ? [...activePayload.hotNarratives] : [];
+    if (narrativeSort === 'change') {
+      return list.sort((a, b) => (b.change24hPct ?? -999) - (a.change24hPct ?? -999));
+    }
+    return list.sort((a, b) => b.buzzScore - a.buzzScore);
+  }, [activePayload.hotNarratives, narrativeSort]);
+
+  const top3Narratives = useMemo(
+    () => (Array.isArray(activePayload.hotNarratives) ? activePayload.hotNarratives.slice(0, 3) : []),
+    [activePayload.hotNarratives]
+  );
+
+  const filteredDiscussions = useMemo(() => {
+    const list = Array.isArray(activePayload.discussions) ? activePayload.discussions : [];
+    const q = searchQuery.trim().toLowerCase();
+    const kw = keywordFilter.replace(/^\$/, '').trim().toLowerCase();
+
+    return list.filter((item) => {
+      if (selectedNarrativeId !== 'all' && !(item.narrativeIds || []).includes(selectedNarrativeId)) {
+        return false;
+      }
+      if (sourceFilter !== 'all' && item.sourceType !== sourceFilter) {
+        return false;
+      }
+      if (kw) {
+        const hay = `${item.title} ${item.originalTitle} ${(item.tickers || []).join(' ')}`.toLowerCase();
+        if (!hay.includes(kw)) return false;
+      }
+      if (q) {
+        const hay = `${item.title} ${item.originalTitle} ${item.source} ${(item.tickers || []).join(' ')}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [activePayload.discussions, selectedNarrativeId, sourceFilter, keywordFilter, searchQuery]);
+
+  const handleToggleNarrative = (id) => {
+    setSelectedNarrativeId((prev) => (prev === id ? 'all' : id));
+  };
+
+  return (
+    <div className="space-y-5">
+      {/* Header Bento */}
+      <section className="cws-bento p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <Flame className="w-5 h-5" style={{ color: 'var(--accent)' }} />
+              <h2 className="text-base sm:text-lg font-bold tracking-tight">
+                B圈熱點 × 熱門賽道雷達
+              </h2>
+              <span
+                className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-full ${
+                  isCachedFallback ? 'cws-badge-warn' : 'cws-badge-pos'
+                }`}
+              >
+                {isCachedFallback
+                  ? `快取數據${activePayload.updatedAt ? ` (${activePayload.updatedAt})` : ''}`
+                  : activePayload.updatedAt
+                  ? `即時同步 ${activePayload.updatedAt}`
+                  : '待抓取即時源'}
+              </span>
+            </div>
+            <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+              彙整 Reddit 加密社群熱議、CoinGecko 全球熱搜與賽道板塊動能、Binance 領頭幣及動區／鏈新聞／CoinDesk 焦點（純市場風向觀察，不改動 6 幣零槓桿倉位）。
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => fetchBuzz(true)}
+            disabled={loading}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition hover:opacity-90 disabled:opacity-60"
+            style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>{loading ? '掃描中...' : '立即刷新'}</span>
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="cws-segment-bar" role="tablist" aria-label="B圈熱點切換">
+            {BUZZ_VIEW_TABS.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                role="tab"
+                aria-selected={viewMode === t.id}
+                data-active={viewMode === t.id}
+                onClick={() => setViewMode(t.id)}
+                className="cws-segment-btn"
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+
+          {Array.isArray(activePayload.sources) && activePayload.sources.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+              <span style={{ color: 'var(--text-muted)' }}>活躍來源：</span>
+              {activePayload.sources.slice(0, 6).map((src) => (
+                <span
+                  key={src}
+                  className="px-2 py-0.5 rounded-full font-medium"
+                  style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-secondary)' }}
+                >
+                  {src}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {errorMsg && (
+          <div className="rounded-xl px-3.5 py-2 text-xs cws-badge-warn">
+            {errorMsg}
+          </div>
+        )}
+      </section>
+
+      {/* Zone 1: Top 3 Hot Narratives Hero Strip */}
+      {(viewMode === 'all' || viewMode === 'narratives') && top3Narratives.length > 0 && (
+        <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          {top3Narratives.map((nar, idx) => {
+            const active = selectedNarrativeId === nar.id;
+            const hasPortfolio = Array.isArray(nar.linkedPortfolio) && nar.linkedPortfolio.length > 0;
+            const chg = nar.change24hPct;
+            return (
+              <button
+                key={nar.id}
+                type="button"
+                onClick={() => handleToggleNarrative(nar.id)}
+                className="cws-bento p-5 text-left flex flex-col justify-between gap-3 transition hover:opacity-95"
+                style={
+                  active
+                    ? { borderColor: 'var(--accent)', boxShadow: '0 0 0 1px var(--accent)' }
+                    : undefined
+                }
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span
+                        className="font-num text-[11px] font-bold px-2 py-0.5 rounded-full"
+                        style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+                      >
+                        TOP #{idx + 1}
+                      </span>
+                      {hasPortfolio && (
+                        <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full cws-badge-info">
+                          持倉相關 {nar.linkedPortfolio.join('/')}
+                        </span>
+                      )}
+                    </div>
+                    <h3 className="text-sm sm:text-base font-bold truncate">{nar.name}</h3>
+                  </div>
+
+                  <div className="text-right shrink-0">
+                    <div className="font-num text-lg font-bold" style={{ color: 'var(--accent)' }}>
+                      {nar.buzzScore}
+                    </div>
+                    <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                      熱度 / 100
+                    </div>
+                  </div>
+                </div>
+
+                <div className="h-1.5 rounded-full overflow-hidden" style={{ backgroundColor: 'var(--bg-input)' }}>
+                  <div
+                    className="h-full rounded-full transition-all"
+                    style={{ width: `${Math.min(100, nar.buzzScore)}%`, backgroundColor: 'var(--accent)' }}
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-num font-semibold" style={{ color: chg === null ? 'var(--text-muted)' : chg >= 0 ? 'var(--positive)' : 'var(--negative)' }}>
+                    24h {fmtPct(chg)}
+                  </span>
+                  <span style={{ color: 'var(--text-secondary)' }}>
+                    討論 {nar.mentionsCount} 則 · {nar.topTokens.slice(0, 3).join(' / ')}
+                  </span>
+                </div>
+              </button>
+            );
+          })}
+        </section>
+      )}
+
+      {/* Zone 2: Popular Narratives Leaderboard + Hot Keywords */}
+      {(viewMode === 'all' || viewMode === 'narratives') && (
+        <section className="cws-bento p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <TrendingUp className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+              <h3 className="text-sm sm:text-base font-bold">
+                10 大熱門賽道排行榜（Popular Narratives）
+              </h3>
+            </div>
+            <div className="cws-segment-bar text-xs">
+              <button
+                type="button"
+                data-active={narrativeSort === 'buzz'}
+                onClick={() => setNarrativeSort('buzz')}
+                className="cws-segment-btn"
+              >
+                依綜合熱度
+              </button>
+              <button
+                type="button"
+                data-active={narrativeSort === 'change'}
+                onClick={() => setNarrativeSort('change')}
+                className="cws-segment-btn"
+              >
+                依 24h 漲幅
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {sortedNarratives.map((nar, idx) => {
+              const active = selectedNarrativeId === nar.id;
+              const hasPortfolio = Array.isArray(nar.linkedPortfolio) && nar.linkedPortfolio.length > 0;
+              const sentCls = SENTIMENT_BADGE[nar.sentiment] || SENTIMENT_BADGE['觀點交鋒'];
+              return (
+                <button
+                  key={nar.id}
+                  type="button"
+                  onClick={() => handleToggleNarrative(nar.id)}
+                  className="cws-card rounded-2xl p-3.5 text-left flex flex-col gap-2.5 transition"
+                  style={
+                    active
+                      ? { borderColor: 'var(--accent)', backgroundColor: 'var(--accent-soft)' }
+                      : undefined
+                  }
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className="w-6 h-6 rounded-lg font-num text-xs font-bold flex items-center justify-center shrink-0"
+                        style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-secondary)' }}
+                      >
+                        {idx + 1}
+                      </span>
+                      <span className="font-bold text-sm truncate">{nar.name}</span>
+                      {hasPortfolio && (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded-md font-semibold cws-badge-info shrink-0">
+                          {nar.linkedPortfolio.join('/')}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0 text-xs font-num">
+                      <span
+                        className="font-bold"
+                        style={{
+                          color:
+                            nar.change24hPct === null
+                              ? 'var(--text-muted)'
+                              : nar.change24hPct >= 0
+                              ? 'var(--positive)'
+                              : 'var(--negative)',
+                        }}
+                      >
+                        {fmtPct(nar.change24hPct)}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full text-[11px] font-bold" style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--accent)' }}>
+                        {nar.buzzScore} 分
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="text-xs truncate" style={{ color: 'var(--text-muted)' }}>
+                    {nar.description}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <div className="flex flex-wrap items-center gap-1">
+                      {nar.topTokens.map((tk) => (
+                        <span
+                          key={tk}
+                          className="font-num px-1.5 py-0.5 rounded font-semibold"
+                          style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-secondary)' }}
+                        >
+                          ${tk}
+                        </span>
+                      ))}
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <span className={`px-2 py-0.5 rounded-full font-semibold ${sentCls}`}>
+                        {nar.sentiment}
+                      </span>
+                      <span className="font-num" style={{ color: 'var(--text-muted)' }}>
+                        討論 {nar.mentionsCount}
+                      </span>
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          {Array.isArray(activePayload.hotKeywords) && activePayload.hotKeywords.length > 0 && (
+            <div className="pt-2 border-t flex flex-wrap items-center gap-2 text-xs" style={{ borderColor: 'var(--border-subtle)' }}>
+              <span className="inline-flex items-center gap-1 font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                <Hash className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
+                今日高頻熱詞：
+              </span>
+              {activePayload.hotKeywords.map((item) => {
+                const isSelected = keywordFilter === item.keyword;
+                return (
+                  <button
+                    key={item.keyword}
+                    type="button"
+                    onClick={() =>
+                      setKeywordFilter((prev) => (prev === item.keyword ? '' : item.keyword))
+                    }
+                    className="font-num px-2.5 py-1 rounded-full text-[11px] font-semibold border transition"
+                    style={
+                      isSelected
+                        ? { backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)', borderColor: 'var(--accent)' }
+                        : { backgroundColor: 'var(--bg-elevated)', color: 'var(--text-secondary)', borderColor: 'var(--border-subtle)' }
+                    }
+                  >
+                    {item.keyword}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Zone 3: Global Trending Coins (Read-Only Market Observation) */}
+      {(viewMode === 'all' || viewMode === 'trending') && (
+        <section className="cws-bento p-5 space-y-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Sparkles className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+              <h3 className="text-sm sm:text-base font-bold">全球熱搜人氣幣（CoinGecko Trending Top 10）</h3>
+            </div>
+            <span className="text-[11px] px-2.5 py-0.5 rounded-full cws-badge-neutral">
+              純熱搜觀察・不影響 6 幣實盤
+            </span>
+          </div>
+
+          {Array.isArray(activePayload.trendingCoins) && activePayload.trendingCoins.length > 0 ? (
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+              {activePayload.trendingCoins.map((coin, idx) => {
+                const narName = narrativeMetaById[coin.narrativeIds?.[0]]?.shortName || 'Macro';
+                return (
+                  <div key={coin.id} className="cws-card rounded-2xl p-3.5 space-y-2 text-xs">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="font-num text-[11px] font-bold" style={{ color: 'var(--text-muted)' }}>
+                        #{idx + 1}
+                      </span>
+                      <span
+                        className="text-[10px] px-1.5 py-0.5 rounded-md font-medium truncate"
+                        style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-secondary)' }}
+                      >
+                        {narName}
+                      </span>
+                    </div>
+                    <div>
+                      <div className="font-num font-bold text-sm truncate">{coin.symbol}</div>
+                      <div className="text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
+                        {coin.name}
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-between gap-1 pt-1 border-t font-num" style={{ borderColor: 'var(--border-subtle)' }}>
+                      <span
+                        className="font-bold"
+                        style={{
+                          color:
+                            coin.change24h === null
+                              ? 'var(--text-muted)'
+                              : coin.change24h >= 0
+                              ? 'var(--positive)'
+                              : 'var(--negative)',
+                        }}
+                      >
+                        {fmtPct(coin.change24h)}
+                      </span>
+                      {coin.marketCapRank && (
+                        <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                          MCap #{coin.marketCapRank}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="cws-card rounded-2xl p-4 text-xs" style={{ color: 'var(--text-muted)' }}>
+              CoinGecko 熱搜榜暫未回傳（可能遭限流或離線），上方 10 大賽道與下方社群／媒體討論仍正常即時匯整。點擊右上「立即刷新」可重試。
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Zone 4: Community & Media Discussions Feed */}
+      {(viewMode === 'all' || viewMode === 'discussions') && (
+        <section className="cws-bento p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <MessageSquare className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+              <h3 className="text-sm sm:text-base font-bold">
+                大家正在聊什麼（{filteredDiscussions.length} 則熱議）
+              </h3>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="cws-segment-bar text-xs">
+                {SOURCE_FILTER_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    data-active={sourceFilter === opt.id}
+                    onClick={() => setSourceFilter(opt.id)}
+                    className="cws-segment-btn"
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2" style={{ color: 'var(--text-muted)' }} />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="搜尋幣種或話題..."
+                  className="cws-input rounded-xl pl-8 pr-3 py-1.5 text-xs w-44 sm:w-52"
+                />
+              </div>
+            </div>
+          </div>
+
+          {(selectedNarrativeId !== 'all' || keywordFilter) && (
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span style={{ color: 'var(--text-muted)' }}>目前篩選：</span>
+              {selectedNarrativeId !== 'all' && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedNarrativeId('all')}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full font-semibold cws-badge-info"
+                >
+                  <span>賽道：{narrativeMetaById[selectedNarrativeId]?.name || selectedNarrativeId}</span>
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+              {keywordFilter && (
+                <button
+                  type="button"
+                  onClick={() => setKeywordFilter('')}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full font-semibold cws-badge-pos"
+                >
+                  <span>關鍵字：{keywordFilter}</span>
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+          )}
+
+          {filteredDiscussions.length === 0 ? (
+            <div className="cws-card rounded-2xl p-6 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
+              目前篩選條件下尚無討論項目；可點選重置篩選或點擊「立即刷新」抓取最新B圈熱點。
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+              {filteredDiscussions.map((item) => {
+                const sentCls = SENTIMENT_BADGE[item.sentiment] || SENTIMENT_BADGE['觀點交鋒'];
+                const primaryNar = narrativeMetaById[item.narrativeIds?.[0]]?.shortName || 'Macro';
+                return (
+                  <div key={item.id} className="cws-card rounded-2xl p-4 flex flex-col justify-between gap-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className="px-2 py-0.5 rounded-md font-semibold"
+                          style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-secondary)' }}
+                        >
+                          {item.source}
+                        </span>
+                        <span
+                          className="px-2 py-0.5 rounded-md font-semibold"
+                          style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+                        >
+                          {primaryNar}
+                        </span>
+                        <span className={`px-2 py-0.5 rounded-full font-semibold ${sentCls}`}>
+                          {item.sentiment}
+                        </span>
+                      </div>
+                      <span className="font-num" style={{ color: 'var(--text-muted)' }}>
+                        {item.publishedAt}
+                      </span>
+                    </div>
+
+                    <div className="space-y-1">
+                      {item.url ? (
+                        <a
+                          href={item.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-sm font-semibold leading-snug hover:underline inline-flex items-start gap-1"
+                          style={{ color: 'var(--text-primary)' }}
+                        >
+                          <span>{item.title}</span>
+                          <ArrowUpRight className="w-3.5 h-3.5 shrink-0 mt-0.5" style={{ color: 'var(--accent)' }} />
+                        </a>
+                      ) : (
+                        <div className="text-sm font-semibold leading-snug">{item.title}</div>
+                      )}
+                      {item.originalTitle && item.originalTitle !== item.title && (
+                        <div className="text-[11px] line-clamp-1" style={{ color: 'var(--text-muted)' }}>
+                          {item.originalTitle}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px]">
+                      <div className="flex flex-wrap items-center gap-1">
+                        {(item.tickers || []).map((tk) => (
+                          <span
+                            key={tk}
+                            className="font-num px-1.5 py-0.5 rounded font-semibold"
+                            style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-secondary)' }}
+                          >
+                            ${tk}
+                          </span>
+                        ))}
+                      </div>
+
+                      <div className="flex items-center gap-3 font-num" style={{ color: 'var(--text-muted)' }}>
+                        {item.upvotes > 0 && (
+                          <span className="inline-flex items-center gap-1">
+                            <ThumbsUp className="w-3 h-3" /> {item.upvotes}
+                          </span>
+                        )}
+                        {item.comments > 0 && (
+                          <span className="inline-flex items-center gap-1">
+                            <MessageSquare className="w-3 h-3" /> {item.comments}
+                          </span>
+                        )}
+                        {item.url && (
+                          <a
+                            href={item.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-0.5 font-sans font-semibold hover:underline"
+                            style={{ color: 'var(--accent)' }}
+                          >
+                            原文 <ExternalLink className="w-3 h-3" />
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+    </div>
+  );
+}

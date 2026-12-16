@@ -5,6 +5,7 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  Flame,
   Gift,
   Layers,
   LayoutDashboard,
@@ -25,6 +26,7 @@ const DualTabWorkspace = lazyWithChunkRetry(() => import('./components/DualTabWo
 const WealthLedgerTab = lazyWithChunkRetry(() => import('./components/WealthLedgerTab'));
 const MarketStructureTab = lazyWithChunkRetry(() => import('./components/MarketStructureTab'));
 const AlphaLedgerTab = lazyWithChunkRetry(() => import('./components/AlphaLedgerTab'));
+const CryptoBuzzTab = lazyWithChunkRetry(() => import('./components/CryptoBuzzTab'));
 const CloudSyncModal = lazyWithChunkRetry(() => import('./components/CloudSyncModal'));
 import { COINS_CONFIG, RADAR_EVENTS } from './data/marketSnapshot';
 import {
@@ -91,6 +93,7 @@ const TABS = [
   { id: 'wealth', label: '資產止盈', shortLabel: '資產', icon: Wallet },
   { id: 'alpha', label: 'Alpha 空投', shortLabel: 'Alpha', icon: Coins },
   { id: 'market', label: '市場總經', shortLabel: '市場', icon: LineChart },
+  { id: 'buzz', label: '幣圈熱點', shortLabel: '熱點', icon: Flame },
 ];
 
 const VALID_TAB_IDS = new Set(TABS.map((t) => t.id));
@@ -821,6 +824,7 @@ export default function App() {
     localStorage.removeItem('cws_v17_wolfy_wave_cache');
     localStorage.removeItem('cws_us_debt_cache');
     localStorage.removeItem('cws_us10y_history_cache');
+    localStorage.removeItem('cws_v17_crypto_buzz_cache');
     const fresh = {};
     for (const c of COINS_CONFIG) {
       fresh[c.symbol] = {
@@ -1611,6 +1615,11 @@ export default function App() {
                 />
               </Suspense>
             )}
+            {activeTab === 'buzz' && (
+              <Suspense fallback={<div className="cws-bento p-6 text-sm" style={{ color: 'var(--text-muted)' }}>載入B圈熱點與熱門賽道模組中...</div>}>
+                <CryptoBuzzTab privacyMode={privacyMode} />
+              </Suspense>
+            )}
           </TabErrorBoundary>
         </main>
 
@@ -1621,7 +1630,7 @@ export default function App() {
 
       {/* Mobile Fixed Bottom Navigation Bar */}
       <nav
-        className="lg:hidden fixed bottom-0 inset-x-0 z-40 cws-bottom-nav border-t grid grid-cols-5 px-1 pt-1.5 pb-1"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-40 cws-bottom-nav border-t grid grid-cols-6 px-1 pt-1.5 pb-1"
         aria-label="手機版主導覽"
       >
         {TABS.map((tab) => {
