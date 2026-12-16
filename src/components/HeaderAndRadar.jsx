@@ -337,14 +337,14 @@ export default function HeaderAndRadar({
 
   return (
     <header
-      className="sticky top-0 z-30 border-b backdrop-blur-md"
+      className="relative z-30 border-b backdrop-blur-md"
       style={{ backgroundColor: 'var(--bg-glass)', borderColor: 'var(--border-subtle)' }}
     >
-      <div className="max-w-[1380px] mx-auto px-4 sm:px-6 lg:px-8">
-        {/* Razor-Clean Single-Row Sticky Top Bar */}
-        <div className="h-14 flex items-center justify-between gap-3">
+      <div className="max-w-[1380px] mx-auto px-3 sm:px-6 lg:px-8">
+        {/* Razor-Clean Single-Row Top Bar (scrolls naturally, never locks mobile viewport) */}
+        <div className="h-14 flex items-center justify-between gap-2 sm:gap-3">
           {/* Left: Page Context + Live BTC/ETH Tape + Macro Countdown */}
-          <div className="flex items-center gap-3 min-w-0">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
             <div
               className="lg:hidden w-8 h-8 rounded-xl flex items-center justify-center shrink-0"
               style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
@@ -370,14 +370,14 @@ export default function HeaderAndRadar({
               type="button"
               onClick={toggleRadarExpanded}
               title={radarExpanded ? '收合 6 幣報價與走廊' : '展開 6 幣報價與戰術走廊'}
-              className="inline-flex items-center gap-2 sm:gap-2.5 px-2.5 py-1 rounded-xl text-xs font-num cws-card hover:opacity-90 min-w-0"
+              className="inline-flex items-center gap-1.5 sm:gap-2.5 px-2 sm:px-2.5 py-1 rounded-xl text-[11px] sm:text-xs font-num cws-card hover:opacity-90 min-w-0"
             >
               <span
                 className="w-1.5 h-1.5 rounded-full shrink-0"
                 style={{ backgroundColor: streamDotColor }}
                 title={isPaused ? '串流已暫停' : streamStatus?.label}
               />
-              <span className="truncate">
+              <span className="whitespace-nowrap">
                 <strong style={{ color: 'var(--text-primary)' }}>BTC</strong>{' '}
                 <span>${btcPrice.toLocaleString('en-US', { maximumFractionDigits: 0 })}</span>{' '}
                 <span style={{ color: btcChg >= 0 ? 'var(--positive)' : 'var(--negative)' }}>
@@ -656,8 +656,22 @@ export default function HeaderAndRadar({
 
         {/* Collapsible 6-Coin Live Ticker + Bidirectional Corridors Drawer */}
         {radarExpanded && (
-          <div className="pb-4 pt-1 space-y-3 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 pt-2">
+          <div className="pb-4 pt-2 space-y-3 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                6 幣即時報價與戰術走廊
+              </span>
+              <button
+                type="button"
+                onClick={toggleRadarExpanded}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold cws-elevated hover:opacity-85"
+                style={{ color: 'var(--accent)' }}
+              >
+                <span>收合</span>
+                <ChevronUp className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
               {COINS_CONFIG.map((coin) => {
                 const live = prices?.[coin.symbol] || {
                   price: coin.fallbackPrice,
