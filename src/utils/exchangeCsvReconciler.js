@@ -992,7 +992,8 @@ function normalizeOutcomeForCompare(outcome) {
 }
 
 function getDualRecordSide(rec) {
-  if (rec.side === 'SELL_HIGH' || rec.side === 'BUY_LOW') return rec.side;
+  const rawSide = String(rec.side || '').toUpperCase();
+  if (rawSide === 'SELL_HIGH' || rawSide === 'BUY_LOW') return rawSide;
   if (/SELL_HIGH|高賣|高拋/i.test(`${rec.note || ''} ${rec.roundLabel || ''}`)) {
     return 'SELL_HIGH';
   }
@@ -1441,6 +1442,7 @@ export function applyReconciledDualRows(dualState, selectedItems = []) {
     const recordToInsert = {
       id: detId,
       symbol: sym,
+      side: item.side === 'SELL_HIGH' ? 'sell_high' : 'buy_low',
       trancheRole: 'single',
       nodeLabel: `${settleDateKey} 16:00 CST`,
       roundLabel: `1 天期 (16:00 CST 結算 · ${sideLabel})`,

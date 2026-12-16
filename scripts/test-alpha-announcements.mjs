@@ -278,7 +278,6 @@ test('5. Vite SSR verification of AlphaLedgerTab announcement radar, HeaderAndRa
       );
       assert.ok(alphaHtml.includes('幣安 Alpha 官方空投公告即時監控'));
       assert.ok(alphaHtml.includes('立即掃描'));
-      assert.ok(alphaHtml.includes('模擬測試提醒'));
       assert.equal(alphaHtml.includes('NaN'), false);
 
       const alphaPrivacyHtml = renderToStaticMarkup(

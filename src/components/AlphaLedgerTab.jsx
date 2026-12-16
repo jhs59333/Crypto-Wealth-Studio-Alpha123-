@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  BellRing,
   Calendar,
   Check,
   ChevronDown,
@@ -17,7 +16,6 @@ import {
   Radio,
   RefreshCw,
   Settings,
-  Sparkles,
   Table,
   Target,
   Trash2,
@@ -39,6 +37,7 @@ import {
   ALPHA_STORAGE_KEY,
   ALPHA_UTC_CUTOFF_KEY,
   ALPHA_UPDATED_EVENT,
+  extractAlphaTokenSymbol,
   getEntryAirdrops,
 } from '../utils/alphaStore';
 import {
@@ -46,62 +45,11 @@ import {
   markAlphaAnnouncementsRead,
   pollAlphaAnnouncements,
   readAlphaAnnState,
-  triggerTestAlphaAnnouncementAlert,
 } from '../utils/alphaAnnouncementMonitor';
 import { buildTodayAlphaForecast } from '../utils/alphaAnnouncementCore';
 
 const POWER2_AMOUNTS = [4096, 8192, 16384, 32768, 65536, 131072, 262144];
 const WEEKDAY_LABELS = ['日', '一', '二', '三', '四', '五', '六'];
-const NON_ALPHA_TICKER_TOKENS = new Set([
-  'UTC',
-  'USD',
-  'USDT',
-  'USDC',
-  'TGE',
-  'API',
-  'APR',
-  'APY',
-  'CST',
-  'FAQ',
-  'NEW',
-  'LIVE',
-  'ALPHA',
-  'BINANCE',
-  'AIRDROP',
-  'BOX',
-  'BNB',
-]);
-
-function extractAlphaTokenSymbol({ symbol, title } = {}) {
-  const direct = String(symbol || '')
-    .trim()
-    .replace(/^\$/, '')
-    .toUpperCase();
-  if (
-    direct &&
-    /^[A-Z0-9][A-Z0-9_-]{0,15}$/.test(direct) &&
-    !NON_ALPHA_TICKER_TOKENS.has(direct)
-  ) {
-    return direct;
-  }
-  const rawTitle = String(title || '');
-  for (const m of rawTitle.matchAll(/\(\$?([A-Za-z0-9]{2,12})\)/g)) {
-    const cand = m[1].toUpperCase();
-    if (!NON_ALPHA_TICKER_TOKENS.has(cand)) return cand;
-  }
-  const dollarMatch = rawTitle.match(/\$([A-Za-z0-9]{2,12})\b/);
-  if (dollarMatch) {
-    const cand = dollarMatch[1].toUpperCase();
-    if (!NON_ALPHA_TICKER_TOKENS.has(cand)) return cand;
-  }
-  const listMatch = rawTitle.match(
-    /(?:will\s+(?:list|feature|launch)|lists|airdrop(?:\s+for)?|上線|空投)\s+([A-Z0-9]{2,12})\b/
-  );
-  if (listMatch && !NON_ALPHA_TICKER_TOKENS.has(listMatch[1])) {
-    return listMatch[1];
-  }
-  return '';
-}
 
 function csvCell(v) {
   const s = String(v ?? '');
@@ -304,46 +252,6 @@ function createInitialAccounts() {
   ];
 }
 
-function buildDemoEntries(year, month1Based) {
-  const prevMonthDate = new Date(year, month1Based - 2, 1);
-  const py = prevMonthDate.getFullYear();
-  const pm = prevMonthDate.getMonth() + 1;
-  const prevDays = getDaysInMonth(py, pm);
-
-  const entries = {};
-  for (let d = Math.max(1, prevDays - 5); d <= prevDays; d++) {
-    const key = formatDateKey(py, pm, d);
-    entries[key] = {
-      actualVolume: 16384,
-      multiplier: 4,
-      balancePts: 2,
-      wearCost: 3.4,
-      claimDeductPts: d === prevDays ? 15 : 0,
-      airdropName: d === prevDays ? 'ALPHA-INIT' : '',
-      airdropIncome: d === prevDays ? 48.0 : 0,
-    };
-  }
-
-  const maxD = getDaysInMonth(year, month1Based);
-  const sampleDays = Math.min(25, maxD);
-  for (let d = 1; d <= sampleDays; d++) {
-    const key = formatDateKey(year, month1Based, d);
-    const mult = d % 3 === 0 ? 2 : 4;
-    const actualVol = mult === 4 ? 16384 : 32768;
-    const isDrop = d === 6 || d === 14 || d === 22;
-    entries[key] = {
-      actualVolume: actualVol,
-      multiplier: mult,
-      balancePts: 2,
-      wearCost: Number((actualVol * 0.00021).toFixed(2)),
-      claimDeductPts: isDrop ? 15 : 0,
-      airdropName: isDrop ? (d === 6 ? 'SIGN' : d === 14 ? 'PORT3' : 'SOON') : '',
-      airdropIncome: isDrop ? (d === 22 ? 68.5 : 54.0) : 0,
-    };
-  }
-  return entries;
-}
-
 function UtcResetCountdown() {
   const [tickNow, setTickNow] = useState(() => Date.now());
   useEffect(() => {
@@ -495,18 +403,6 @@ export default function AlphaLedgerTab({
     } finally {
       setAlphaScanning(false);
     }
-  };
-
-  const handleTestAlphaRadarAlert = async () => {
-    const res = await triggerTestAlphaAnnouncementAlert(alertConfig);
-    onTriggerAlphaBanner?.({
-      id: `alpha-test-${Date.now()}`,
-      title: res.title,
-      body: res.body,
-      url: 'https://www.binance.com/en/support/announcement',
-      items: [],
-    });
-    setAlphaScanNote('已送出測試提醒（頂部橫幅＋音效＋桌面通知＋已設定的 Webhook）');
   };
 
   const fileInputRef = useRef(null);
@@ -961,24 +857,6 @@ export default function AlphaLedgerTab({
     setRenamingAccId(null);
   };
 
-  const handleLoadDemo = () => {
-    if (
-      !window.confirm(
-        `確定要在「${activeAccount.name}」載入 ${selectedMonth} 示範數據嗎？這會覆蓋本月及上月底對應日期的紀錄。`
-      )
-    ) {
-      return;
-    }
-    const demo = buildDemoEntries(yearNum, monthNum);
-    setAccounts((prev) =>
-      prev.map((acc) =>
-        acc.id === activeAccount.id
-          ? { ...acc, entries: { ...acc.entries, ...demo } }
-          : acc
-      )
-    );
-  };
-
   const handleExportJson = () => {
     const blob = new Blob([JSON.stringify(accounts, null, 2)], {
       type: 'application/json',
@@ -1229,18 +1107,21 @@ export default function AlphaLedgerTab({
       prev.map((acc) => {
         const last = targets.get(acc.id);
         if (!last) return acc;
+        const existingToday = (acc.entries && acc.entries[todayKey]) || {};
         return {
           ...acc,
           entries: {
             ...(acc.entries || {}),
             [todayKey]: {
+              ...existingToday,
               actualVolume: Number(last.actualVolume || 0),
               multiplier: Number(last.multiplier || 4),
               balancePts: Number(last.balancePts ?? acc.defaultBalancePts ?? 2),
               wearCost: Number(last.wearCost ?? 0),
-              claimDeductPts: 0,
-              airdropName: '',
-              airdropIncome: 0,
+              claimDeductPts: Number(existingToday.claimDeductPts || 0),
+              airdropName: String(existingToday.airdropName || ''),
+              airdropIncome: Number(existingToday.airdropIncome || 0),
+              ...(Array.isArray(existingToday.airdrops) ? { airdrops: existingToday.airdrops } : {}),
             },
           },
         };
@@ -1406,14 +1287,6 @@ export default function AlphaLedgerTab({
           />
           <button
             type="button"
-            onClick={handleLoadDemo}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl cws-elevated hover:opacity-80 font-semibold"
-          >
-            <Sparkles className="w-3.5 h-3.5" style={{ color: 'var(--warning)' }} />
-            載入示範
-          </button>
-          <button
-            type="button"
             onClick={handleExportJson}
             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl cws-elevated hover:opacity-80"
           >
@@ -1488,14 +1361,6 @@ export default function AlphaLedgerTab({
             >
               <RefreshCw className={`w-3.5 h-3.5 ${alphaScanning ? 'animate-spin' : ''}`} />
               <span>{alphaScanning ? '掃描中...' : '立即掃描'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleTestAlphaRadarAlert}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl cws-elevated font-semibold hover:opacity-85"
-              style={{ color: 'var(--positive)' }}
-            >
-              <BellRing className="w-3.5 h-3.5" /> 模擬測試提醒
             </button>
             {onOpenAlertSettings && (
               <button

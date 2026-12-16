@@ -48,6 +48,10 @@ async function main() {
   assert(Array.isArray(radar) && radar.length > 0, 'RADAR_EVENTS must have at least 1 event');
   for (const ev of radar) {
     assert(typeof ev?.id === 'string' && typeof ev?.title === 'string' && typeof ev?.targetIso === 'string', 'RADAR_EVENTS item missing field');
+    assert(
+      Number.isFinite(Date.parse(ev?.targetIso)),
+      `RADAR_EVENTS item "${ev?.id || ev?.title || 'unknown'}" has invalid targetIso: "${ev?.targetIso}"`
+    );
   }
 
   const anchors = mod.MACRO_ANCHORS || [];

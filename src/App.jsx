@@ -25,11 +25,13 @@ import {
   computeDailyDualDecision,
   getDailySettlementSlot,
   isLivePriceSource,
+  parseSettlementTimeMs,
   readDualInvestState,
   reconcileSettledSeedDualRecords,
   saveDualInvestState,
   triggerDailyRolloverNotification,
 } from './utils/dualInvestEngine';
+import { extractAlphaTokenSymbol } from './utils/alphaStore';
 import {
   CLOUD_APPLIED_EVENT,
   LOCAL_CHANGED_EVENT,
@@ -87,8 +89,6 @@ function normalizeFontScale(rawScale) {
 }
 
 function normalizeTabId(rawTab) {
-  if (rawTab === 'macro') return 'market';
-  if (rawTab === 'agents') return 'overview';
   return VALID_TAB_IDS.has(rawTab) ? rawTab : 'overview';
 }
 
@@ -213,57 +213,6 @@ class TabErrorBoundary extends React.Component {
     }
     return this.props.children;
   }
-}
-
-const NON_ALPHA_TICKER_TOKENS = new Set([
-  'UTC',
-  'USD',
-  'USDT',
-  'USDC',
-  'TGE',
-  'API',
-  'APR',
-  'APY',
-  'CST',
-  'FAQ',
-  'NEW',
-  'LIVE',
-  'ALPHA',
-  'BINANCE',
-  'AIRDROP',
-  'BOX',
-  'BNB',
-]);
-
-function extractAlphaTokenSymbol({ symbol, title } = {}) {
-  const direct = String(symbol || '')
-    .trim()
-    .replace(/^\$/, '')
-    .toUpperCase();
-  if (
-    direct &&
-    /^[A-Z0-9][A-Z0-9_-]{0,15}$/.test(direct) &&
-    !NON_ALPHA_TICKER_TOKENS.has(direct)
-  ) {
-    return direct;
-  }
-  const rawTitle = String(title || '');
-  for (const m of rawTitle.matchAll(/\(\$?([A-Za-z0-9]{2,12})\)/g)) {
-    const cand = m[1].toUpperCase();
-    if (!NON_ALPHA_TICKER_TOKENS.has(cand)) return cand;
-  }
-  const dollarMatch = rawTitle.match(/\$([A-Za-z0-9]{2,12})\b/);
-  if (dollarMatch) {
-    const cand = dollarMatch[1].toUpperCase();
-    if (!NON_ALPHA_TICKER_TOKENS.has(cand)) return cand;
-  }
-  const listMatch = rawTitle.match(
-    /(?:will\s+(?:list|feature|launch)|lists|airdrop(?:\s+for)?|上線|空投)\s+([A-Z0-9]{2,12})\b/
-  );
-  if (listMatch && !NON_ALPHA_TICKER_TOKENS.has(listMatch[1])) {
-    return listMatch[1];
-  }
-  return '';
 }
 
 export default function App() {
@@ -826,6 +775,8 @@ export default function App() {
     localStorage.removeItem('cws_v17_derivatives_all_at');
     localStorage.removeItem('cws_v17_klines_cache');
     localStorage.removeItem('cws_v17_klines_cache_v2');
+    localStorage.removeItem('cws_v17_dual_klines_cache');
+    localStorage.removeItem('cws_v17_dual_twap_cache');
     localStorage.removeItem('cws_v17_wolfy_wave_cache');
     localStorage.removeItem('cws_us_debt_cache');
     localStorage.removeItem('cws_us10y_history_cache');
@@ -952,7 +903,7 @@ export default function App() {
       }
     };
     const onForceSync = () => {
-      runAlphaAnnPoll(true);
+      runDualInvestWindowCheck();
     };
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener(FORCE_REALTIME_SYNC_EVENT, onForceSync);
@@ -1142,7 +1093,7 @@ export default function App() {
       ? currentDualState.records.filter((r) => r && r.outcome === 'open')
       : [];
     const overdueOpen = openRecordsAll.filter((r) => {
-      const sMs = Date.parse(r.settlementTime || '');
+      const sMs = parseSettlementTimeMs(r.settlementTime, r.dateKey);
       return Number.isFinite(sMs) && nowMs >= sMs + 60 * 1000;
     });
     if (overdueOpen.length > 0) {
@@ -1190,7 +1141,7 @@ export default function App() {
       }
     };
     const onForceSync = () => {
-      runAlphaAnnPoll(true);
+      runDualInvestWindowCheck();
     };
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener(FORCE_REALTIME_SYNC_EVENT, onForceSync);

@@ -279,12 +279,25 @@ export async function runWatchPass({
     deliveries = await dispatchMultiChannelPush(payload, { env, fetchImpl, dryRun, winNotify });
   }
 
+  const allRealDeliveriesFailed =
+    !dryRun &&
+    alertNewItems.length > 0 &&
+    deliveries.length > 0 &&
+    deliveries.every((d) => d.ok === false);
+
+  const alertIds = new Set(alertNewItems.map((it) => it.id).filter(Boolean));
+  const prevSeenSet = new Set(prev.seenIds);
+  const persistedSeenIds = allRealDeliveriesFailed
+    ? nextSeenIds.filter((id) => !alertIds.has(id) || prevSeenSet.has(id))
+    : nextSeenIds;
+
   const nowIso = new Date().toISOString();
   await writeWatcherState(statePath, {
     initialized: true,
-    seenIds: nextSeenIds,
+    seenIds: persistedSeenIds,
     lastCheckedAt: nowIso,
-    lastNotifiedAt: alertNewItems.length > 0 ? nowIso : prev.lastNotifiedAt,
+    lastNotifiedAt:
+      alertNewItems.length > 0 && !allRealDeliveriesFailed ? nowIso : prev.lastNotifiedAt,
   });
 
   return {
@@ -385,6 +398,13 @@ async function main() {
         deliveries: res.deliveries,
       })
     );
+    if (!args.dryRun && Array.isArray(res.deliveries)) {
+      const failed = res.deliveries.filter((d) => d.ok === false);
+      if (failed.length > 0) {
+        console.error('[alpha-daily-brief] delivery failure:', JSON.stringify(failed));
+        process.exit(1);
+      }
+    }
     return;
   }
 
@@ -419,9 +439,17 @@ async function main() {
           : {}),
       })
     );
+    return res;
   };
 
-  await execPass();
+  const firstRes = await execPass();
+  if (!args.watch && !args.dryRun && Array.isArray(firstRes?.deliveries)) {
+    const failed = firstRes.deliveries.filter((d) => d.ok === false);
+    if (failed.length > 0) {
+      console.error('[alpha-watch] delivery failure:', JSON.stringify(failed));
+      process.exit(1);
+    }
+  }
   if (args.watch) {
     console.log(`[alpha-watch] Polling every ${args.intervalSec}s (state: ${args.statePath})...`);
     setInterval(() => {

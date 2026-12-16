@@ -9,7 +9,9 @@ import {
   ensureBuyLowStrike,
   getDailySettlementSlot,
   getTickSize,
+  normalizeDualInvestState,
 } from '../src/utils/dualInvestEngine.js';
+import { GIST_FILENAME } from '../src/utils/gistSync.js';
 import { computeDualMarketSignals } from '../src/utils/taMetrics.js';
 import { dispatchMultiChannelPush } from './watch-binance-alpha-airdrops.mjs';
 
@@ -308,6 +310,85 @@ export function buildDualInvestDigestMessage({
 }
 
 /**
+ * Fetches live portfolio & Dual Investment ledger from GitHub Gist when configured,
+ * falling back cleanly to PORTFOLIO_BASELINE when skipped, unconfigured, or unreachable.
+ */
+export async function fetchDigestGistLedger({
+  env = process.env,
+  fetchImpl = fetch,
+  skipNetwork = false,
+  timeoutMs = 5000,
+} = {}) {
+  const token = String(env.CWS_GIST_TOKEN || '').trim();
+  const gistId = String(env.CWS_GIST_ID || '').trim();
+  if (skipNetwork || !token || !gistId) {
+    return {
+      portfolio: PORTFOLIO_BASELINE,
+      openRecords: [],
+      allRecords: [],
+      ledgerSource: 'snapshot',
+    };
+  }
+  try {
+    const res = await fetchImpl(`https://api.github.com/gists/${gistId}`, {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28',
+      },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) {
+      return {
+        portfolio: PORTFOLIO_BASELINE,
+        openRecords: [],
+        allRecords: [],
+        ledgerSource: 'snapshot',
+      };
+    }
+    const gistObj = await res.json();
+    const targetFile = gistObj?.files?.[GIST_FILENAME];
+    let rawContent = targetFile?.content || '';
+    if (targetFile?.truncated && targetFile?.raw_url) {
+      const rawRes = await fetchImpl(targetFile.raw_url, {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (rawRes.ok) rawContent = await rawRes.text();
+    }
+    if (!rawContent) {
+      return {
+        portfolio: PORTFOLIO_BASELINE,
+        openRecords: [],
+        allRecords: [],
+        ledgerSource: 'snapshot',
+      };
+    }
+    const parsed = JSON.parse(rawContent);
+    const portData = parsed?.data?.cws_v17_portfolio_state;
+    const rawDual = parsed?.data?.cws_v17_dual_invest;
+    const normalizedDual = rawDual ? normalizeDualInvestState(rawDual) : null;
+    const hasPortfolio =
+      portData && typeof portData === 'object' && Number.isFinite(Number(portData.binanceAvailableUsdt));
+    const allRecords = Array.isArray(normalizedDual?.records) ? normalizedDual.records : [];
+    const openRecords = allRecords.filter((r) => r && r.outcome === 'open');
+    return {
+      portfolio: hasPortfolio ? { ...PORTFOLIO_BASELINE, ...portData } : PORTFOLIO_BASELINE,
+      openRecords,
+      allRecords,
+      ledgerSource: hasPortfolio || normalizedDual ? 'gist' : 'snapshot',
+    };
+  } catch {
+    return {
+      portfolio: PORTFOLIO_BASELINE,
+      openRecords: [],
+      allRecords: [],
+      ledgerSource: 'snapshot',
+    };
+  }
+}
+
+/**
  * End-to-end Dual Investment daily digest runner (supports pure unit testing via DI).
  */
 export async function runDualDigest({
@@ -316,7 +397,9 @@ export async function runDualDigest({
   testMode = false,
   skipNetwork,
   nowMs = Date.now(),
-  portfolio = PORTFOLIO_BASELINE,
+  portfolio: overridePortfolio = null,
+  openRecords: overrideOpenRecords = null,
+  allRecords: overrideAllRecords = null,
   radarEvents = RADAR_EVENTS,
   prices: overridePrices = null,
   marketSignals: overrideSignals = null,
@@ -331,25 +414,51 @@ export async function runDualDigest({
       ? Boolean(skipNetwork)
       : Boolean((dryRun || testMode) && fetchImpl === fetch);
 
-  const marketData = overridePrices
-    ? {
-        prices: overridePrices,
-        marketSignals: overrideSignals || {},
-        usedFallback: false,
-        priceSource: overridePrices?.BTC?.source || 'override',
-      }
-    : await fetchBinanceDualMarketData({
-        fetchImpl,
-        skipNetwork: shouldSkipNetwork,
-      });
+  const shouldFetchGist = !dryRun && !shouldSkipNetwork && !overridePortfolio;
+
+  const [marketData, gistData] = await Promise.all([
+    overridePrices
+      ? Promise.resolve({
+          prices: overridePrices,
+          marketSignals: overrideSignals || {},
+          usedFallback: false,
+          priceSource: overridePrices?.BTC?.source || 'override',
+        })
+      : fetchBinanceDualMarketData({
+          fetchImpl,
+          skipNetwork: shouldSkipNetwork,
+        }),
+    shouldFetchGist
+      ? fetchDigestGistLedger({
+          env,
+          fetchImpl,
+          skipNetwork: shouldSkipNetwork,
+        })
+      : Promise.resolve({
+          portfolio: overridePortfolio || PORTFOLIO_BASELINE,
+          openRecords: Array.isArray(overrideOpenRecords) ? overrideOpenRecords : [],
+          allRecords: Array.isArray(overrideAllRecords) ? overrideAllRecords : [],
+          ledgerSource: overridePortfolio ? 'override' : 'snapshot',
+        }),
+  ]);
+
+  const resolvedPortfolio = gistData.portfolio || PORTFOLIO_BASELINE;
+  const resolvedOpenRecords = Array.isArray(overrideOpenRecords)
+    ? overrideOpenRecords
+    : gistData.openRecords || [];
+  const resolvedAllRecords = Array.isArray(overrideAllRecords)
+    ? overrideAllRecords
+    : gistData.allRecords || [];
 
   const slot = getDailySettlementSlot(safeNow);
   const decision = computeDailyDualDecision({
     prices: marketData.prices,
-    portfolio,
+    portfolio: resolvedPortfolio,
     radarEvents,
     nowMs: safeNow,
     marketSignals: marketData.marketSignals,
+    openRecords: resolvedOpenRecords,
+    allRecords: resolvedAllRecords,
   });
   const staleness = evaluateMacroCalendarStaleness(radarEvents, safeNow, 14);
 
@@ -368,13 +477,17 @@ export async function runDualDigest({
     dryRun,
   });
 
+  const failedDeliveries =
+    !dryRun && Array.isArray(deliveries) ? deliveries.filter((d) => d.ok === false) : [];
+
   return {
-    ok: true,
+    ok: failedDeliveries.length === 0,
     dryRun: Boolean(dryRun),
     testMode: Boolean(testMode),
     windowMode,
     windowLabel: message.windowLabel,
     priceSource: marketData.priceSource,
+    ledgerSource: gistData.ledgerSource,
     decision,
     staleness,
     message,
@@ -398,6 +511,7 @@ async function main() {
         windowMode: res.windowMode,
         windowLabel: res.windowLabel,
         priceSource: res.priceSource,
+        ledgerSource: res.ledgerSource,
         deployRatioPct: res.decision?.deployRatioPct,
         regimeId: res.decision?.regimeId,
         isStale14d: res.staleness?.isStale,
@@ -410,6 +524,14 @@ async function main() {
       2
     )
   );
+
+  if (!args.dryRun && Array.isArray(res.deliveries)) {
+    const failed = res.deliveries.filter((d) => d.ok === false);
+    if (failed.length > 0) {
+      console.error('[dual-invest-digest] delivery failure:', JSON.stringify(failed));
+      process.exit(1);
+    }
+  }
 }
 
 const isEntrypoint =

@@ -117,27 +117,49 @@ async function fetchOkxHistoryCandles(symbol, bar, limit, queryExtra = '') {
   };
 }
 
+const BINANCE_KLINES_ENDPOINTS = [
+  'https://data-api.binance.vision/api/v3/klines',
+  'https://api.binance.com/api/v3/klines',
+];
+
 async function fetchBinanceCandles(symbol, bar, limit, queryExtra = '') {
   const interval = toBinanceInterval(bar);
-  const url = `https://api.binance.com/api/v3/klines?symbol=${symbol}USDT&interval=${interval}&limit=${limit}${queryExtra}`;
-  const res = await fetch(url, {
-    headers: { Accept: 'application/json' },
-    signal: AbortSignal.timeout(5000),
-  });
-  if (!res.ok) throw new Error(`Binance HTTP ${res.status}`);
-  const json = await res.json();
-  if (!Array.isArray(json) || json.length === 0) {
-    throw new Error(`Binance empty for ${symbol}`);
+  let lastError = null;
+
+  for (const endpoint of BINANCE_KLINES_ENDPOINTS) {
+    try {
+      const url = `${endpoint}?symbol=${symbol}USDT&interval=${interval}&limit=${limit}${queryExtra}`;
+      const res = await fetch(url, {
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!res.ok) {
+        lastError = new Error(`Binance HTTP ${res.status}`);
+        continue;
+      }
+      const json = await res.json();
+      if (!Array.isArray(json) || json.length === 0) {
+        lastError = new Error(`Binance empty for ${symbol}`);
+        continue;
+      }
+
+      const parsed = sortAndDedupeCandles(json.map(parseCandleTuple));
+      if (parsed.length === 0) {
+        lastError = new Error(`Binance no valid candles for ${symbol}`);
+        continue;
+      }
+
+      return {
+        symbol,
+        provider: 'Binance',
+        candles: parsed.slice(-limit),
+      };
+    } catch (err) {
+      lastError = err;
+    }
   }
 
-  const parsed = sortAndDedupeCandles(json.map(parseCandleTuple));
-  if (parsed.length === 0) throw new Error(`Binance no valid candles for ${symbol}`);
-
-  return {
-    symbol,
-    provider: 'Binance',
-    candles: parsed.slice(-limit),
-  };
+  throw lastError || new Error(`Binance failed for ${symbol}`);
 }
 
 async function fetchCoinCandles(symbol, bar, limit) {

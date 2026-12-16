@@ -90,7 +90,19 @@ async function trimInlineSnapshotIfNeeded(inlineSet, allArchives) {
 
 async function main() {
   const mod = await import(`${pathToFileURL(SNAPSHOT_PATH).href}?t=${Date.now()}`);
-  const inlineArchives = mod.FOUR_AGENT_ARCHIVES || {};
+  const rawInlineArchives = mod.FOUR_AGENT_ARCHIVES;
+  if (
+    !rawInlineArchives ||
+    typeof rawInlineArchives !== 'object' ||
+    Array.isArray(rawInlineArchives) ||
+    Object.keys(rawInlineArchives).length === 0
+  ) {
+    console.log(
+      'No inline FOUR_AGENT_ARCHIVES found in src/data/marketSnapshot.js; skipping archive export (no-op).'
+    );
+    return;
+  }
+  const inlineArchives = rawInlineArchives;
   const existingArchives = await readExistingArchives();
 
   // Inline entries take precedence for the same date key

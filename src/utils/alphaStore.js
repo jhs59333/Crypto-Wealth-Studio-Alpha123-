@@ -119,3 +119,59 @@ export function summarizeAlphaLedger(accounts, monthPrefix) {
     dailyNetSeries,
   };
 }
+
+export const NON_ALPHA_TICKER_TOKENS = new Set([
+  'UTC',
+  'USD',
+  'USDT',
+  'USDC',
+  'TGE',
+  'API',
+  'APR',
+  'APY',
+  'CST',
+  'FAQ',
+  'NEW',
+  'LIVE',
+  'ALPHA',
+  'BINANCE',
+  'AIRDROP',
+  'BOX',
+  'BNB',
+]);
+
+/**
+ * Extract the primary Alpha token ticker from either a title string or `{ symbol, title }`.
+ */
+export function extractAlphaTokenSymbol(input = {}) {
+  const { symbol, title } =
+    typeof input === 'string' ? { symbol: '', title: input } : input || {};
+  const direct = String(symbol || '')
+    .trim()
+    .replace(/^\$/, '')
+    .toUpperCase();
+  if (
+    direct &&
+    /^[A-Z0-9][A-Z0-9_-]{0,15}$/.test(direct) &&
+    !NON_ALPHA_TICKER_TOKENS.has(direct)
+  ) {
+    return direct;
+  }
+  const rawTitle = String(title || '');
+  for (const m of rawTitle.matchAll(/\(\$?([A-Za-z0-9]{2,12})\)/g)) {
+    const cand = m[1].toUpperCase();
+    if (!NON_ALPHA_TICKER_TOKENS.has(cand)) return cand;
+  }
+  const dollarMatch = rawTitle.match(/\$([A-Za-z0-9]{2,12})\b/);
+  if (dollarMatch) {
+    const cand = dollarMatch[1].toUpperCase();
+    if (!NON_ALPHA_TICKER_TOKENS.has(cand)) return cand;
+  }
+  const listMatch = rawTitle.match(
+    /(?:will\s+(?:list|feature|launch)|lists|airdrop(?:\s+for)?|上線|空投)\s+([A-Z0-9]{2,12})\b/
+  );
+  if (listMatch && !NON_ALPHA_TICKER_TOKENS.has(listMatch[1])) {
+    return listMatch[1];
+  }
+  return '';
+}

@@ -370,7 +370,12 @@ export function mergeSyncPayloads(localPayload, cloudPayload) {
   const primary = preferLocal ? (localPayload?.data || {}) : (cloudPayload?.data || {});
   const secondary = preferLocal ? (cloudPayload?.data || {}) : (localPayload?.data || {});
 
-  const mergedData = { ...secondary, ...primary };
+  const mergedData = { ...secondary };
+  for (const [k, v] of Object.entries(primary)) {
+    if (v !== null && v !== undefined) {
+      mergedData[k] = v;
+    }
+  }
 
   // 1. Idempotent ID-based merge for Dual Invest records (prefer settled over open, then newer settledAt/openedAt)
   const localDi = localPayload?.data?.cws_v17_dual_invest;
@@ -478,6 +483,99 @@ export function mergeSyncPayloads(localPayload, cloudPayload) {
   };
 }
 
+function stableSortKeys(value) {
+  if (Array.isArray(value)) {
+    return value.map(stableSortKeys);
+  }
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const key of Object.keys(value).sort()) {
+      const v = value[key];
+      if (v !== undefined) {
+        out[key] = stableSortKeys(v);
+      }
+    }
+    return out;
+  }
+  return value;
+}
+
+function normalizeSyncDataForCompare(data) {
+  const d = data && typeof data === 'object' ? data : {};
+  const accounts = Array.isArray(d.cws_v17_alpha_accounts)
+    ? [...d.cws_v17_alpha_accounts]
+        .filter((a) => a && a.id)
+        .sort((a, b) => String(a.id).localeCompare(String(b.id)))
+    : null;
+  const dualRaw =
+    d.cws_v17_dual_invest &&
+    typeof d.cws_v17_dual_invest === 'object' &&
+    !Array.isArray(d.cws_v17_dual_invest)
+      ? normalizeDualInvestState(d.cws_v17_dual_invest)
+      : null;
+  const dualInvest = dualRaw
+    ? {
+        ...dualRaw,
+        records: [...(dualRaw.records || [])].sort((a, b) =>
+          String(a?.id || '').localeCompare(String(b?.id || ''))
+        ),
+      }
+    : null;
+  const portRaw =
+    d.cws_v17_portfolio_state && typeof d.cws_v17_portfolio_state === 'object'
+      ? d.cws_v17_portfolio_state
+      : null;
+  const portfolioState = portRaw
+    ? {
+        ...portRaw,
+        tradeHistory: Array.isArray(portRaw.tradeHistory)
+          ? [...portRaw.tradeHistory].sort((a, b) =>
+              String(a?.id || '').localeCompare(String(b?.id || ''))
+            )
+          : [],
+      }
+    : null;
+  const annRaw =
+    d.cws_v17_alpha_announcements &&
+    typeof d.cws_v17_alpha_announcements === 'object' &&
+    !Array.isArray(d.cws_v17_alpha_announcements)
+      ? {
+          initialized: Boolean(d.cws_v17_alpha_announcements.initialized),
+          seenIds: Array.isArray(d.cws_v17_alpha_announcements.seenIds)
+            ? [
+                ...new Set(
+                  d.cws_v17_alpha_announcements.seenIds.filter((id) => typeof id === 'string' && id)
+                ),
+              ].sort()
+            : [],
+        }
+      : null;
+
+  return stableSortKeys({
+    cws_v17_alpha_accounts: accounts,
+    cws_v17_alpha_active_account: d.cws_v17_alpha_active_account || 'acc-main',
+    cws_v17_alpha_auto_balance: Boolean(d.cws_v17_alpha_auto_balance),
+    cws_v17_alpha_utc_cutoff:
+      d.cws_v17_alpha_utc_cutoff === undefined || d.cws_v17_alpha_utc_cutoff === null
+        ? true
+        : d.cws_v17_alpha_utc_cutoff === true || d.cws_v17_alpha_utc_cutoff === 'true',
+    cws_v17_portfolio_state: portfolioState,
+    cws_v17_alert_config: d.cws_v17_alert_config || null,
+    cws_v17_theme: d.cws_v17_theme === 'paper' ? 'paper' : 'cyber',
+    cws_v17_privacy_mode: Boolean(d.cws_v17_privacy_mode),
+    cws_v17_currency_prefs: d.cws_v17_currency_prefs || null,
+    cws_v17_dual_invest: dualInvest,
+    cws_v17_alpha_announcements: annRaw,
+  });
+}
+
+function areSyncDataEqual(dataA, dataB) {
+  return (
+    JSON.stringify(normalizeSyncDataForCompare(dataA)) ===
+    JSON.stringify(normalizeSyncDataForCompare(dataB))
+  );
+}
+
 export async function smartSyncWithGist(token, gistId) {
   const cleanId = (gistId || '').trim();
   if (!cleanId) return { action: 'skipped' };
@@ -489,6 +587,7 @@ export async function smartSyncWithGist(token, gistId) {
   const cloudMs = parseTimestampMs(cloudPayload?.updatedAt);
   const localRawTime = getLocalUpdatedAt();
   const localMs = parseTimestampMs(localRawTime);
+  const lastSyncedMs = parseTimestampMs(readGistConfig().lastSyncedAt);
 
   const localCount = countAlphaEntries(localPayload.data.cws_v17_alpha_accounts);
   const cloudCount = countAlphaEntries(cloudPayload?.data?.cws_v17_alpha_accounts);
@@ -500,40 +599,30 @@ export async function smartSyncWithGist(token, gistId) {
         (localPayload.data.cws_v17_dual_invest?.records || []).length > 0)
   );
 
-  // Preserve newer local portfolio/alert edits on a device whose Alpha tab was never initialized
-  if (localCount === 0 && cloudCount > 0 && localMs > cloudMs + 1000 && hasLocalNonAlphaEdits) {
-    applyCloudSyncData({
-      updatedAt: localPayload.updatedAt,
-      data: {
-        cws_v17_alpha_accounts: cloudPayload?.data?.cws_v17_alpha_accounts,
-        cws_v17_alpha_active_account: cloudPayload?.data?.cws_v17_alpha_active_account,
-        cws_v17_alpha_auto_balance: cloudPayload?.data?.cws_v17_alpha_auto_balance,
-        cws_v17_alpha_utc_cutoff: cloudPayload?.data?.cws_v17_alpha_utc_cutoff,
-      },
-    });
-    await pushToGist(token, cleanId);
-    return { action: 'pushed', updatedAt: localPayload.updatedAt };
-  }
-
-  // Never let an empty cloud snapshot overwrite existing local entries on a newly-bound device
-  if (cloudCount === 0 && localCount > 0 && cloudMs <= localMs + 1000) {
-    await pushToGist(token, cleanId);
-    return { action: 'pushed', updatedAt: localPayload.updatedAt };
-  }
-
-  // First sync on a fresh device
-  if ((localMs === 0 && cloudCount > 0) || (localCount === 0 && cloudCount > 0)) {
-    applyCloudSyncData(cloudPayload);
-    saveGistConfig({
-      lastSyncedAt: new Date().toISOString(),
-      lastSyncDirection: 'download',
-    });
-    return { action: 'pulled', updatedAt: cloudPayload.updatedAt };
-  }
-
-  // Concurrent multi-device edits: idempotently merge before saving & pushing instead of coarse overwrite
-  if (localMs > 0 && cloudMs > 0 && Math.abs(localMs - cloudMs) > 1000) {
+  // Preserve local non-Alpha edits (portfolio/dualInvest/alerts/prefs) whenever Alpha tab was never initialized locally
+  if (localCount === 0 && cloudCount > 0 && hasLocalNonAlphaEdits) {
     const merged = mergeSyncPayloads(localPayload, cloudPayload);
+    if (cloudPayload?.data?.cws_v17_alpha_active_account) {
+      merged.data.cws_v17_alpha_active_account = cloudPayload.data.cws_v17_alpha_active_account;
+    }
+    if (typeof cloudPayload?.data?.cws_v17_alpha_auto_balance === 'boolean') {
+      merged.data.cws_v17_alpha_auto_balance = cloudPayload.data.cws_v17_alpha_auto_balance;
+    }
+    if (cloudPayload?.data?.cws_v17_alpha_utc_cutoff !== undefined) {
+      merged.data.cws_v17_alpha_utc_cutoff = cloudPayload.data.cws_v17_alpha_utc_cutoff;
+    }
+    const mergedEqualsCloud = areSyncDataEqual(merged.data, cloudPayload?.data);
+    if (mergedEqualsCloud) {
+      applyCloudSyncData({
+        ...merged,
+        updatedAt: cloudPayload?.updatedAt || merged.updatedAt,
+      });
+      saveGistConfig({
+        lastSyncedAt: new Date().toISOString(),
+        lastSyncDirection: 'download',
+      });
+      return { action: 'pulled', updatedAt: cloudPayload?.updatedAt || merged.updatedAt };
+    }
     applyCloudSyncData(merged);
     await githubGistRequest(`/gists/${cleanId}`, token, {
       method: 'PATCH',
@@ -550,6 +639,93 @@ export async function smartSyncWithGist(token, gistId) {
       lastSyncDirection: 'upload',
     });
     return { action: 'pushed', merged: true, updatedAt: merged.updatedAt };
+  }
+
+  // Never let an empty cloud snapshot overwrite existing local entries on a newly-bound device
+  if (cloudCount === 0 && localCount > 0 && cloudMs <= localMs + 1000) {
+    await pushToGist(token, cleanId);
+    return { action: 'pushed', updatedAt: localPayload.updatedAt };
+  }
+
+  // First sync on a fresh device (only when no local non-Alpha edits need preservation)
+  if ((localMs === 0 && cloudCount > 0) || (localCount === 0 && cloudCount > 0 && !hasLocalNonAlphaEdits)) {
+    applyCloudSyncData(cloudPayload);
+    saveGistConfig({
+      lastSyncedAt: new Date().toISOString(),
+      lastSyncDirection: 'download',
+    });
+    return { action: 'pulled', updatedAt: cloudPayload.updatedAt };
+  }
+
+  // Normalized data already matches cloud (ignoring timestamps): avoid PATCH ping-pong
+  if (areSyncDataEqual(localPayload.data, cloudPayload?.data)) {
+    saveGistConfig({
+      lastSyncedAt: new Date().toISOString(),
+      lastSyncDirection: 'up-to-date',
+    });
+    return { action: 'up-to-date', updatedAt: cloudPayload?.updatedAt || localPayload.updatedAt };
+  }
+
+  const localCleanSinceSync = lastSyncedMs > 0 && localMs > 0 && localMs <= lastSyncedMs + 1000;
+  const cloudCleanSinceSync = lastSyncedMs > 0 && cloudMs > 0 && cloudMs <= lastSyncedMs + 1000;
+
+  // Clean one-way pull when local has no unsynced edits since last sync
+  if (cloudMs > localMs + 1000 && (localMs === 0 || localCleanSinceSync)) {
+    applyCloudSyncData(cloudPayload);
+    saveGistConfig({
+      lastSyncedAt: new Date().toISOString(),
+      lastSyncDirection: 'download',
+    });
+    return { action: 'pulled', updatedAt: cloudPayload.updatedAt };
+  }
+
+  // Clean one-way push when cloud has not changed since last sync
+  if (localMs > cloudMs + 1000 && cloudCleanSinceSync) {
+    await pushToGist(token, cleanId);
+    return { action: 'pushed', updatedAt: localPayload.updatedAt };
+  }
+
+  // Concurrent multi-device edits: idempotently merge and compare normalized data before PATCHing
+  if (localMs > 0 && cloudMs > 0) {
+    const merged = mergeSyncPayloads(localPayload, cloudPayload);
+    const mergedEqualsCloud = areSyncDataEqual(merged.data, cloudPayload?.data);
+    const mergedEqualsLocal = areSyncDataEqual(merged.data, localPayload.data);
+
+    if (mergedEqualsCloud) {
+      if (!mergedEqualsLocal) {
+        applyCloudSyncData({
+          ...merged,
+          updatedAt: cloudPayload?.updatedAt || merged.updatedAt,
+        });
+        saveGistConfig({
+          lastSyncedAt: new Date().toISOString(),
+          lastSyncDirection: 'download',
+        });
+        return { action: 'pulled', updatedAt: cloudPayload?.updatedAt || merged.updatedAt };
+      }
+      saveGistConfig({
+        lastSyncedAt: new Date().toISOString(),
+        lastSyncDirection: 'up-to-date',
+      });
+      return { action: 'up-to-date', updatedAt: cloudPayload?.updatedAt || merged.updatedAt };
+    }
+
+    applyCloudSyncData(merged);
+    await githubGistRequest(`/gists/${cleanId}`, token, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        files: {
+          [GIST_FILENAME]: {
+            content: JSON.stringify(merged, null, 2),
+          },
+        },
+      }),
+    });
+    saveGistConfig({
+      lastSyncedAt: new Date().toISOString(),
+      lastSyncDirection: 'upload',
+    });
+    return { action: 'pushed', merged: !mergedEqualsLocal, updatedAt: merged.updatedAt };
   }
 
   if (cloudMs > localMs + 1000) {
@@ -570,5 +746,5 @@ export async function smartSyncWithGist(token, gistId) {
     lastSyncedAt: new Date().toISOString(),
     lastSyncDirection: 'up-to-date',
   });
-  return { action: 'up-to-date', updatedAt: cloudPayload.updatedAt };
+  return { action: 'up-to-date', updatedAt: cloudPayload?.updatedAt };
 }

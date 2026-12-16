@@ -104,7 +104,7 @@ export function saveAlertConfig(next) {
     alphaAirdropEnabled: next?.alphaAirdropEnabled !== false,
     alphaOnlyConfirmedAirdrops: Boolean(next?.alphaOnlyConfirmedAirdrops),
     alphaPollMinutes:
-      Number.isFinite(pollMins) && pollMins >= 1 ? Math.min(30, Math.round(pollMins)) : 3,
+      Number.isFinite(pollMins) && pollMins >= 1 ? Math.min(30, Math.round(pollMins)) : 1,
   };
   localStorage.setItem(ALERT_CONFIG_KEY, JSON.stringify(normalized));
   return normalized;

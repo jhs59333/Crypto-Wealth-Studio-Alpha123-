@@ -5,6 +5,7 @@ import {
   computeDailyDualDecision,
   getDailySettlementSlot,
   isLivePriceSource,
+  parseSettlementTimeMs,
 } from './dualInvestEngine.js';
 import { buildDailyDcaPreview } from './portfolioStore.js';
 
@@ -85,7 +86,7 @@ export function buildDailyAutopilotActions({
   const records = Array.isArray(dualState?.records) ? dualState.records : [];
   const openRecords = records.filter((r) => r && r.outcome === 'open');
   const overdueDual = openRecords.filter((r) => {
-    const settleMs = Date.parse(r.settlementTime || '');
+    const settleMs = parseSettlementTimeMs(r.settlementTime, r.dateKey);
     return Number.isFinite(settleMs) && settleMs <= safeNow;
   });
 

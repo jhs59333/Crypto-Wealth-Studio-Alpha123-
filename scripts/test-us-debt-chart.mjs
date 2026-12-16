@@ -276,8 +276,6 @@ test('7. Vite SSR renders UsDebtChart (empty, stale cache fallback), OverviewTab
         currencyPrefs: { currency: 'USD', usdTwdRate: 32.5, autoRate: true },
       })
     );
-    assert.ok(overviewHtml.includes('美國聯邦總國債趨勢'));
-    assert.ok(overviewHtml.includes('$40.81 T'));
     assert.equal(overviewHtml.includes('NaN'), false);
 
     const marketHtml = renderToStaticMarkup(

@@ -366,7 +366,7 @@ export function parseFarsideEtfHtml(html, kind = 'btc') {
       }
     }
 
-    if (parsedRows.length === 0) return null;
+    if (parsedRows.length === 0) continue;
 
     parsedRows.sort((a, b) => b.iso.localeCompare(a.iso));
     return parsedRows.slice(0, 15).map((item) => item.row);

@@ -8,16 +8,10 @@ import {
   Copy,
   Edit3,
   Layers,
-  Newspaper,
-  Pin,
   Plus,
-  RefreshCw,
   RotateCcw,
-  Search,
   Shield,
   Trash2,
-  TrendingDown,
-  TrendingUp,
   Undo2,
   Wallet,
   X,
@@ -25,7 +19,6 @@ import {
 } from 'lucide-react';
 import {
   COINS_CONFIG,
-  FALLBACK_CROSS_MARKET_NEWS,
   RADAR_EVENTS,
 } from '../data/marketSnapshot';
 import { formatMoney } from '../utils/currencyStore';
@@ -34,7 +27,6 @@ import {
   isApplyingRemote,
   notifyLocalDataChanged,
 } from '../utils/gistSync';
-import { FORCE_REALTIME_SYNC_EVENT, isPageVisible } from '../utils/realtimeBus';
 import {
   PORTFOLIO_UPDATED_EVENT,
   applyDeepWaterOrderFill,
@@ -60,45 +52,9 @@ import { readDualTwapCache } from '../utils/dualTwap';
 import { readAlphaAccounts } from '../utils/alphaStore';
 import DualInvestmentPanel, { DualInvestCountdownBadge } from './DualInvestmentPanel';
 import DailyAutopilotBar from './DailyAutopilotBar';
-import UsDebtChart from './UsDebtChart';
-
-const NEWS_FILTERS = [
-  { id: 'all', label: '全部快訊' },
-  { id: 'tech', label: '📈 美股科技' },
-  { id: 'macro', label: '🏦 總經央行' },
-  { id: 'crypto', label: '🪙 加密 ETF' },
-];
-
-const SENTIMENT_STYLE = {
-  偏多: 'cws-badge-pos',
-  偏空: 'cws-badge-neg',
-  中性警戒: 'cws-badge-warn',
-};
-
-const PINNED_NEWS_KEY = 'cws_v17_pinned_news';
 
 function maskValue(privacyMode, formatted) {
   return privacyMode ? '•••••' : formatted;
-}
-
-function parseNewsDate(raw, fallbackMs) {
-  const s = String(raw || '').trim();
-  if (!s) return fallbackMs;
-  const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(s)
-    ? `${s.replace(' ', 'T')}Z`
-    : s;
-  const parsed = Date.parse(normalized);
-  return Number.isFinite(parsed) ? parsed : fallbackMs;
-}
-
-function sanitizeHttpUrl(raw) {
-  const s = String(raw || '').trim();
-  return /^https?:\/\//i.test(s) ? s : '';
-}
-
-function isBoilerplateTransmission(text) {
-  const s = String(text || '').trim();
-  return !s || s.startsWith('每小時自動彙整') || s.startsWith('繁體中文 RSS 每小時');
 }
 
 function formatBreakevenPct(held, avgPrice, currentPrice) {
@@ -121,19 +77,6 @@ export default function OverviewTab({
   onJumpToWealth,
 }) {
   const [copiedId, setCopiedId] = useState(null);
-  const [newsFilter, setNewsFilter] = useState('all');
-  const [newsQuery, setNewsQuery] = useState('');
-  const [pinnedIds, setPinnedIds] = useState(() => {
-    try {
-      const raw = localStorage.getItem(PINNED_NEWS_KEY);
-      const parsed = raw ? JSON.parse(raw) : [];
-      return Array.isArray(parsed) ? parsed : [];
-    } catch {
-      return [];
-    }
-  });
-  const [liveNewsItems, setLiveNewsItems] = useState([]);
-  const [newsSyncMeta, setNewsSyncMeta] = useState({ status: 'fallback', timeLabel: '' });
   const [portfolio, setPortfolio] = useState(readPortfolioState);
   const [isEditPortfolioOpen, setIsEditPortfolioOpen] = useState(false);
   const [portfolioDraft, setPortfolioDraft] = useState(null);
@@ -194,14 +137,6 @@ export default function OverviewTab({
   }, [portfolio]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(PINNED_NEWS_KEY, JSON.stringify(pinnedIds));
-    } catch {
-      // ignore quota errors
-    }
-  }, [pinnedIds]);
-
-  useEffect(() => {
     const onPortfolioUpdated = (evt) => {
       if (emittingPortfolioSaveRef.current) return;
       const next = evt?.detail && typeof evt.detail === 'object' ? evt.detail : readPortfolioState();
@@ -230,127 +165,6 @@ export default function OverviewTab({
       window.removeEventListener(PORTFOLIO_UPDATED_EVENT, onPortfolioUpdated);
       window.removeEventListener(CLOUD_APPLIED_EVENT, onCloudApplied);
       window.removeEventListener(DUAL_INVEST_UPDATED_EVENT, onDualUpdated);
-    };
-  }, []);
-
-  // Real-time auto-refresh (3m TTL) + Chinese-first keyless live news fetch
-  const fetchLivePublicNews = async (force = false) => {
-    const NEWS_TTL_MS = 3 * 60 * 1000;
-    const CACHE_TIME_KEY = 'cws_v17_news_fetched_at_zh_v2';
-    const CACHE_DATA_KEY = 'cws_v17_live_news_cache_zh_v2';
-    const nowMs = Date.now();
-    const fmtUtc8 = (ms) =>
-      new Date(ms).toLocaleTimeString('zh-TW', {
-        timeZone: 'Asia/Taipei',
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: false,
-      });
-
-    const cachedAtRaw = Number(localStorage.getItem(CACHE_TIME_KEY) || '0');
-    const cachedList = localStorage.getItem(CACHE_DATA_KEY);
-    if (!force && cachedAtRaw > 0 && nowMs - cachedAtRaw < NEWS_TTL_MS && cachedList) {
-      try {
-        const parsed = JSON.parse(cachedList);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          setLiveNewsItems(parsed);
-          setNewsSyncMeta({
-            status: 'cached-hourly',
-            timeLabel: fmtUtc8(cachedAtRaw),
-            sources: '動區 / 鏈新聞 / Google財經',
-          });
-          return;
-        }
-      } catch {
-        // ignore parse failure
-      }
-    }
-
-    try {
-      setNewsSyncMeta((prev) => ({ ...prev, status: 'loading' }));
-      let mapped = [];
-      let sourcesLabel = '';
-
-      try {
-        const endpoint = force ? '/api/live-news?force=1' : '/api/live-news';
-        const res = await fetch(endpoint, { cache: 'no-store', signal: AbortSignal.timeout(7000) });
-        const ct = res.headers.get('content-type') || '';
-        if (res.ok && ct.includes('application/json')) {
-          const json = await res.json();
-          if (Array.isArray(json?.items) && json.items.length > 0) {
-            mapped = json.items;
-            sourcesLabel = Array.isArray(json.sources) ? json.sources.join(' / ') : '即時中文快訊';
-          }
-        }
-      } catch {
-        // fallback below when running locally without Vercel serverless
-      }
-
-      if (mapped.length === 0) {
-        const rssRes = await fetch(
-          'https://api.rss2json.com/v1/api.json?rss_url=https%3A%2F%2Fwww.blocktempo.com%2Ffeed%2F',
-          { signal: AbortSignal.timeout(6000) }
-        );
-        if (rssRes.ok) {
-          const rssJson = await rssRes.json();
-          const raw = Array.isArray(rssJson?.items) ? rssJson.items.slice(0, 6) : [];
-          mapped = raw.map((item, idx) => ({
-            id: `live-bt-${idx}-${item.pubDate || idx}`,
-            category: 'crypto',
-            categoryLabel: '🪙 中文即時快訊',
-            source: '動區動趨 BlockTempo',
-            publishedAt: new Date(parseNewsDate(item.pubDate, nowMs)).toLocaleString('zh-TW', {
-              timeZone: 'Asia/Taipei',
-              month: '2-digit',
-              day: '2-digit',
-              hour: '2-digit',
-              minute: '2-digit',
-              hour12: false,
-            }),
-            tickers: ['$BTC', '$ETH'],
-            sentiment: '中性警戒',
-            title: item.title,
-            transmission: '繁體中文 RSS 每 3 分鐘自動抓取最新頭條；點擊標題可開啟原文。',
-            url: sanitizeHttpUrl(item.link),
-          }));
-          sourcesLabel = '動區動趨';
-        }
-      }
-
-      if (mapped.length > 0) {
-        setLiveNewsItems(mapped);
-        localStorage.setItem(CACHE_TIME_KEY, String(nowMs));
-        localStorage.setItem(CACHE_DATA_KEY, JSON.stringify(mapped));
-        setNewsSyncMeta({ status: 'live-synced', timeLabel: fmtUtc8(nowMs), sources: sourcesLabel });
-      } else {
-        setNewsSyncMeta({ status: 'fallback', timeLabel: '', sources: '' });
-      }
-    } catch {
-      setNewsSyncMeta({ status: 'fallback', timeLabel: '', sources: '' });
-    }
-  };
-
-  useEffect(() => {
-    fetchLivePublicNews(false);
-    const timer = setInterval(() => {
-      if (isPageVisible()) {
-        fetchLivePublicNews(false);
-      }
-    }, 3 * 60 * 1000);
-    const onVisible = () => {
-      if (isPageVisible()) {
-        fetchLivePublicNews(false);
-      }
-    };
-    const onForceSync = () => {
-      fetchLivePublicNews(true);
-    };
-    document.addEventListener('visibilitychange', onVisible);
-    window.addEventListener(FORCE_REALTIME_SYNC_EVENT, onForceSync);
-    return () => {
-      clearInterval(timer);
-      document.removeEventListener('visibilitychange', onVisible);
-      window.removeEventListener(FORCE_REALTIME_SYNC_EVENT, onForceSync);
     };
   }, []);
 
@@ -716,35 +530,6 @@ export default function OverviewTab({
     setTimeout(() => setCopiedId(null), 1500);
   };
 
-  const togglePinNews = (id) => {
-    setPinnedIds((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [id, ...prev].slice(0, 30)
-    );
-  };
-
-  const filteredNews = useMemo(() => {
-    const pinSet = new Set(pinnedIds);
-    const q = newsQuery.trim().toLowerCase();
-    const combined =
-      newsFilter === 'all'
-        ? [...liveNewsItems, ...FALLBACK_CROSS_MARKET_NEWS]
-        : [
-            ...liveNewsItems.filter((n) => (n.category || 'crypto') === newsFilter),
-            ...FALLBACK_CROSS_MARKET_NEWS.filter((n) => n.category === newsFilter),
-          ];
-    const searched = q
-      ? combined.filter((n) =>
-          `${n.title || ''} ${n.source || ''} ${n.transmission || ''} ${(n.tickers || []).join(' ')}`
-            .toLowerCase()
-            .includes(q)
-        )
-      : combined;
-    return [
-      ...searched.filter((n) => pinSet.has(n.id)),
-      ...searched.filter((n) => !pinSet.has(n.id)),
-    ];
-  }, [newsFilter, liveNewsItems, newsQuery, pinnedIds]);
-
   const posBtc = portfolio.positions.BTC;
   const posEth = portfolio.positions.ETH;
   const posAda = portfolio.positions.ADA;
@@ -1083,14 +868,6 @@ export default function OverviewTab({
               <Calculator className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
               <span>攤平/右側試算</span>
               {calcOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-            </button>
-            <button
-              type="button"
-              onClick={openEditPortfolioModal}
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl font-semibold transition hover:opacity-90"
-              style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
-            >
-              <Edit3 className="w-3.5 h-3.5" /> 編輯持倉
             </button>
           </div>
         </div>
@@ -1602,135 +1379,6 @@ export default function OverviewTab({
           </>
         )}
       </div>
-
-      {/* Section 3: Cross-Market Live News */}
-      <div className="cws-panel rounded-2xl p-4 sm:p-5 space-y-3.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-base font-bold flex items-center gap-2">
-                <Newspaper className="w-4 h-4" style={{ color: 'var(--accent)' }} />
-                每小時自動更新 · 跨市場焦點快訊
-              </h2>
-              <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                每 60 分鐘自動抓取最新中文快訊（{newsSyncMeta.sources || '動區 / 鏈新聞 / Google財經'}），英文來源自動中文化（
-                {newsSyncMeta.status === 'live-synced' || newsSyncMeta.status === 'cached-hourly'
-                  ? `最近同步 ${newsSyncMeta.timeLabel || '--:--'} UTC+8`
-                  : '已載入中文戰情精選備援'}
-                ）
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => fetchLivePublicNews(true)}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs cws-elevated hover:opacity-80"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${newsSyncMeta.status === 'loading' ? 'animate-spin' : ''}`} />
-              <span>刷新快訊</span>
-            </button>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap gap-1.5">
-              {NEWS_FILTERS.map((f) => (
-                <button
-                  key={f.id}
-                  type="button"
-                  onClick={() => setNewsFilter(f.id)}
-                  className="px-3 py-1 rounded-full text-xs font-semibold transition"
-                  style={
-                    newsFilter === f.id
-                      ? { backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }
-                      : { backgroundColor: 'var(--bg-elevated)', color: 'var(--text-secondary)' }
-                  }
-                >
-                  {f.label}
-                </button>
-              ))}
-            </div>
-            <div className="relative flex items-center">
-              <Search className="w-3.5 h-3.5 absolute left-2.5" style={{ color: 'var(--text-muted)' }} />
-              <input
-                type="text"
-                value={newsQuery}
-                onChange={(e) => setNewsQuery(e.target.value)}
-                placeholder="搜尋快訊關鍵字 / 幣種"
-                className="cws-input rounded-xl pl-7 pr-2.5 py-1 text-xs w-44 sm:w-52"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-            {filteredNews.map((item) => {
-              const isPinned = pinnedIds.includes(item.id);
-              const showTransmission = !isBoilerplateTransmission(item.transmission);
-              return (
-                <div
-                  key={item.id}
-                  className="cws-card rounded-xl p-3.5 space-y-2"
-                  style={isPinned ? { borderColor: 'var(--accent)' } : undefined}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="px-2 py-0.5 rounded-md font-semibold" style={{ backgroundColor: 'var(--bg-elevated)' }}>
-                        {item.categoryLabel}
-                      </span>
-                      <span style={{ color: 'var(--text-muted)' }}>
-                        {item.source} · {item.publishedAt}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <span className={`px-2 py-0.5 rounded-full border text-[11px] font-semibold ${SENTIMENT_STYLE[item.sentiment] || SENTIMENT_STYLE['中性警戒']}`}>
-                        {item.sentiment === '偏多' ? <TrendingUp className="w-3 h-3 inline mr-1" /> : item.sentiment === '偏空' ? <TrendingDown className="w-3 h-3 inline mr-1" /> : null}
-                        {item.sentiment}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => togglePinNews(item.id)}
-                        title={isPinned ? '取消釘選' : '釘選置頂'}
-                        className="p-1 rounded-lg cws-elevated hover:opacity-80"
-                        style={{ color: isPinned ? 'var(--accent)' : 'var(--text-muted)' }}
-                      >
-                        <Pin className="w-3 h-3" />
-                      </button>
-                    </div>
-                  </div>
-                  <h3 className="text-sm font-semibold leading-snug">
-                    {sanitizeHttpUrl(item.url) ? (
-                      <a
-                        href={sanitizeHttpUrl(item.url)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="hover:underline"
-                      >
-                        {item.title}
-                      </a>
-                    ) : (
-                      item.title
-                    )}
-                  </h3>
-                  <div className="flex flex-wrap gap-1.5">
-                    {(Array.isArray(item.tickers) ? item.tickers : []).map((tk) => (
-                      <span key={tk} className="font-num text-[11px] px-1.5 py-0.5 rounded" style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}>
-                        {tk}
-                      </span>
-                    ))}
-                  </div>
-                  {showTransmission && (
-                    <div className="cws-elevated rounded-lg px-3 py-2 text-xs leading-relaxed">
-                      <span className="font-semibold" style={{ color: 'var(--accent)' }}>
-                        對幣圈與掛單傳導：
-                      </span>
-                      <span style={{ color: 'var(--text-secondary)' }}>{item.transmission}</span>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-      </div>
-
-      {/* Section 4: US National Debt Trend Chart */}
-      <UsDebtChart />
 
       {/* Portfolio & DCA Weights Edit Modal */}
       {isEditPortfolioOpen && portfolioDraft && (

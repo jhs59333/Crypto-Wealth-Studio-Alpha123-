@@ -558,6 +558,47 @@ export function evaluateFallingKnife({ sym, change24h = 0, signal = null } = {})
   };
 }
 
+/**
+ * Parse a Dual Investment settlementTime (`YYYY-MM-DD HH:mm CST`) or fallback `dateKey` (`YYYY-MM-DD`)
+ * strictly in UTC+8 (CST_OFFSET_MS), avoiding JS `Date.parse('... CST')` US Central UTC-6 shift.
+ */
+export function parseSettlementTimeMs(settlementTime, dateKey = '') {
+  const raw = String(settlementTime || '').trim();
+  const cstMatch = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})[\sT]+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*CST\b/i.exec(
+    raw
+  );
+  if (cstMatch) {
+    const [, y, m, d, hh, mm, ss] = cstMatch;
+    return (
+      Date.UTC(Number(y), Number(m) - 1, Number(d), Number(hh), Number(mm), Number(ss || 0), 0) -
+      CST_OFFSET_MS
+    );
+  }
+  const localMatch = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(raw);
+  if (localMatch) {
+    const [, y, m, d, hh, mm, ss] = localMatch;
+    return (
+      Date.UTC(Number(y), Number(m) - 1, Number(d), Number(hh), Number(mm), Number(ss || 0), 0) -
+      CST_OFFSET_MS
+    );
+  }
+  if (/^\d{4}-\d{2}-\d{2}T/.test(raw)) {
+    const isoMs = Date.parse(raw);
+    if (Number.isFinite(isoMs)) return isoMs;
+  }
+  const rawDateMatch = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/.exec(raw);
+  if (rawDateMatch) {
+    const [, y, m, d] = rawDateMatch;
+    return Date.UTC(Number(y), Number(m) - 1, Number(d), 16, 0, 0, 0) - CST_OFFSET_MS;
+  }
+  const dkMatch = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/.exec(String(dateKey || '').trim());
+  if (dkMatch) {
+    const [, y, m, d] = dkMatch;
+    return Date.UTC(Number(y), Number(m) - 1, Number(d), 16, 0, 0, 0) - CST_OFFSET_MS;
+  }
+  return NaN;
+}
+
 export function getOpenDualInvestSummary(openRecords = [], nowMs = Date.now()) {
   const safeNow = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
   const list = Array.isArray(openRecords) ? openRecords.filter((r) => r && r.outcome === 'open') : [];
@@ -568,24 +609,24 @@ export function getOpenDualInvestSummary(openRecords = [], nowMs = Date.now()) {
   for (const r of list) {
     const p = Math.max(0, Number(r.principalUsd) || 0);
     const sym = String(r.symbol || '').toUpperCase();
-    openLockedUsd += p;
-    if (sym === 'BTC' || sym === 'ETH') {
-      const qty =
-        Number(r.acquiredQty) > 0
-          ? Number(r.acquiredQty)
-          : r.targetPrice > 0
-          ? (p + Number(r.earnedInterestUsd || 0)) / Number(r.targetPrice)
-          : 0;
-      openPotentialQtyBySym[sym] += qty;
+    const isSellHigh = String(r.side || '').trim().toLowerCase() === 'sell_high';
+    if (!isSellHigh) {
+      openLockedUsd += p;
+      if (sym === 'BTC' || sym === 'ETH') {
+        const qty =
+          Number(r.acquiredQty) > 0
+            ? Number(r.acquiredQty)
+            : r.targetPrice > 0
+            ? (p + Number(r.earnedInterestUsd || 0)) / Number(r.targetPrice)
+            : 0;
+        openPotentialQtyBySym[sym] += qty;
+      }
     }
 
-    const settleMatch = /^(\d{4}-\d{2}-\d{2})\s+16:00\s+CST/.exec(String(r.settlementTime || ''));
-    if (settleMatch) {
-      const [y, m, d] = settleMatch[1].split('-').map(Number);
-      const settleMs = Date.UTC(y, m - 1, d, 16, 0, 0, 0) - CST_OFFSET_MS;
-      if (safeNow >= settleMs) {
-        dueRecords.push({ id: r.id, symbol: sym, settlementDate: settleMatch[1], settleMs });
-      }
+    const settleMs = parseSettlementTimeMs(r.settlementTime, r.dateKey);
+    if (Number.isFinite(settleMs) && safeNow >= settleMs) {
+      const settlementDate = new Date(settleMs + CST_OFFSET_MS).toISOString().slice(0, 10);
+      dueRecords.push({ id: r.id, symbol: sym, settlementDate, settleMs });
     }
   }
 
@@ -1586,9 +1627,14 @@ function normalizeDualInvestRecord(rec, isLegacySchema = false) {
   const settlementPrice =
     Number.isFinite(rawSettlementPrice) && rawSettlementPrice > 0 ? rawSettlementPrice : null;
 
+  const rawSide = String(rec.side || '').trim().toLowerCase();
+  const side =
+    rawSide === 'sell_high' ? 'sell_high' : rawSide === 'buy_low' ? 'buy_low' : '';
+
   return {
     id: typeof rec.id === 'string' && rec.id ? rec.id : `di-${sym.toLowerCase()}-${Date.now()}`,
     symbol: sym,
+    ...(side ? { side } : {}),
     trancheRole: typeof rec.trancheRole === 'string' ? rec.trancheRole : 'single',
     nodeLabel: nodeLabel || settlementTime,
     roundLabel: roundLabel || (isLegacy8h ? '8H 遷移' : '1 天期 (16:00 CST 結算)'),

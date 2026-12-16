@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import {
-  Activity,
   AlertTriangle,
   Bell,
   BellRing,
@@ -182,8 +181,6 @@ export default function HeaderAndRadar({
   const [portfolioMeta, setPortfolioMeta] = useState(() => {
     const p = readPortfolioState();
     return {
-      binanceDailyDca: p.binanceDailyDca,
-      okxDailyDca: p.okxDailyDca,
       corridorThresholds: p.corridorThresholds || createDefaultCorridorThresholds(),
     };
   });
@@ -192,8 +189,6 @@ export default function HeaderAndRadar({
     const syncMeta = () => {
       const p = readPortfolioState();
       setPortfolioMeta({
-        binanceDailyDca: p.binanceDailyDca,
-        okxDailyDca: p.okxDailyDca,
         corridorThresholds: p.corridorThresholds || createDefaultCorridorThresholds(),
       });
     };
@@ -749,14 +744,6 @@ export default function HeaderAndRadar({
               </button>
             );
           })}
-          <div className="ml-auto hidden xl:flex items-center gap-1.5 text-xs" style={{ color: 'var(--text-muted)' }}>
-            <Activity className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
-            <span>
-              雙線防禦：幣安主流組{' '}
-              {privacyMode ? '•••••' : `$${portfolioMeta.binanceDailyDca}`}/天 + OKX RWA 鐵三角{' '}
-              {privacyMode ? '•••••' : `$${portfolioMeta.okxDailyDca}`}/天
-            </span>
-          </div>
         </nav>
       </div>
 

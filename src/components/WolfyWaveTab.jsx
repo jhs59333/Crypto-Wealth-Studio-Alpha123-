@@ -3,6 +3,8 @@ import {
   AlertTriangle,
   BookOpen,
   Calendar,
+  ChevronDown,
+  ChevronUp,
   ExternalLink,
   Layers,
   Radio,
@@ -326,6 +328,7 @@ export default function WolfyWaveTab({ prices, privacyMode }) {
   // Simulator state (null = tracks live tip)
   const [simHeightOverride, setSimHeightOverride] = useState(null);
   const [simInputText, setSimInputText] = useState('');
+  const [showTheoryDrawer, setShowTheoryDrawer] = useState(false);
 
   const svgPriceRef = useRef(null);
   const svgWwiRef = useRef(null);
@@ -1677,222 +1680,260 @@ export default function WolfyWaveTab({ prices, privacyMode }) {
         </div>
       </div>
 
-      {/* 3. Interactive Block Height & Future Cycle Simulator */}
+      {/* 3 & 4. Collapsible Theory, Simulator & 5-Cycle Backtest Drawer */}
       <div className="cws-panel rounded-2xl p-4 sm:p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={() => setShowTheoryDrawer((v) => !v)}
+          aria-expanded={showTheoryDrawer}
+          className="w-full flex flex-wrap items-center justify-between gap-2 text-left"
+        >
           <div>
             <h3 className="text-base font-bold flex items-center gap-2">
-              <SlidersHorizontal className="w-4 h-4" style={{ color: 'var(--accent)' }} />
-              週期座標與未來時間推演器（Block Height / Date Simulator）
+              <BookOpen className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+              週期推演器、歷代 5 輪對照與狼波白箱原理
             </h3>
-            <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-              拖曳區塊滑桿、輸入目標區塊高度或挑選未來日期，即可反查任一時點的 WWI 位置與戰術定位。
+            <p className="text-xs mt-0.5 font-num" style={{ color: 'var(--text-muted)' }}>
+              白箱公式 s = (h + 78,750) mod 210,000 · 點擊展開區塊高度推演器、5 輪歷史驗證表與三大公理
             </p>
           </div>
-          <div className="flex flex-wrap gap-1.5 text-xs">
-            {SIMULATOR_PRESETS.map((p) => {
-              const isSelected = simHeightOverride === p.height;
-              return (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => setSimHeightOverride(p.height)}
-                  className="px-2.5 py-1 rounded-lg font-semibold cws-elevated hover:opacity-85"
-                  style={
-                    isSelected
-                      ? { backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }
-                      : { color: 'var(--text-secondary)' }
-                  }
-                >
-                  {p.label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
+          <span
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-xs font-semibold cws-elevated"
+            style={{ color: 'var(--text-secondary)' }}
+          >
+            {showTheoryDrawer ? (
+              <>
+                收合原理與推演 <ChevronUp className="w-4 h-4" />
+              </>
+            ) : (
+              <>
+                展開原理與推演 <ChevronDown className="w-4 h-4" />
+              </>
+            )}
+          </span>
+        </button>
 
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-center">
-          <div className="lg:col-span-2 space-y-3">
-            <input
-              type="range"
-              min="105000"
-              max="1260000"
-              step="250"
-              value={Math.max(105000, Math.min(1260000, simHeight))}
-              onChange={(e) => setSimHeightOverride(Number(e.target.value))}
-              className="w-full accent-sky-400 cursor-pointer"
-            />
-            <div className="grid grid-cols-2 gap-3 text-xs">
-              <div>
-                <label className="block text-[11px] mb-1" style={{ color: 'var(--text-muted)' }}>
-                  模擬區塊高度 (Block Height)
-                </label>
-                <input
-                  type="number"
-                  min="0"
-                  max="2000000"
-                  step="1"
-                  value={simInputText}
-                  onChange={(e) => {
-                    const raw = e.target.value;
-                    setSimInputText(raw);
-                    if (raw.trim() === '') return;
-                    const n = Number(raw);
-                    if (Number.isFinite(n) && n >= 0) {
-                      setSimHeightOverride(Math.min(2000000, Math.floor(n)));
-                    }
-                  }}
-                  onBlur={() => setSimInputText(String(simHeight))}
-                  className="w-full rounded-xl px-3 py-2 font-num font-bold cws-input"
-                />
+        {showTheoryDrawer && (
+          <div className="space-y-4 pt-2 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+            {/* 3. Interactive Block Height & Future Cycle Simulator */}
+            <div className="cws-card rounded-2xl p-4 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-sm font-bold flex items-center gap-2">
+                    <SlidersHorizontal className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+                    週期座標與未來時間推演器（Block Height / Date Simulator）
+                  </h4>
+                  <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                    拖曳區塊滑桿、輸入目標區塊高度或挑選未來日期，即可反查任一時點的 WWI 位置與戰術定位。
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-1.5 text-xs">
+                  {SIMULATOR_PRESETS.map((p) => {
+                    const isSelected = simHeightOverride === p.height;
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => setSimHeightOverride(p.height)}
+                        className="px-2.5 py-1 rounded-lg font-semibold cws-elevated hover:opacity-85"
+                        style={
+                          isSelected
+                            ? { backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }
+                            : { color: 'var(--text-secondary)' }
+                        }
+                      >
+                        {p.label}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
-              <div>
-                <label className="block text-[11px] mb-1 flex items-center gap-1" style={{ color: 'var(--text-muted)' }}>
-                  <Calendar className="w-3 h-3" /> 對應曆法日期（近 4,320 塊均速 {trailingMinPerBlock} 分鐘/塊）
-                </label>
-                <input
-                  type="date"
-                  min="2011-01-01"
-                  max="2032-12-31"
-                  value={simDateValue}
-                  onChange={(e) => {
-                    const ts = Date.parse(`${e.target.value}T00:00:00Z`);
-                    if (Number.isFinite(ts)) {
-                      setSimHeightOverride(timestampMsToHeight(ts, liveAnchor));
-                    }
-                  }}
-                  className="w-full rounded-xl px-3 py-2 font-num font-bold cws-input"
-                />
+
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-center">
+                <div className="lg:col-span-2 space-y-3">
+                  <input
+                    type="range"
+                    min="105000"
+                    max="1260000"
+                    step="250"
+                    value={Math.max(105000, Math.min(1260000, simHeight))}
+                    onChange={(e) => setSimHeightOverride(Number(e.target.value))}
+                    className="w-full accent-sky-400 cursor-pointer"
+                  />
+                  <div className="grid grid-cols-2 gap-3 text-xs">
+                    <div>
+                      <label className="block text-[11px] mb-1" style={{ color: 'var(--text-muted)' }}>
+                        模擬區塊高度 (Block Height)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        max="2000000"
+                        step="1"
+                        value={simInputText}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          setSimInputText(raw);
+                          if (raw.trim() === '') return;
+                          const n = Number(raw);
+                          if (Number.isFinite(n) && n >= 0) {
+                            setSimHeightOverride(Math.min(2000000, Math.floor(n)));
+                          }
+                        }}
+                        onBlur={() => setSimInputText(String(simHeight))}
+                        className="w-full rounded-xl px-3 py-2 font-num font-bold cws-input"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] mb-1 flex items-center gap-1" style={{ color: 'var(--text-muted)' }}>
+                        <Calendar className="w-3 h-3" /> 對應曆法日期（近 4,320 塊均速 {trailingMinPerBlock} 分鐘/塊）
+                      </label>
+                      <input
+                        type="date"
+                        min="2011-01-01"
+                        max="2032-12-31"
+                        value={simDateValue}
+                        onChange={(e) => {
+                          const ts = Date.parse(`${e.target.value}T00:00:00Z`);
+                          if (Number.isFinite(ts)) {
+                            setSimHeightOverride(timestampMsToHeight(ts, liveAnchor));
+                          }
+                        }}
+                        className="w-full rounded-xl px-3 py-2 font-num font-bold cws-input"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="cws-elevated rounded-xl p-3.5 space-y-1.5 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span style={{ color: 'var(--text-muted)' }}>推演 WWI 讀數</span>
+                    <span className="font-num text-xl font-bold" style={{ color: simWave.colorHex }}>
+                      {simWave.wwi.toFixed(4)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between font-num">
+                    <span style={{ color: 'var(--text-muted)' }}>所屬輪次與階段</span>
+                    <span className="font-semibold" style={{ color: simWave.colorHex }}>
+                      第 {simWave.cycleNumber} 輪 · {simWave.phase === 'bull' ? '牛市段 (3/4)' : '熊市段 (1/4)'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between font-num">
+                    <span style={{ color: 'var(--text-muted)' }}>距下個拐點</span>
+                    <span>
+                      +{simWave.blocksToNextMilestone.toLocaleString('en-US')} 塊 ({simWave.estNextMilestoneDate})
+                    </span>
+                  </div>
+                  <div className="pt-1.5 border-t text-[11px] font-semibold" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}>
+                    定位：{simWave.zone.actionBadge}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* 4. 5-Cycle Backtest Table & Methodology */}
+            <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
+              <div className="xl:col-span-2 cws-card rounded-2xl p-4 space-y-3">
+                <h4 className="text-sm font-bold flex items-center gap-2">
+                  <Layers className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+                  歷代 5 輪週期理論錨點 vs 實盤轉折驗證對照表
+                </h4>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs text-left">
+                    <thead>
+                      <tr className="border-b" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
+                        <th className="py-2 pr-3">週期</th>
+                        <th className="py-2 px-2">減半區塊 / 日期</th>
+                        <th className="py-2 px-2">理論牛頂 (WWI 1.0)</th>
+                        <th className="py-2 px-2">實盤頂點</th>
+                        <th className="py-2 px-2">理論熊底 (WWI 0.0)</th>
+                        <th className="py-2 pl-2">實盤底部 &amp; 誤差</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
+                      {WOLFY_HISTORICAL_CYCLES.map((row) => {
+                        const isCurrent = row.cycle === liveWave.cycleNumber;
+                        return (
+                          <tr
+                            key={row.cycle}
+                            style={isCurrent ? { backgroundColor: 'var(--accent-soft)' } : undefined}
+                          >
+                            <td className="py-2.5 pr-3 font-bold whitespace-nowrap">
+                              {row.name}
+                              {isCurrent && (
+                                <span className="ml-1.5 px-1.5 py-0.5 rounded text-[10px] font-bold" style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}>
+                                  當前
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-2 font-num whitespace-nowrap">
+                              #{row.halvingHeight.toLocaleString('en-US')}
+                              <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>{row.halvingDate}</div>
+                            </td>
+                            <td className="py-2.5 px-2 font-num whitespace-nowrap font-semibold" style={{ color: 'var(--negative)' }}>
+                              #{row.peakHeight.toLocaleString('en-US')}
+                              <div className="text-[11px] opacity-85">{row.theoreticalPeakDate}</div>
+                            </td>
+                            <td className="py-2.5 px-2 font-num whitespace-nowrap">
+                              {row.actualPeakPrice}
+                              <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>{row.actualPeakDate}</div>
+                            </td>
+                            <td className="py-2.5 px-2 font-num whitespace-nowrap font-semibold" style={{ color: 'var(--info)' }}>
+                              #{row.bottomEndHeight.toLocaleString('en-US')}
+                              <div className="text-[11px] opacity-85">{row.theoreticalBottomDate}</div>
+                            </td>
+                            <td className="py-2.5 pl-2">
+                              <span className="font-num font-semibold">{row.actualBottomPrice}</span>
+                              <span className="ml-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                                ({row.actualBottomDate})
+                              </span>
+                              <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>{row.accuracyNote}</div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* White-box Axioms & Exact Formula */}
+              <div className="cws-card rounded-2xl p-4 space-y-3">
+                <h4 className="text-sm font-bold flex items-center gap-2">
+                  <BookOpen className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+                  狼波三大公理與白箱數學公式
+                </h4>
+                <div className="space-y-2 text-xs" style={{ color: 'var(--text-secondary)' }}>
+                  <div className="cws-elevated rounded-xl p-2.5">
+                    <strong style={{ color: 'var(--text-primary)' }}>1. 週期錨定減半：</strong>
+                    每 <code className="font-num">210,000</code> 個區塊（約 4 年）發生一次產量減半，即為一輪完整週期。
+                  </div>
+                  <div className="cws-elevated rounded-xl p-2.5">
+                    <strong style={{ color: 'var(--text-primary)' }}>2. 牛三熊一時間結構：</strong>
+                    每輪週期固定由 <code className="font-num">157,500</code> 個牛市塊（3/4）與 <code className="font-num">52,500</code> 個熊市塊（1/4）組成。
+                  </div>
+                  <div className="cws-elevated rounded-xl p-2.5">
+                    <strong style={{ color: 'var(--text-primary)' }}>3. 減半居牛市正中：</strong>
+                    每輪減半前後各 <code className="font-num">78,750</code> 個區塊為牛市，減半當下恆為 <code className="font-num">WWI = 0.5000</code>。
+                  </div>
+                  <div className="cws-panel rounded-xl p-3 font-num text-[11px] space-y-1">
+                    <div className="font-bold" style={{ color: 'var(--accent)' }}>計算公式（僅輸入區塊高度 h）：</div>
+                    <div>s = (h + 78,750) mod 210,000</div>
+                    <div>• 若 s &lt; 157,500（牛市段）：WWI = s / 157,500</div>
+                    <div>• 若 s ≥ 157,500（熊市段）：WWI = 1 - (s - 157,500) / 52,500</div>
+                  </div>
+                  <div className="text-[11px] pt-1" style={{ color: 'var(--text-muted)' }}>
+                    注意：WWI 完全不使用價格、交易量與情緒參數，屬週期座標定位儀；實盤請搭配「總覽 × 掛單」深水防線與「技術結構 × 即時總經」交叉確認。
+                    致敬原作者 {WOLFY_LINKS.author} ·{' '}
+                    <a href={WOLFY_LINKS.github} target="_blank" rel="noreferrer" className="underline">
+                      GitHub 開源專案
+                    </a>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
-
-          <div className="cws-card rounded-xl p-3.5 space-y-1.5 text-xs">
-            <div className="flex items-center justify-between">
-              <span style={{ color: 'var(--text-muted)' }}>推演 WWI 讀數</span>
-              <span className="font-num text-xl font-bold" style={{ color: simWave.colorHex }}>
-                {simWave.wwi.toFixed(4)}
-              </span>
-            </div>
-            <div className="flex items-center justify-between font-num">
-              <span style={{ color: 'var(--text-muted)' }}>所屬輪次與階段</span>
-              <span className="font-semibold" style={{ color: simWave.colorHex }}>
-                第 {simWave.cycleNumber} 輪 · {simWave.phase === 'bull' ? '牛市段 (3/4)' : '熊市段 (1/4)'}
-              </span>
-            </div>
-            <div className="flex items-center justify-between font-num">
-              <span style={{ color: 'var(--text-muted)' }}>距下個拐點</span>
-              <span>
-                +{simWave.blocksToNextMilestone.toLocaleString('en-US')} 塊 ({simWave.estNextMilestoneDate})
-              </span>
-            </div>
-            <div className="pt-1.5 border-t text-[11px] font-semibold" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}>
-              定位：{simWave.zone.actionBadge}
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* 4. 5-Cycle Backtest Table & Methodology */}
-      <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
-        <div className="xl:col-span-2 cws-panel rounded-2xl p-4 sm:p-5 space-y-3">
-          <h3 className="text-base font-bold flex items-center gap-2">
-            <Layers className="w-4 h-4" style={{ color: 'var(--accent)' }} />
-            歷代 5 輪週期理論錨點 vs 實盤轉折驗證對照表
-          </h3>
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs text-left">
-              <thead>
-                <tr className="border-b" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
-                  <th className="py-2 pr-3">週期</th>
-                  <th className="py-2 px-2">減半區塊 / 日期</th>
-                  <th className="py-2 px-2">理論牛頂 (WWI 1.0)</th>
-                  <th className="py-2 px-2">實盤頂點</th>
-                  <th className="py-2 px-2">理論熊底 (WWI 0.0)</th>
-                  <th className="py-2 pl-2">實盤底部 &amp; 誤差</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
-                {WOLFY_HISTORICAL_CYCLES.map((row) => {
-                  const isCurrent = row.cycle === liveWave.cycleNumber;
-                  return (
-                    <tr
-                      key={row.cycle}
-                      style={isCurrent ? { backgroundColor: 'var(--accent-soft)' } : undefined}
-                    >
-                      <td className="py-2.5 pr-3 font-bold whitespace-nowrap">
-                        {row.name}
-                        {isCurrent && (
-                          <span className="ml-1.5 px-1.5 py-0.5 rounded text-[10px] font-bold" style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}>
-                            當前
-                          </span>
-                        )}
-                      </td>
-                      <td className="py-2.5 px-2 font-num whitespace-nowrap">
-                        #{row.halvingHeight.toLocaleString('en-US')}
-                        <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>{row.halvingDate}</div>
-                      </td>
-                      <td className="py-2.5 px-2 font-num whitespace-nowrap font-semibold" style={{ color: 'var(--negative)' }}>
-                        #{row.peakHeight.toLocaleString('en-US')}
-                        <div className="text-[11px] opacity-85">{row.theoreticalPeakDate}</div>
-                      </td>
-                      <td className="py-2.5 px-2 font-num whitespace-nowrap">
-                        {row.actualPeakPrice}
-                        <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>{row.actualPeakDate}</div>
-                      </td>
-                      <td className="py-2.5 px-2 font-num whitespace-nowrap font-semibold" style={{ color: 'var(--info)' }}>
-                        #{row.bottomEndHeight.toLocaleString('en-US')}
-                        <div className="text-[11px] opacity-85">{row.theoreticalBottomDate}</div>
-                      </td>
-                      <td className="py-2.5 pl-2">
-                        <span className="font-num font-semibold">{row.actualBottomPrice}</span>
-                        <span className="ml-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                          ({row.actualBottomDate})
-                        </span>
-                        <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>{row.accuracyNote}</div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        {/* White-box Axioms & Exact Formula */}
-        <div className="cws-panel rounded-2xl p-4 sm:p-5 space-y-3">
-          <h3 className="text-base font-bold flex items-center gap-2">
-            <BookOpen className="w-4 h-4" style={{ color: 'var(--accent)' }} />
-            狼波三大公理與白箱數學公式
-          </h3>
-          <div className="space-y-2 text-xs" style={{ color: 'var(--text-secondary)' }}>
-            <div className="cws-elevated rounded-xl p-2.5">
-              <strong style={{ color: 'var(--text-primary)' }}>1. 週期錨定減半：</strong>
-              每 <code className="font-num">210,000</code> 個區塊（約 4 年）發生一次產量減半，即為一輪完整週期。
-            </div>
-            <div className="cws-elevated rounded-xl p-2.5">
-              <strong style={{ color: 'var(--text-primary)' }}>2. 牛三熊一時間結構：</strong>
-              每輪週期固定由 <code className="font-num">157,500</code> 個牛市塊（3/4）與 <code className="font-num">52,500</code> 個熊市塊（1/4）組成。
-            </div>
-            <div className="cws-elevated rounded-xl p-2.5">
-              <strong style={{ color: 'var(--text-primary)' }}>3. 減半居牛市正中：</strong>
-              每輪減半前後各 <code className="font-num">78,750</code> 個區塊為牛市，減半當下恆為 <code className="font-num">WWI = 0.5000</code>。
-            </div>
-            <div className="cws-card rounded-xl p-3 font-num text-[11px] space-y-1">
-              <div className="font-bold" style={{ color: 'var(--accent)' }}>計算公式（僅輸入區塊高度 h）：</div>
-              <div>s = (h + 78,750) mod 210,000</div>
-              <div>• 若 s &lt; 157,500（牛市段）：WWI = s / 157,500</div>
-              <div>• 若 s ≥ 157,500（熊市段）：WWI = 1 - (s - 157,500) / 52,500</div>
-            </div>
-            <div className="text-[11px] pt-1" style={{ color: 'var(--text-muted)' }}>
-              注意：WWI 完全不使用價格、交易量與情緒參數，屬週期座標定位儀；實盤請搭配「總覽 × 掛單」深水防線與「技術結構 × 即時總經」交叉確認。
-              致敬原作者 {WOLFY_LINKS.author} ·{' '}
-              <a href={WOLFY_LINKS.github} target="_blank" rel="noreferrer" className="underline">
-                GitHub 開源專案
-              </a>
-            </div>
-          </div>
-        </div>
+        )}
       </div>
     </div>
   );

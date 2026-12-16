@@ -1607,14 +1607,19 @@ export default function WealthLedgerTab({
                       : 'var(--warning)',
                 }}
               >
-                {wealthMetrics.totalDailyDca <= 0
-                  ? '未設定日定投'
-                  : wealthMetrics.alphaRunwayDays <= 0
-                  ? '0.0 天'
-                  : `${wealthMetrics.alphaRunwayDays.toFixed(1)} 天`}
+                {maskText(
+                  privacyMode,
+                  wealthMetrics.totalDailyDca <= 0
+                    ? '未設定日定投'
+                    : wealthMetrics.alphaRunwayDays <= 0
+                    ? '0.0 天'
+                    : `${wealthMetrics.alphaRunwayDays.toFixed(1)} 天`
+                )}
               </div>
               <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                {wealthMetrics.alphaRunwayDays >= 30
+                {privacyMode
+                  ? '可零本補貼雙線定投天數'
+                  : wealthMetrics.alphaRunwayDays >= 30
                   ? '本月全額覆蓋雙線定投 ✓'
                   : wealthMetrics.alphaRunwayDays > 0
                   ? '可零本補貼雙線定投天數'
@@ -2725,9 +2730,9 @@ export default function WealthLedgerTab({
                       <td
                         className="py-2.5 px-3 max-w-[220px] truncate"
                         style={{ color: 'var(--text-secondary)' }}
-                        title={privacyMode && row.source === 'csv-reconcile' ? '•••••' : row.note || ''}
+                        title={privacyMode ? '•••••' : row.note || ''}
                       >
-                        {privacyMode && row.source === 'csv-reconcile' ? '•••••' : row.note || '—'}
+                        {privacyMode ? '•••••' : row.note || '—'}
                       </td>
                       <td className="py-2.5 px-3 text-right">
                         <button

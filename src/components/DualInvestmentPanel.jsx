@@ -46,7 +46,6 @@ import {
   DUAL_INVEST_STORAGE_KEY,
   DUAL_INVEST_UPDATED_EVENT,
   DUAL_SYMBOLS,
-  ETH_DEEP_WATER_TICKS,
   MIN_ORDER_USD,
   PRE_ROLLOVER_NOTIFY_MS,
   RECORDS_CAP,
@@ -116,6 +115,35 @@ export function DualInvestCountdownBadge() {
 
 function maskValue(privacyMode, text) {
   return privacyMode ? '•••••' : text;
+}
+
+function resolveActiveDeepTick(sym, spot, portfolio) {
+  if (sym === 'BTC') return BTC_DEEP_WATER_TICK;
+  const ethTick = getTickSize('ETH');
+  const filledMap = portfolio?.realFilledOrderIds || {};
+  const orders = Array.isArray(portfolio?.deepWaterOrders) ? portfolio.deepWaterOrders : [];
+  const ethOrders = orders.filter(
+    (order) => order && String(order.symbol || '').toUpperCase() === 'ETH' && Number(order.limitPrice) > 0
+  );
+  const activeBelowSpot = ethOrders
+    .filter((order) => !filledMap[order.id] && Number(order.limitPrice) < spot)
+    .sort((a, b) => Number(b.limitPrice) - Number(a.limitPrice));
+  if (activeBelowSpot.length > 0) {
+    return ensureBuyLowStrike(Number(activeBelowSpot[0].limitPrice), spot, ethTick, 'ETH');
+  }
+  if (ethOrders.length === 0) {
+    const legacyLines = [
+      { line: 1558, tick: 1555, id: 'eth-deep-1' },
+      { line: 1360, tick: 1360, id: 'eth-deep-2' },
+      { line: 1160, tick: 1160, id: 'eth-deep-3' },
+    ];
+    for (const item of legacyLines) {
+      if (!filledMap[item.id] && spot > item.line) {
+        return item.tick;
+      }
+    }
+  }
+  return ensureBuyLowStrike(spot * 0.95, spot, ethTick, 'ETH');
 }
 
 function formatQty(sym, qty) {
@@ -945,6 +973,10 @@ export default function DualInvestmentPanel({
       showToast(`${sym} 目標底倉已補齊，依紀律不重複開低買單`);
       return;
     }
+    if (rec.lowGapGuard && !activeDecision.allowLowGapDeepOverride) {
+      showToast(`⛔ ${sym} 剩餘缺口低於 15%，請先開啟「低缺口深水低買解鎖」或於下方手動申購`);
+      return;
+    }
     if (rec.knifeStatus?.triggered) {
       showToast(`⛔ ${sym} 接飛刀熔斷觸發中，禁止開立雙幣低買`);
       return;
@@ -973,6 +1005,21 @@ export default function DualInvestmentPanel({
     });
     if (!ticket.ok) {
       showToast(ticket.error);
+      return;
+    }
+
+    const deepTick = resolveActiveDeepTick(sym, rec.spot, portfolio);
+    const isDeepEligible = ticket.strikePrice <= deepTick;
+    const cashCap = Math.max(
+      0,
+      Number(isDeepEligible ? activeDecision.deployableCashWithDeepWater : activeDecision.deployableCashCap) || 0
+    );
+    if (ticket.principalUsd > cashCap + 0.01) {
+      showToast(
+        isDeepEligible
+          ? `⛔ ${sym} 投入本金超出扣除進行中鎖倉與 $600 定投保護後可用餘額（上限 $${cashCap.toFixed(2)} U）`
+          : `⛔ ${sym} 非深水防線點位不可動用 50% 深水預備金（上限 $${cashCap.toFixed(2)} U，退守 ≤ ${formatPriceUsd(sym, deepTick)} 方可解鎖）`
+      );
       return;
     }
 
@@ -1277,7 +1324,7 @@ export default function DualInvestmentPanel({
       showToast(`${sym} 低買目標價不可高於或等於現價 (${formatPriceUsd(sym, d.spot)})`);
       return;
     }
-    const deepTick = sym === 'BTC' ? BTC_DEEP_WATER_TICK : Math.max(...ETH_DEEP_WATER_TICKS);
+    const deepTick = resolveActiveDeepTick(sym, d.spot, portfolio);
     const maxCap =
       d.effTarget <= deepTick
         ? activeDecision.deployableCashWithDeepWater
@@ -1492,17 +1539,20 @@ export default function DualInvestmentPanel({
           const val = Number(r.earnedInterestUsd);
           totalUsdtInterest += Number.isFinite(val) ? val : 0;
         } else if (r.outcome === 'exercised') {
-          exercisedCount += 1;
-          const q = Number(r.acquiredQty);
-          const p = Number(r.principalUsd || 0);
-          if (Number.isFinite(p)) exercisedCostUsd += p;
-          if (Number.isFinite(q)) {
-            if (r.symbol === 'BTC') {
-              btcAcquired += q;
-              exercisedLiveUsd += q * btcSpot;
-            } else if (r.symbol === 'ETH') {
-              ethAcquired += q;
-              exercisedLiveUsd += q * ethSpot;
+          const isSellHigh = String(r.side || '').trim().toLowerCase() === 'sell_high';
+          if (!isSellHigh) {
+            exercisedCount += 1;
+            const q = Number(r.acquiredQty);
+            const p = Number(r.principalUsd || 0);
+            if (Number.isFinite(p)) exercisedCostUsd += p;
+            if (Number.isFinite(q)) {
+              if (r.symbol === 'BTC') {
+                btcAcquired += q;
+                exercisedLiveUsd += q * btcSpot;
+              } else if (r.symbol === 'ETH') {
+                ethAcquired += q;
+                exercisedLiveUsd += q * ethSpot;
+              }
             }
           }
         }
@@ -1838,9 +1888,9 @@ export default function DualInvestmentPanel({
         </div>
       )}
 
-      {/* 1.5 Actionable Auto-Recommended Buy-Low & Sell-High Summary Strip */}
-      <div className="cws-card rounded-2xl p-4 space-y-2.5 border" style={{ borderColor: 'var(--border-strong)' }}>
-        <div className="flex flex-wrap items-center justify-between gap-2">
+      {/* 2. Consolidated BTC & ETH Precision Cards (Folded summary + actionable strikes) */}
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-1">
           <div className="text-xs sm:text-sm font-bold flex items-center gap-1.5" style={{ color: 'var(--accent)' }}>
             <Sparkles className="w-4 h-4 shrink-0" />
             <span>今日自動買低／高賣推薦點位（對齊 Binance 刻度 · 16:00 CST 結算）</span>
@@ -1849,93 +1899,41 @@ export default function DualInvestmentPanel({
             現價即時推算 · 點擊「帶入試算」可直接填入手動單
           </span>
         </div>
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5 text-xs">
+
+        <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
           {DUAL_SYMBOLS.map((sym) => {
             const rec = activeDecision.coins[sym];
-            const refNear = rec.referenceStrikes?.near;
-            const refFar = rec.referenceStrikes?.far;
-            const refDeep = rec.referenceStrikes?.deep;
-            const sh = rec.sellHighGuard;
+            const manual = coinManualData[sym];
+            const sig = rec.marketSignal || {};
+            const frPct = fundingHint[sym];
+            const isExtremeFr = Number.isFinite(frPct) && Math.abs(frPct) >= 0.03;
             const hasActiveOrder = !rec.isSkipped && rec.principalUsd >= MIN_ORDER_USD;
-            const statusText = hasActiveOrder
-              ? `建議拆單申購 ${fmtMoney(rec.principalUsd)}（近 ${formatPriceUsd(sym, refNear?.strikePrice)} / 深 ${formatPriceUsd(sym, refFar?.strikePrice)}）`
-              : rec.gapQty <= 0
-              ? '目標倉位已達標：建議停開自動低買，改守高賣地板或僅在深防點位手動賺息'
-              : rec.lowGapGuard
-              ? '剩餘缺口 < 15%：保留給現貨深水掛單，若要雙幣收息建議選深防／極端深水點位'
-              : rec.skipReason;
+            const evStyle =
+              rec.aprEvaluation?.status === 'fair_ev'
+                ? 'cws-badge-pos'
+                : rec.aprEvaluation?.status === 'low_yield_limit_better'
+                ? 'cws-badge-warn'
+                : 'cws-badge-neg';
+            const isEthSwitchable = sym === 'ETH' && activeDecision.canSwitchEthToDeepWater;
 
             return (
-              <div key={`summary-${sym}`} className="cws-elevated rounded-xl p-3 space-y-1.5">
-                <div className="flex flex-wrap items-center justify-between gap-1.5">
-                  <span className="font-bold">
-                    {sym} 適合點位建議
-                  </span>
-                  <span
-                    className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
-                      hasActiveOrder ? 'cws-badge-pos' : 'cws-badge-warn'
-                    }`}
-                  >
-                    {hasActiveOrder ? '可開雙幣低買' : rec.gapQty <= 0 ? '目標已補齊 · 轉防守/生息' : '低缺口／風控觀望'}
-                  </span>
-                </div>
-                <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                  {statusText}
-                </div>
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-num text-[11px]">
-                  <span>
-                    買低收息：<strong style={{ color: 'var(--positive)' }}>{formatPriceUsd(sym, refNear?.strikePrice)}</strong> (-{refNear?.discountPct?.toFixed(2)}%)
-                  </span>
-                  <span>
-                    買低深防：<strong style={{ color: 'var(--accent)' }}>{formatPriceUsd(sym, refFar?.strikePrice)}</strong> (-{refFar?.discountPct?.toFixed(2)}%)
-                  </span>
-                  {refDeep && refDeep.strikePrice < refFar?.strikePrice && (
-                    <span>
-                      極端針：<strong>{formatPriceUsd(sym, refDeep.strikePrice)}</strong> (-{refDeep.discountPct.toFixed(2)}%)
+              <div key={sym} className="cws-card rounded-2xl p-4 space-y-3.5 border" style={{ borderColor: 'var(--border-subtle)' }}>
+                {/* Header */}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className="px-2.5 py-1 rounded-lg text-xs font-bold font-num"
+                      style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+                    >
+                      {sym} / USDT · 1 天期 (${rec.tickSize} 刻度)
                     </span>
-                  )}
-                  <span>
-                    高賣安全線：
-                    <strong style={{ color: sh.isUnlocked ? 'var(--positive)' : 'var(--warning)' }}>
-                      {sh.isUnlocked
-                        ? `${formatPriceUsd(sym, sh.suggestedNearStrike)} 起`
-                        : `${formatPriceUsd(sym, sh.minSellHighStrike)}↑ (鎖定)`}
-                    </strong>
-                  </span>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* 2. Consolidated BTC & ETH Precision Cards (No duplicate conflicting calculators) */}
-      <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-        {DUAL_SYMBOLS.map((sym) => {
-          const rec = activeDecision.coins[sym];
-          const manual = coinManualData[sym];
-          const sig = rec.marketSignal || {};
-          const frPct = fundingHint[sym];
-          const isExtremeFr = Number.isFinite(frPct) && Math.abs(frPct) >= 0.03;
-          const evStyle =
-            rec.aprEvaluation?.status === 'fair_ev'
-              ? 'cws-badge-pos'
-              : rec.aprEvaluation?.status === 'low_yield_limit_better'
-              ? 'cws-badge-warn'
-              : 'cws-badge-neg';
-          const isEthSwitchable = sym === 'ETH' && activeDecision.canSwitchEthToDeepWater;
-
-          return (
-            <div key={sym} className="cws-card rounded-2xl p-4 space-y-3.5 border" style={{ borderColor: 'var(--border-subtle)' }}>
-              {/* Header */}
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span
-                    className="px-2.5 py-1 rounded-lg text-xs font-bold font-num"
-                    style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
-                  >
-                    {sym} / USDT · 1 天期 (${rec.tickSize} 刻度)
-                  </span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                        hasActiveOrder ? 'cws-badge-pos' : 'cws-badge-warn'
+                      }`}
+                    >
+                      {hasActiveOrder ? '可開雙幣低買' : rec.gapQty <= 0 ? '目標已補齊 · 轉防守/生息' : '低缺口／風控觀望'}
+                    </span>
                   <span className="text-xs font-num font-bold" style={{ color: 'var(--text-primary)' }}>
                     現價 {formatPriceUsd(sym, rec.spot)}
                   </span>
@@ -2088,11 +2086,21 @@ export default function DualInvestmentPanel({
                           rec.gapQty > 0 && strikeVal > 0
                             ? floor2(rec.gapQty * strikeVal * deployFrac)
                             : 0;
-                        const capCash = Math.max(0, Number(activeDecision.deployableCashWithDeepWater || 0));
+                        const deepTick = resolveActiveDeepTick(sym, rec.spot, portfolio);
+                        const isDeepEligible = strikeVal > 0 && strikeVal <= deepTick;
+                        const capCash = Math.max(
+                          0,
+                          Number(
+                            isDeepEligible
+                              ? activeDecision.deployableCashWithDeepWater
+                              : activeDecision.deployableCashCap
+                          ) || 0
+                        );
                         const quickDeepUsd = Math.min(capCash, rawDeepUsd);
                         const canDirectExecDeep =
                           isDeepChoice &&
                           rec.gapQty > 0 &&
+                          (!rec.lowGapGuard || activeDecision.allowLowGapDeepOverride) &&
                           !rec.knifeStatus?.triggered &&
                           (!activeDecision.isCurrentRoundMacroAlert || activeDecision.allowTier1DeepOverride) &&
                           quickDeepUsd >= MIN_ORDER_USD &&
@@ -2474,9 +2482,10 @@ export default function DualInvestmentPanel({
                   </div>
                 )}
               </div>
-            </div>
-          );
-        })}
+              </div>
+            );
+          })}
+        </div>
       </div>
 
       {/* 3. Execution Ledger + 15:30–16:00 TWAP Settlement Helper + Health Check */}
