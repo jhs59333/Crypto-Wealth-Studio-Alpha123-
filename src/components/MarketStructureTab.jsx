@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -31,6 +31,14 @@ import {
 import EtfFlowChart from './EtfFlowChart';
 import PerpetualFundingRadar from './PerpetualFundingRadar';
 import UsDebtChart from './UsDebtChart';
+const WolfyWaveTab = lazy(() => import('./WolfyWaveTab'));
+
+const MARKET_SUB_TABS = [
+  { id: 'kline', label: 'K 線結構 & ETF' },
+  { id: 'funding', label: '6 幣資金費率' },
+  { id: 'macro', label: '總經 & 美國國債' },
+  { id: 'wolfy', label: '狼波週期 (WWI)' },
+];
 import {
   broadcastMacroLiveUpdated,
   FORCE_REALTIME_SYNC_EVENT,
@@ -234,8 +242,23 @@ function writeKlinesCacheEntry(bar, entry) {
 export default function MarketStructureTab({
   prices,
   privacyMode = false,
+  currencyPrefs = { currency: 'USD', usdTwdRate: 32.5, autoRate: true },
+  initialSubTab = 'kline',
+  onSubTabChange,
   onJumpToOverview,
 }) {
+  const [activeSubTab, setActiveSubTab] = useState(() =>
+    MARKET_SUB_TABS.some((t) => t.id === initialSubTab) ? initialSubTab : 'kline'
+  );
+  useEffect(() => {
+    if (MARKET_SUB_TABS.some((t) => t.id === initialSubTab)) {
+      setActiveSubTab(initialSubTab);
+    }
+  }, [initialSubTab]);
+  const selectSubTab = (id) => {
+    setActiveSubTab(id);
+    onSubTabChange?.(id);
+  };
   const [portfolio, setPortfolio] = useState(readPortfolioState);
   const [selectedSymbol, setSelectedSymbol] = useState('BTC');
   const [bar, setBar] = useState('1D');
@@ -1010,6 +1033,66 @@ export default function MarketStructureTab({
 
   return (
     <div className="space-y-5">
+      {/* Dribbble Sub-View Segmented Header */}
+      <div className="cws-bento p-3.5 sm:px-5 flex flex-wrap items-center justify-between gap-3">
+        <div className="cws-segment-bar" role="tablist" aria-label="市場分析切換">
+          {MARKET_SUB_TABS.map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={activeSubTab === tab.id}
+              data-active={activeSubTab === tab.id}
+              onClick={() => selectSubTab(tab.id)}
+              className="cws-segment-btn"
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          {activeSubTab === 'kline' && (
+            <button
+              type="button"
+              onClick={() => {
+                fetchKlines(bar, true);
+                if (bar !== '1W') fetchKlines('1W', true);
+                if (bar !== '1D') fetchKlines('1D', true);
+              }}
+              disabled={klinesLoading}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-semibold cws-elevated hover:opacity-90 disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${klinesLoading ? 'animate-spin' : ''}`} />
+              刷新 K 線
+            </button>
+          )}
+          {activeSubTab === 'macro' && (
+            <button
+              type="button"
+              onClick={() => fetchLiveMacro(true)}
+              disabled={macroSyncMeta.status === 'loading'}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-semibold cws-elevated hover:opacity-90 disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${macroSyncMeta.status === 'loading' ? 'animate-spin' : ''}`} />
+              刷新總經
+            </button>
+          )}
+          {activeSubTab === 'funding' && (
+            <button
+              type="button"
+              onClick={() => setDerivSyncNonce((n) => n + 1)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-semibold cws-elevated hover:opacity-90"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              刷新合約
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Sub-view 1A: K-Line Structure & BMSB */}
+      <div className={activeSubTab === 'kline' ? 'space-y-5' : 'hidden'}>
       {/* Top Status & KPI Header */}
       <div className="cws-panel rounded-2xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1017,7 +1100,7 @@ export default function MarketStructureTab({
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-base sm:text-lg font-bold flex items-center gap-2">
                 <LineChart className="w-5 h-5" style={{ color: 'var(--accent)' }} />
-                技術結構 × 即時總經 × 永續風控雷達
+                技術結構 × 週線牛熊帶
               </h2>
               {klinesErrorByBar[bar] ? (
                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold cws-badge-warn">
@@ -1029,11 +1112,7 @@ export default function MarketStructureTab({
                 </span>
               ) : null}
             </div>
-            <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>
-              整合 6 幣 K 線均線與掛單疊圖、支撐價一鍵複製、零人工維護即時美股／F&G／穩定幣／現貨 ETF 流向脈動與 6 幣合約費率雷達。
-            </p>
           </div>
-
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
@@ -1047,23 +1126,6 @@ export default function MarketStructureTab({
             >
               <RefreshCw className={`w-3.5 h-3.5 ${klinesLoading ? 'animate-spin' : ''}`} />
               刷新 K 線
-            </button>
-            <button
-              type="button"
-              onClick={() => fetchLiveMacro(true)}
-              disabled={macroSyncMeta.status === 'loading'}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold cws-elevated hover:opacity-90 disabled:opacity-50"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${macroSyncMeta.status === 'loading' ? 'animate-spin' : ''}`} />
-              刷新總經
-            </button>
-            <button
-              type="button"
-              onClick={() => setDerivSyncNonce((n) => n + 1)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold cws-elevated hover:opacity-90"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              刷新合約
             </button>
           </div>
         </div>
@@ -1836,7 +1898,10 @@ export default function MarketStructureTab({
           })}
         </div>
       </div>
+      </div>
 
+      {/* Sub-view 3: Macro & US Debt */}
+      <div className={activeSubTab === 'macro' ? 'space-y-5' : 'hidden'}>
       {/* Section 4A: 零人工維護 · 即時總經與市場情緒脈動 */}
       <div className="cws-panel rounded-2xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1941,7 +2006,10 @@ export default function MarketStructureTab({
 
       {/* Section 4A-DEBT: 美國聯邦總國債趨勢圖表 */}
       <UsDebtChart us10yAnchor={liveMacro?.anchors?.us10y || null} />
+      </div>
 
+      {/* Sub-view 1B: US Spot BTC / ETH ETF Flows */}
+      <div className={activeSubTab === 'kline' ? 'space-y-5' : 'hidden'}>
       {/* Section 4A-ETF: 美國現貨 BTC / ETH ETF 淨流向圖表與明細 */}
       <div className="cws-panel rounded-2xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -2091,9 +2159,23 @@ export default function MarketStructureTab({
           </div>
         )}
       </div>
+      </div>
 
-      {/* Section 4B: 6 幣永續合約風控雷達 (1s Binance Futures WebSocket + REST 隔離元件) */}
-      <PerpetualFundingRadar syncTrigger={derivSyncNonce} />
+      {/* Sub-view 2: 6-Coin Perpetual Funding Radar */}
+      <div className={activeSubTab === 'funding' ? 'space-y-5' : 'hidden'}>
+        <PerpetualFundingRadar syncTrigger={derivSyncNonce} />
+      </div>
+
+      {/* Sub-view 4: Wolfy Wave Index (WWI) */}
+      {activeSubTab === 'wolfy' && (
+        <Suspense fallback={<div className="cws-bento p-6 text-sm" style={{ color: 'var(--text-muted)' }}>載入狼波週期模組中...</div>}>
+          <WolfyWaveTab
+            prices={prices}
+            privacyMode={privacyMode}
+            currencyPrefs={currencyPrefs}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

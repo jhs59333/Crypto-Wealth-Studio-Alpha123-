@@ -1428,21 +1428,44 @@ export function applyReconciledDualRows(dualState, selectedItems = []) {
     const estInterestUsd = Number(
       (principalUsd * (aprPct / 100) * (TENOR_DAYS / DAYS_PER_YEAR)).toFixed(6)
     );
-
-    const acquiredQty =
-      mappedOutcome === 'exercised' && !isSellHigh
+    const shCoinQty = isSellHigh
+      ? Number(item.qty || 0) > 0
+        ? round8(Number(item.qty))
+        : round8(principalUsd / strikePrice)
+      : 0;
+    const shEarnedCoinQty = isSellHigh
+      ? round8(shCoinQty * (aprPct / 100) * (TENOR_DAYS / DAYS_PER_YEAR))
+      : 0;
+    const shProceedsUsd =
+      isSellHigh && mappedOutcome === 'exercised'
         ? Number(item.settledQty || 0) > 0
-          ? round8(Number(item.settledQty))
-          : round8((principalUsd + estInterestUsd) / strikePrice)
+          ? round2(Number(item.settledQty))
+          : round2((shCoinQty + shEarnedCoinQty) * strikePrice)
         : 0;
-    const effectiveEntryPrice =
-      acquiredQty > 0 ? Number((principalUsd / acquiredQty).toFixed(4)) : 0;
+
+    const acquiredQty = isSellHigh
+      ? mappedOutcome === 'interest'
+        ? shEarnedCoinQty
+        : shCoinQty
+      : mappedOutcome === 'exercised'
+      ? Number(item.settledQty || 0) > 0
+        ? round8(Number(item.settledQty))
+        : round8((principalUsd + estInterestUsd) / strikePrice)
+      : 0;
+    const effectiveEntryPrice = isSellHigh
+      ? strikePrice
+      : acquiredQty > 0
+      ? Number((principalUsd / acquiredQty).toFixed(4))
+      : 0;
 
     const sideLabel = isSellHigh ? '高賣 (SELL_HIGH)' : '低買 (BUY_LOW)';
     const recordToInsert = {
       id: detId,
       symbol: sym,
       side: item.side === 'SELL_HIGH' ? 'sell_high' : 'buy_low',
+      ...(isSellHigh && shCoinQty > 0 ? { coinQty: shCoinQty } : {}),
+      ...(isSellHigh && shEarnedCoinQty > 0 ? { earnedCoinQty: shEarnedCoinQty } : {}),
+      ...(shProceedsUsd > 0 ? { proceedsUsd: shProceedsUsd } : {}),
       trancheRole: 'single',
       nodeLabel: `${settleDateKey} 16:00 CST`,
       roundLabel: `1 天期 (16:00 CST 結算 · ${sideLabel})`,

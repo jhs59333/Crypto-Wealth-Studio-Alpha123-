@@ -889,6 +889,94 @@ export function savePortfolioState(next) {
   return normalized;
 }
 
+export function summarizeDeepWaterOrders(portfolio, prices = {}, fallbackPrices = {}) {
+  const safePortfolio = portfolio && typeof portfolio === 'object' ? portfolio : createDefaultPortfolioState();
+  const resolvedFallback = { ...fallbackPrices };
+  for (const c of COINS_CONFIG) {
+    if (!Number.isFinite(Number(resolvedFallback[c.symbol]))) {
+      resolvedFallback[c.symbol] = c.fallbackPrice;
+    }
+  }
+
+  const baseOrders = Array.isArray(safePortfolio.deepWaterOrders) ? safePortfolio.deepWaterOrders : [];
+  const orders = baseOrders.map((o) => {
+    const exchange =
+      o.exchange === 'okx' || o.exchange === 'binance'
+        ? o.exchange
+        : getDefaultExchangeForSymbol(o.symbol);
+    const limitCost = Number(o.limitPrice || 0) * Number(o.qty || 0);
+    const marketPrice = prices[o.symbol]?.price ?? resolvedFallback[o.symbol] ?? Number(o.limitPrice || 0);
+    const marketCost = marketPrice * Number(o.qty || 0);
+    const savings = marketCost - limitCost;
+    const realFill = safePortfolio.realFilledOrderIds?.[o.id] || null;
+    const isRealFilled = Boolean(realFill);
+    return {
+      ...o,
+      exchange,
+      limitCost,
+      marketPrice,
+      marketCost,
+      savings,
+      realFill,
+      isRealFilled,
+      isFilled: isRealFilled,
+    };
+  });
+
+  const pendingOrders = orders.filter((o) => !o.isRealFilled);
+  const totalLimitCost = pendingOrders.reduce((acc, o) => acc + o.limitCost, 0);
+  const totalMarketCost = pendingOrders.reduce((acc, o) => acc + o.marketCost, 0);
+  const totalSavings = totalMarketCost - totalLimitCost;
+
+  const binanceTotalLimitCost = pendingOrders
+    .filter((o) => o.exchange === 'binance')
+    .reduce((acc, o) => acc + o.limitCost, 0);
+  const okxTotalLimitCost = pendingOrders
+    .filter((o) => o.exchange === 'okx')
+    .reduce((acc, o) => acc + o.limitCost, 0);
+
+  const binanceCash = Number(safePortfolio.binanceAvailableUsdt || 0);
+  const excessAfterAllOrders = Math.max(0, binanceCash - binanceTotalLimitCost);
+  const binanceDca = Number(safePortfolio.binanceDailyDca || 0) > 0 ? Number(safePortfolio.binanceDailyDca) : 0;
+  const runwayDaysFullLoad = binanceDca > 0 ? excessAfterAllOrders / binanceDca : 0;
+
+  const pendingOrdersSummary = {};
+  for (const sym of ['BTC', 'ETH']) {
+    const pending = pendingOrders.filter((o) => o.symbol === sym);
+    const pendingTotalUsd = pending.reduce((sum, o) => sum + Number(o.limitCost || 0), 0);
+    const pricesList = pending.map((o) => Number(o.limitPrice)).filter((p) => Number.isFinite(p) && p > 0);
+    const fallbackLow = Number(safePortfolio.corridorThresholds?.[sym]?.low ?? resolvedFallback[sym] ?? 0);
+    const lowestLimitPrice = pricesList.length > 0 ? Math.min(...pricesList) : fallbackLow;
+    const primaryLimitPrice = pricesList.length > 0 ? pricesList[0] : lowestLimitPrice;
+    pendingOrdersSummary[sym] = {
+      pendingTotalUsd,
+      lowestLimitPrice,
+      primaryLimitPrice,
+      count: pending.length,
+      orders: pending.map((o) => ({
+        id: o.id,
+        label: o.label,
+        limitPrice: o.limitPrice,
+        qty: o.qty,
+        limitCost: o.limitCost,
+      })),
+    };
+  }
+
+  return {
+    orders,
+    pendingOrders,
+    totalLimitCost,
+    totalMarketCost,
+    totalSavings,
+    binanceTotalLimitCost,
+    okxTotalLimitCost,
+    excessAfterAllOrders,
+    runwayDaysFullLoad,
+    pendingOrdersSummary,
+  };
+}
+
 export function resetPortfolioState() {
   const defaults = createDefaultPortfolioState();
   if (typeof localStorage !== 'undefined') {

@@ -1,5 +1,19 @@
 import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react';
-import { BellRing, Coins, ExternalLink, Gift, LayoutDashboard, LineChart, Wallet, Waves, X } from 'lucide-react';
+import {
+  BellRing,
+  Coins,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  Gift,
+  Layers,
+  LayoutDashboard,
+  LineChart,
+  Radio,
+  ShieldCheck,
+  Wallet,
+  X,
+} from 'lucide-react';
 import HeaderAndRadar from './components/HeaderAndRadar';
 import OverviewTab from './components/OverviewTab';
 import {
@@ -7,10 +21,10 @@ import {
   lazyWithChunkRetry,
   triggerFreshReload,
 } from './utils/chunkRetry';
+const DualTabWorkspace = lazyWithChunkRetry(() => import('./components/DualTabWorkspace'));
 const WealthLedgerTab = lazyWithChunkRetry(() => import('./components/WealthLedgerTab'));
 const MarketStructureTab = lazyWithChunkRetry(() => import('./components/MarketStructureTab'));
 const AlphaLedgerTab = lazyWithChunkRetry(() => import('./components/AlphaLedgerTab'));
-const WolfyWaveTab = lazyWithChunkRetry(() => import('./components/WolfyWaveTab'));
 const CloudSyncModal = lazyWithChunkRetry(() => import('./components/CloudSyncModal'));
 import { COINS_CONFIG, RADAR_EVENTS } from './data/marketSnapshot';
 import {
@@ -31,6 +45,7 @@ import {
   saveDualInvestState,
   triggerDailyRolloverNotification,
 } from './utils/dualInvestEngine';
+import { computeDualMarketSignals } from './utils/taMetrics';
 import { extractAlphaTokenSymbol } from './utils/alphaStore';
 import {
   CLOUD_APPLIED_EVENT,
@@ -71,11 +86,11 @@ import {
 } from './utils/realtimeBus';
 
 const TABS = [
-  { id: 'overview', label: '總覽 × 掛單', icon: LayoutDashboard },
-  { id: 'wealth', label: '資產 × 止盈流水', icon: Wallet },
-  { id: 'alpha', label: 'Alpha 記帳', icon: Coins },
-  { id: 'market', label: '技術結構 × 即時總經', icon: LineChart },
-  { id: 'wolfy', label: '狼波週期 (WWI)', icon: Waves },
+  { id: 'overview', label: '總覽', shortLabel: '總覽', icon: LayoutDashboard },
+  { id: 'dual', label: '16:00 雙幣', shortLabel: '雙幣', icon: Layers },
+  { id: 'wealth', label: '資產止盈', shortLabel: '資產', icon: Wallet },
+  { id: 'alpha', label: 'Alpha 空投', shortLabel: 'Alpha', icon: Coins },
+  { id: 'market', label: '市場總經', shortLabel: '市場', icon: LineChart },
 ];
 
 const VALID_TAB_IDS = new Set(TABS.map((t) => t.id));
@@ -89,7 +104,29 @@ function normalizeFontScale(rawScale) {
 }
 
 function normalizeTabId(rawTab) {
+  if (rawTab === 'wolfy') return 'market';
   return VALID_TAB_IDS.has(rawTab) ? rawTab : 'overview';
+}
+
+function DualRailCountdownChip() {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, []);
+  const slot = getDailySettlementSlot(nowMs);
+  return (
+    <span
+      className="font-num text-[10px] px-1.5 py-0.5 rounded-md font-semibold"
+      style={{
+        backgroundColor: slot.entryWindow?.isGoldenWindow ? 'var(--pos-soft)' : 'var(--bg-elevated)',
+        color: slot.entryWindow?.isGoldenWindow ? 'var(--pos-ink)' : 'var(--text-muted)',
+      }}
+      title={slot.activeCountdownLabel}
+    >
+      {slot.activeCountdownText}
+    </span>
+  );
 }
 
 const WS_NODES = [
@@ -233,6 +270,10 @@ export default function App() {
   const [activeTab, setActiveTab] = useState(() => {
     return normalizeTabId(localStorage.getItem('cws_v17_active_tab'));
   });
+  const [marketSubTab, setMarketSubTab] = useState(() => {
+    return localStorage.getItem('cws_v17_active_tab') === 'wolfy' ? 'wolfy' : 'kline';
+  });
+  const [alertIndex, setAlertIndex] = useState(0);
   const [prices, setPrices] = useState(buildInitialPrices);
   const [isPaused, setIsPaused] = useState(false);
   const [reconnectTick, setReconnectTick] = useState(0);
@@ -987,6 +1028,26 @@ export default function App() {
       const prevCycleDate = auto.lastEvaluatedSettlementDate;
       const allDualRecords = Array.isArray(dualState.records) ? dualState.records : [];
       const openDualRecords = allDualRecords.filter((r) => r && r.outcome === 'open');
+      let cachedSignals = {};
+      let cachedDerivatives = {};
+      try {
+        const rawKlines = localStorage.getItem('cws_v17_dual_klines_cache');
+        const parsedKlines = rawKlines ? JSON.parse(rawKlines) : null;
+        if (parsedKlines?.coins) {
+          cachedSignals = {
+            BTC: computeDualMarketSignals(parsedKlines.coins.BTC || {}, livePrices?.BTC || {}, 'BTC', { nowMs }),
+            ETH: computeDualMarketSignals(parsedKlines.coins.ETH || {}, livePrices?.ETH || {}, 'ETH', { nowMs }),
+          };
+        }
+        const rawDeriv =
+          localStorage.getItem('cws_v17_derivatives_all_cache') ||
+          localStorage.getItem('cws_v17_derivatives_cache');
+        const parsedDeriv = rawDeriv ? JSON.parse(rawDeriv) : null;
+        const dCoins = parsedDeriv?.data?.coins || parsedDeriv?.coins || {};
+        cachedDerivatives = { BTC: dCoins.BTC || {}, ETH: dCoins.ETH || {} };
+      } catch {
+        // ignore cache parse failures
+      }
       const recommendation = computeDailyDualDecision({
         prices: livePrices,
         portfolio,
@@ -995,6 +1056,8 @@ export default function App() {
         ethUseDeepWater: Boolean(auto.ethUseDeepWater),
         allowTier1DeepOverride: Boolean(auto.allowTier1DeepOverride),
         allowLowGapDeepOverride: Boolean(auto.allowLowGapDeepOverride),
+        marketSignals: cachedSignals,
+        derivatives: cachedDerivatives,
         openRecords: openDualRecords,
         allRecords: allDualRecords,
         customAprs: {
@@ -1004,6 +1067,18 @@ export default function App() {
           ETH: Number.isFinite(Number(dualState.eth?.aprPct))
             ? Number(dualState.eth.aprPct)
             : DEFAULT_REFERENCE_APR,
+          sellHigh: {
+            BTC: Number.isFinite(Number(dualState.btc?.sellHighAprPct))
+              ? Number(dualState.btc.sellHighAprPct)
+              : Number.isFinite(Number(dualState.btc?.aprPct))
+              ? Number(dualState.btc.aprPct)
+              : DEFAULT_REFERENCE_APR,
+            ETH: Number.isFinite(Number(dualState.eth?.sellHighAprPct))
+              ? Number(dualState.eth.sellHighAprPct)
+              : Number.isFinite(Number(dualState.eth?.aprPct))
+              ? Number(dualState.eth.aprPct)
+              : DEFAULT_REFERENCE_APR,
+          },
         },
       });
 
@@ -1040,7 +1115,10 @@ export default function App() {
         const ethText = recommendation.coins.ETH.isSkipped
           ? 'ETH 觀望'
           : `ETH $${recommendation.coins.ETH.strikePrice.toLocaleString('en-US')}`;
-        const body = `${recommendation.regimeLabel}｜${btcText} / ${ethText}`;
+        const trendTag = recommendation.marketTrend16h?.shortLabel
+          ? `｜16:00趨勢 ${recommendation.marketTrend16h.shortLabel}`
+          : '';
+        const body = `${recommendation.regimeLabel}${trendTag}｜${btcText} / ${ethText}`;
         const res = triggerDailyRolloverNotification({ title, body });
         if (!res.delivered) {
           setDualInvestBanner({
@@ -1158,241 +1236,422 @@ export default function App() {
     }
   }, [prices?.BTC?.source, prices?.ETH?.source, runDualInvestWindowCheck]);
 
+  const activeAlerts = [];
+  if (alphaAlertBanner) {
+    activeAlerts.push({ kind: 'alpha', banner: alphaAlertBanner });
+  }
+  if (dualInvestBanner) {
+    activeAlerts.push({ kind: 'dual', banner: dualInvestBanner });
+  }
+  if (macroStaleBanner) {
+    activeAlerts.push({ kind: 'macro', banner: macroStaleBanner });
+  }
+  const safeAlertIdx = activeAlerts.length > 0 ? alertIndex % activeAlerts.length : 0;
+  const currentAlert = activeAlerts[safeAlertIdx] || null;
+  const alphaUnreadCount = Array.isArray(alphaAnnState?.unreadIds) ? alphaAnnState.unreadIds.length : 0;
+  const streamDotColor = isPaused
+    ? 'var(--text-muted)'
+    : streamStatus?.mode === 'ws'
+    ? 'var(--positive)'
+    : 'var(--warning)';
+
   return (
-    <div className="min-h-screen flex flex-col">
-      <HeaderAndRadar
-        theme={theme}
-        setTheme={setTheme}
-        fontScale={fontScale}
-        setFontScale={setFontScale}
-        privacyMode={privacyMode}
-        setPrivacyMode={setPrivacyMode}
-        prices={prices}
-        streamStatus={streamStatus}
-        isPaused={isPaused}
-        onTogglePause={handleTogglePause}
-        onReconnect={handleReconnect}
-        onResetCache={handleResetCache}
-        activeTab={activeTab}
-        setActiveTab={setActiveTab}
-        tabs={TABS}
-        syncState={syncState}
-        onOpenSyncModal={() => setIsSyncModalOpen(true)}
-        alertConfig={alertConfig}
-        onUpdateAlertConfig={handleUpdateAlertConfig}
-        openAlertModalTick={openAlertModalTick}
-        currencyPrefs={currencyPrefs}
-        onUpdateCurrencyPrefs={handleUpdateCurrencyPrefs}
-      />
-
-      <main className="flex-1 max-w-[1440px] w-full mx-auto px-3 sm:px-5 py-5">
-        {alphaAlertBanner && (
-          <div className="mb-4 rounded-2xl px-4 py-3.5 cws-badge-pos flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm shadow-sm">
-            <div className="flex items-start gap-2.5 min-w-0">
-              <Gift
-                className="w-4 h-4 shrink-0 mt-0.5"
-                style={{ color: 'var(--positive)' }}
-              />
-              <div className="space-y-0.5 min-w-0">
-                <div className="font-bold text-sm" style={{ color: 'var(--pos-ink)' }}>
-                  {alphaAlertBanner.title}
-                </div>
-                <div className="whitespace-pre-line break-words leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                  {alphaAlertBanner.body}
-                </div>
+    <div className="min-h-screen flex cws-shell-bg">
+      {/* Desktop Left Rail Navigation */}
+      <aside className="hidden lg:flex lg:flex-col lg:w-[232px] lg:shrink-0 sticky top-0 h-screen cws-rail border-r px-3.5 py-5 justify-between z-40">
+        <div className="space-y-6">
+          {/* Brand Lockup */}
+          <div className="px-2 flex items-center gap-2.5">
+            <div
+              className="w-9 h-9 rounded-2xl flex items-center justify-center shrink-0 shadow-sm"
+              style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)', border: '1px solid var(--border-strong)' }}
+            >
+              <ShieldCheck className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-sm font-bold tracking-tight truncate">Crypto Wealth</div>
+              <div className="text-[11px] font-num truncate" style={{ color: 'var(--text-muted)' }}>
+                Alpha123 · v17 Bento
               </div>
             </div>
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => {
-                  const firstItem = alphaAlertBanner.items?.[0];
-                  handlePrefillAlphaClaim({
-                    symbol: firstItem?.tokenHint || '',
-                    title: firstItem?.title || alphaAlertBanner.title || '',
-                    itemIds: (alphaAlertBanner.items || []).map((it) => it.id).filter(Boolean),
-                  });
-                }}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl font-bold transition hover:opacity-90"
-                style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
-              >
-                <Gift className="w-3.5 h-3.5" />
-                <span>登記空投 (-15分)</span>
-              </button>
-              {alphaAlertBanner.url && (
-                <a
-                  href={alphaAlertBanner.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  onClick={() => markAlphaAnnouncementsRead()}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl font-semibold cws-elevated transition hover:opacity-90"
-                  style={{ color: 'var(--accent)' }}
+          </div>
+
+          {/* 5 Primary Nav Items */}
+          <nav className="space-y-1" aria-label="主導覽選單">
+            {TABS.map((tab) => {
+              const Icon = tab.icon;
+              const active = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id)}
+                  className="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-2xl text-[13px] font-semibold transition"
+                  style={
+                    active
+                      ? {
+                          backgroundColor: 'var(--accent-soft)',
+                          color: 'var(--accent)',
+                          border: '1px solid var(--border-strong)',
+                        }
+                      : {
+                          color: 'var(--text-secondary)',
+                          border: '1px solid transparent',
+                        }
+                  }
                 >
-                  <span>開啟官方公告</span>
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </a>
-              )}
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveTab('alpha');
-                  markAlphaAnnouncementsRead();
-                  setAlphaAlertBanner(null);
-                }}
-                className="px-3 py-1.5 rounded-xl font-bold cws-elevated transition hover:opacity-90"
-                style={{ color: 'var(--accent)' }}
-              >
-                前往 Alpha 監控
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  markAlphaAnnouncementsRead();
-                  setAlphaAlertBanner(null);
-                }}
-                title="關閉提醒"
-                className="p-1.5 rounded-lg hover:opacity-75"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-        )}
-        {dualInvestBanner && (
-          <div
-            className={`mb-4 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm shadow-sm ${
-              dualInvestBanner.type === 'pre-rollover' ? 'cws-badge-warn' : 'cws-badge-info'
-            }`}
-          >
-            <div className="flex items-start gap-2.5 min-w-0">
-              <BellRing
-                className="w-4 h-4 shrink-0 mt-0.5"
-                style={{
-                  color:
-                    dualInvestBanner.type === 'pre-rollover'
-                      ? 'var(--warning)'
-                      : 'var(--accent)',
-                }}
-              />
-              <div className="space-y-0.5">
-                <div className="font-bold text-sm">{dualInvestBanner.title}</div>
-                <div style={{ color: 'var(--text-secondary)' }}>{dualInvestBanner.body}</div>
-              </div>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveTab('overview');
-                  setDualJumpTick((t) => t + 1);
-                  setDualInvestBanner(null);
-                }}
-                className="px-3 py-1.5 rounded-xl font-bold transition hover:opacity-90"
-                style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
-              >
-                前往 16:00 雙幣看板
-              </button>
-              <button
-                type="button"
-                onClick={() => setDualInvestBanner(null)}
-                title="關閉提醒"
-                className="p-1.5 rounded-lg hover:opacity-75"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-        )}
+                  <span className="inline-flex items-center gap-2.5 min-w-0">
+                    {Icon && <Icon className="w-4 h-4 shrink-0" />}
+                    <span className="truncate">{tab.label}</span>
+                  </span>
+                  {tab.id === 'dual' && <DualRailCountdownChip />}
+                  {tab.id === 'alpha' && alphaUnreadCount > 0 && (
+                    <span className="font-num text-[10px] px-1.5 py-0.5 rounded-full cws-badge-pos font-bold">
+                      {alphaUnreadCount}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+        </div>
 
-        {macroStaleBanner && (
-          <div className="mb-4 rounded-2xl px-4 py-3 cws-badge-warn flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm shadow-sm">
-            <div className="flex items-start gap-2.5 min-w-0">
-              <BellRing className="w-4 h-4 shrink-0 mt-0.5" style={{ color: 'var(--warning)' }} />
-              <div className="space-y-0.5 min-w-0">
-                <div className="font-bold text-sm">{macroStaleBanner.title}</div>
-                <div style={{ color: 'var(--text-secondary)' }}>{macroStaleBanner.detail}</div>
-              </div>
+        {/* Bottom Rail Status Card */}
+        <div className="space-y-2.5">
+          <div className="cws-card rounded-2xl p-3 space-y-2 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 min-w-0 font-medium">
+                <Radio className="w-3.5 h-3.5 shrink-0" style={{ color: streamDotColor }} />
+                <span className="truncate">{isPaused ? '串流已暫停' : streamStatus.label}</span>
+              </span>
             </div>
             <button
               type="button"
-              onClick={() => setMacroStaleBanner(null)}
-              title="關閉提醒"
-              className="p-1.5 rounded-lg hover:opacity-75 shrink-0"
-              style={{ color: 'var(--text-muted)' }}
+              onClick={() => setPrivacyMode((p) => !p)}
+              className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-xl text-[11px] font-semibold transition"
+              style={
+                privacyMode
+                  ? { backgroundColor: 'var(--warn-soft)', color: 'var(--warn-ink)' }
+                  : { backgroundColor: 'var(--bg-elevated)', color: 'var(--text-secondary)' }
+              }
             >
-              <X className="w-4 h-4" />
+              <span className="inline-flex items-center gap-1.5">
+                {privacyMode ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                <span>{privacyMode ? '外出隱私遮罩中' : '隱私模式：顯示'}</span>
+              </span>
             </button>
           </div>
-        )}
+        </div>
+      </aside>
 
-        <TabErrorBoundary tabKey={activeTab} onResetCache={handleResetCache}>
-          {activeTab === 'overview' && (
-            <OverviewTab
-              prices={prices}
-              privacyMode={privacyMode}
-              currencyPrefs={currencyPrefs}
-              radarEvents={RADAR_EVENTS}
-              dualInvestBanner={dualInvestBanner}
-              onDismissDualBanner={() => setDualInvestBanner(null)}
-              onShowDualBanner={setDualInvestBanner}
-              dualJumpTick={dualJumpTick}
-              alphaAnnState={alphaAnnState}
-              onJumpToAlpha={() => setActiveTab('alpha')}
-              onJumpToWealth={(prefill) => {
-                setWealthSellPrefill(prefill || null);
-                setActiveTab('wealth');
-              }}
-            />
+      {/* Right Main Column */}
+      <div className="flex-1 min-w-0 flex flex-col pb-20 lg:pb-0">
+        <HeaderAndRadar
+          theme={theme}
+          setTheme={setTheme}
+          fontScale={fontScale}
+          setFontScale={setFontScale}
+          privacyMode={privacyMode}
+          setPrivacyMode={setPrivacyMode}
+          prices={prices}
+          streamStatus={streamStatus}
+          isPaused={isPaused}
+          onTogglePause={handleTogglePause}
+          onReconnect={handleReconnect}
+          onResetCache={handleResetCache}
+          activeTab={activeTab}
+          setActiveTab={setActiveTab}
+          tabs={TABS}
+          syncState={syncState}
+          onOpenSyncModal={() => setIsSyncModalOpen(true)}
+          alertConfig={alertConfig}
+          onUpdateAlertConfig={handleUpdateAlertConfig}
+          openAlertModalTick={openAlertModalTick}
+          currencyPrefs={currencyPrefs}
+          onUpdateCurrencyPrefs={handleUpdateCurrencyPrefs}
+        />
+
+        <main className="flex-1 max-w-[1380px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-5">
+          {/* Single Consolidated Alert Strip */}
+          {currentAlert && currentAlert.kind === 'alpha' && (
+            <div className="rounded-2xl px-4 py-3 cws-badge-pos flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <Gift className="w-4 h-4 shrink-0 mt-0.5" style={{ color: 'var(--positive)' }} />
+                <div className="space-y-0.5 min-w-0">
+                  <div className="font-bold text-sm" style={{ color: 'var(--pos-ink)' }}>
+                    {currentAlert.banner.title}
+                  </div>
+                  <div className="whitespace-pre-line break-words leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                    {currentAlert.banner.body}
+                  </div>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {activeAlerts.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => setAlertIndex((i) => i + 1)}
+                    className="px-2 py-1 rounded-lg text-[11px] font-num font-semibold cws-elevated"
+                  >
+                    {safeAlertIdx + 1}/{activeAlerts.length} 下一則
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const firstItem = currentAlert.banner.items?.[0];
+                    handlePrefillAlphaClaim({
+                      symbol: firstItem?.tokenHint || '',
+                      title: firstItem?.title || currentAlert.banner.title || '',
+                      itemIds: (currentAlert.banner.items || []).map((it) => it.id).filter(Boolean),
+                    });
+                  }}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl font-bold transition hover:opacity-90"
+                  style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
+                >
+                  <Gift className="w-3.5 h-3.5" />
+                  <span>登記空投 (-15分)</span>
+                </button>
+                {currentAlert.banner.url && (
+                  <a
+                    href={currentAlert.banner.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    onClick={() => markAlphaAnnouncementsRead()}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl font-semibold cws-elevated transition hover:opacity-90"
+                    style={{ color: 'var(--accent)' }}
+                  >
+                    <span>開啟官方公告</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('alpha');
+                    markAlphaAnnouncementsRead();
+                    setAlphaAlertBanner(null);
+                  }}
+                  className="px-3 py-1.5 rounded-xl font-bold cws-elevated transition hover:opacity-90"
+                  style={{ color: 'var(--accent)' }}
+                >
+                  前往 Alpha 監控
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    markAlphaAnnouncementsRead();
+                    setAlphaAlertBanner(null);
+                  }}
+                  title="關閉提醒"
+                  className="p-1.5 rounded-lg hover:opacity-75"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
           )}
-          {activeTab === 'wealth' && (
-            <Suspense fallback={<div className="cws-panel rounded-2xl p-6 text-sm" style={{ color: 'var(--text-muted)' }}>載入資產與止盈模組中...</div>}>
-              <WealthLedgerTab
+
+          {currentAlert && currentAlert.kind === 'dual' && (
+            <div
+              className={`rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm ${
+                currentAlert.banner.type === 'pre-rollover' ? 'cws-badge-warn' : 'cws-badge-info'
+              }`}
+            >
+              <div className="flex items-start gap-2.5 min-w-0">
+                <BellRing
+                  className="w-4 h-4 shrink-0 mt-0.5"
+                  style={{
+                    color:
+                      currentAlert.banner.type === 'pre-rollover'
+                        ? 'var(--warning)'
+                        : 'var(--accent)',
+                  }}
+                />
+                <div className="space-y-0.5">
+                  <div className="font-bold text-sm">{currentAlert.banner.title}</div>
+                  <div style={{ color: 'var(--text-secondary)' }}>{currentAlert.banner.body}</div>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {activeAlerts.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => setAlertIndex((i) => i + 1)}
+                    className="px-2 py-1 rounded-lg text-[11px] font-num font-semibold cws-elevated"
+                  >
+                    {safeAlertIdx + 1}/{activeAlerts.length} 下一則
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('dual');
+                    setDualInvestBanner(null);
+                  }}
+                  className="px-3 py-1.5 rounded-xl font-bold transition hover:opacity-90"
+                  style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
+                >
+                  前往 16:00 雙幣看板
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDualInvestBanner(null)}
+                  title="關閉提醒"
+                  className="p-1.5 rounded-lg hover:opacity-75"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {currentAlert && currentAlert.kind === 'macro' && (
+            <div className="rounded-2xl px-4 py-3 cws-badge-warn flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <BellRing className="w-4 h-4 shrink-0 mt-0.5" style={{ color: 'var(--warning)' }} />
+                <div className="space-y-0.5 min-w-0">
+                  <div className="font-bold text-sm">{currentAlert.banner.title}</div>
+                  <div style={{ color: 'var(--text-secondary)' }}>{currentAlert.banner.detail}</div>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {activeAlerts.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => setAlertIndex((i) => i + 1)}
+                    className="px-2 py-1 rounded-lg text-[11px] font-num font-semibold cws-elevated"
+                  >
+                    {safeAlertIdx + 1}/{activeAlerts.length} 下一則
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setMacroStaleBanner(null)}
+                  title="關閉提醒"
+                  className="p-1.5 rounded-lg hover:opacity-75"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          <TabErrorBoundary tabKey={activeTab} onResetCache={handleResetCache}>
+            {activeTab === 'overview' && (
+              <OverviewTab
                 prices={prices}
                 privacyMode={privacyMode}
                 currencyPrefs={currencyPrefs}
-                sellPrefill={wealthSellPrefill}
-                onClearSellPrefill={() => setWealthSellPrefill(null)}
+                radarEvents={RADAR_EVENTS}
+                dualInvestBanner={dualInvestBanner}
+                onDismissDualBanner={() => setDualInvestBanner(null)}
+                onShowDualBanner={setDualInvestBanner}
+                dualJumpTick={dualJumpTick}
+                alphaAnnState={alphaAnnState}
+                onJumpToDual={() => setActiveTab('dual')}
+                onJumpToAlpha={() => setActiveTab('alpha')}
+                onJumpToWealth={(prefill) => {
+                  setWealthSellPrefill(prefill || null);
+                  setActiveTab('wealth');
+                }}
               />
-            </Suspense>
-          )}
-          {activeTab === 'market' && (
-            <Suspense fallback={<div className="cws-panel rounded-2xl p-6 text-sm" style={{ color: 'var(--text-muted)' }}>載入技術結構與 ETF 模組中...</div>}>
-              <MarketStructureTab
-                prices={prices}
-                privacyMode={privacyMode}
-                currencyPrefs={currencyPrefs}
-                onJumpToOverview={() => setActiveTab('overview')}
-              />
-            </Suspense>
-          )}
-          {activeTab === 'alpha' && (
-            <Suspense fallback={<div className="cws-panel rounded-2xl p-6 text-sm" style={{ color: 'var(--text-muted)' }}>載入 Alpha 記帳本模組中...</div>}>
-              <AlphaLedgerTab
-                privacyMode={privacyMode}
-                syncState={syncState}
-                onOpenSyncModal={() => setIsSyncModalOpen(true)}
-                currencyPrefs={currencyPrefs}
-                alertConfig={alertConfig}
-                onOpenAlertSettings={() => setOpenAlertModalTick((t) => t + 1)}
-                onTriggerAlphaBanner={setAlphaAlertBanner}
-                claimPrefill={alphaClaimPrefill}
-                onConsumeClaimPrefill={() => setAlphaClaimPrefill(null)}
-              />
-            </Suspense>
-          )}
-          {activeTab === 'wolfy' && (
-            <Suspense fallback={<div className="cws-panel rounded-2xl p-6 text-sm" style={{ color: 'var(--text-muted)' }}>載入狼波週期模組中...</div>}>
-              <WolfyWaveTab
-                prices={prices}
-                privacyMode={privacyMode}
-                currencyPrefs={currencyPrefs}
-              />
-            </Suspense>
-          )}
-        </TabErrorBoundary>
-      </main>
+            )}
+            {activeTab === 'dual' && (
+              <Suspense fallback={<div className="cws-bento p-6 text-sm" style={{ color: 'var(--text-muted)' }}>載入 16:00 雙幣工作台中...</div>}>
+                <DualTabWorkspace
+                  prices={prices}
+                  privacyMode={privacyMode}
+                  currencyPrefs={currencyPrefs}
+                  radarEvents={RADAR_EVENTS}
+                  dualInvestBanner={dualInvestBanner}
+                  onDismissDualBanner={() => setDualInvestBanner(null)}
+                  onShowDualBanner={setDualInvestBanner}
+                />
+              </Suspense>
+            )}
+            {activeTab === 'wealth' && (
+              <Suspense fallback={<div className="cws-bento p-6 text-sm" style={{ color: 'var(--text-muted)' }}>載入資產與止盈模組中...</div>}>
+                <WealthLedgerTab
+                  prices={prices}
+                  privacyMode={privacyMode}
+                  currencyPrefs={currencyPrefs}
+                  sellPrefill={wealthSellPrefill}
+                  onClearSellPrefill={() => setWealthSellPrefill(null)}
+                />
+              </Suspense>
+            )}
+            {activeTab === 'market' && (
+              <Suspense fallback={<div className="cws-bento p-6 text-sm" style={{ color: 'var(--text-muted)' }}>載入市場結構與週期模組中...</div>}>
+                <MarketStructureTab
+                  prices={prices}
+                  privacyMode={privacyMode}
+                  currencyPrefs={currencyPrefs}
+                  initialSubTab={marketSubTab}
+                  onSubTabChange={setMarketSubTab}
+                  onJumpToOverview={() => setActiveTab('overview')}
+                />
+              </Suspense>
+            )}
+            {activeTab === 'alpha' && (
+              <Suspense fallback={<div className="cws-bento p-6 text-sm" style={{ color: 'var(--text-muted)' }}>載入 Alpha 記帳本模組中...</div>}>
+                <AlphaLedgerTab
+                  privacyMode={privacyMode}
+                  syncState={syncState}
+                  onOpenSyncModal={() => setIsSyncModalOpen(true)}
+                  currencyPrefs={currencyPrefs}
+                  alertConfig={alertConfig}
+                  onOpenAlertSettings={() => setOpenAlertModalTick((t) => t + 1)}
+                  onTriggerAlphaBanner={setAlphaAlertBanner}
+                  claimPrefill={alphaClaimPrefill}
+                  onConsumeClaimPrefill={() => setAlphaClaimPrefill(null)}
+                />
+              </Suspense>
+            )}
+          </TabErrorBoundary>
+        </main>
+
+        <footer className="border-t py-3 px-4 text-center text-xs" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
+          Crypto Wealth Studio × Alpha123 (v17 Bento) ｜ Evidence First & 深水掛單紀律 ｜ 本地資料前綴 <code className="font-num">cws_v17_*</code>
+        </footer>
+      </div>
+
+      {/* Mobile Fixed Bottom Navigation Bar */}
+      <nav
+        className="lg:hidden fixed bottom-0 inset-x-0 z-40 cws-bottom-nav border-t grid grid-cols-5 px-1 pt-1.5 pb-1"
+        aria-label="手機版主導覽"
+      >
+        {TABS.map((tab) => {
+          const Icon = tab.icon;
+          const active = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveTab(tab.id)}
+              className="relative flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl text-[11px] font-semibold transition"
+              style={{ color: active ? 'var(--accent)' : 'var(--text-muted)' }}
+            >
+              <span
+                className="p-1.5 rounded-xl transition"
+                style={active ? { backgroundColor: 'var(--accent-soft)' } : undefined}
+              >
+                {Icon && <Icon className="w-4 h-4" />}
+              </span>
+              <span>{tab.shortLabel || tab.label}</span>
+              {tab.id === 'alpha' && alphaUnreadCount > 0 && (
+                <span
+                  className="absolute top-1.5 right-3.5 w-2 h-2 rounded-full"
+                  style={{ backgroundColor: 'var(--positive)' }}
+                />
+              )}
+            </button>
+          );
+        })}
+      </nav>
 
       {isSyncModalOpen && (
         <Suspense fallback={null}>
@@ -1414,10 +1673,6 @@ export default function App() {
           />
         </Suspense>
       )}
-
-      <footer className="border-t py-3 text-center text-xs" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
-        Crypto Wealth Studio × Alpha123 (v17 旗艦整合版) ｜ 嚴守 Evidence First 與深水掛單紀律 ｜ 本地資料持久化前綴 <code className="font-num">cws_v17_*</code>
-      </footer>
     </div>
   );
 }

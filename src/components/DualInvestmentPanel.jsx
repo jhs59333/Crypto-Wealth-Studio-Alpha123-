@@ -37,6 +37,12 @@ import {
   writeDualTwapCache,
 } from '../utils/dualTwap';
 import {
+  DERIV_ALL_AT_KEY,
+  DERIV_ALL_CACHE_KEY,
+  fetchBinanceFuturesDirectSnapshot,
+  fetchOkxDirectFallbackSnapshot,
+} from '../utils/derivativesRealtime';
+import {
   BINANCE_FLEX_APR,
   BTC_DEEP_WATER_TICK,
   CST_OFFSET_MS,
@@ -54,12 +60,14 @@ import {
   TIER_META,
   applyDualSettlementToPortfolio,
   buildBuyLowExecutionTicket,
+  buildSellHighExecutionTicket,
   claimNotificationSlot,
   computeDailyDualDecision,
   computeMinFairApr,
   createDefaultCoinConfig,
   createDefaultDualInvestState,
   ensureBuyLowStrike,
+  ensureSellHighStrike,
   evaluateAprEdge,
   evaluateTwapSettlement,
   floor2,
@@ -74,6 +82,7 @@ import {
   settleDualInvestRecord,
   triggerDailyRolloverNotification,
 } from '../utils/dualInvestEngine';
+import DualTrendRadar from './DualTrendRadar';
 
 export {
   DUAL_INVEST_STORAGE_KEY,
@@ -85,6 +94,7 @@ export {
 const DUAL_KLINES_CACHE_KEY = 'cws_v17_dual_klines_cache';
 const DERIVATIVES_CACHE_KEY = 'cws_v17_derivatives_cache';
 const DUAL_KLINES_TTL_MS = 60 * 1000;
+const DUAL_DERIV_TTL_MS = 2 * 60 * 1000;
 
 function csvCell(val) {
   const s = String(val ?? '');
@@ -190,26 +200,96 @@ function writeDualKlinesCache(payload) {
   }
 }
 
-function readDerivativesFundingHint() {
-  try {
-    if (typeof localStorage === 'undefined') return {};
-    const raw =
-      localStorage.getItem('cws_v17_derivatives_all_cache') ||
-      localStorage.getItem(DERIVATIVES_CACHE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    const coins = parsed?.data?.coins || parsed?.coins || {};
-    const out = {};
-    for (const sym of DUAL_SYMBOLS) {
-      const rawRate = coins?.[sym]?.fundingRatePct;
-      if (rawRate === null || rawRate === undefined || String(rawRate).trim() === '') continue;
-      const fr = Number(rawRate);
-      if (Number.isFinite(fr)) out[sym] = fr;
-    }
-    return out;
-  } catch {
-    return {};
+function extractDerivativesFromParsed(parsed) {
+  const coins = parsed?.data?.coins || parsed?.coins || {};
+  const fundingHint = {};
+  const derivatives = {};
+  for (const sym of DUAL_SYMBOLS) {
+    const c = coins?.[sym] || {};
+    const rawRate = c.fundingRatePct;
+    const fr =
+      rawRate === null || rawRate === undefined || String(rawRate).trim() === ''
+        ? NaN
+        : Number(rawRate);
+    const rawLs = c.longShortRatio;
+    const lsr =
+      rawLs === null || rawLs === undefined || String(rawLs).trim() === ''
+        ? NaN
+        : Number(rawLs);
+    if (Number.isFinite(fr)) fundingHint[sym] = fr;
+    derivatives[sym] = {
+      ...(Number.isFinite(fr) ? { fundingRatePct: fr } : {}),
+      ...(Number.isFinite(lsr) && lsr > 0 ? { longShortRatio: lsr } : {}),
+    };
   }
+  return { fundingHint, derivatives };
+}
+
+function readDerivativesTelemetry() {
+  try {
+    if (typeof localStorage === 'undefined') return { fundingHint: {}, derivatives: {} };
+    const raw =
+      localStorage.getItem(DERIV_ALL_CACHE_KEY) ||
+      localStorage.getItem(DERIVATIVES_CACHE_KEY);
+    if (!raw) return { fundingHint: {}, derivatives: {} };
+    return extractDerivativesFromParsed(JSON.parse(raw));
+  } catch {
+    return { fundingHint: {}, derivatives: {} };
+  }
+}
+
+async function fetchLiveDerivativesTelemetry(force = false) {
+  try {
+    if (typeof localStorage !== 'undefined' && !force) {
+      const at = Number(localStorage.getItem(DERIV_ALL_AT_KEY) || '0');
+      const cached = localStorage.getItem(DERIV_ALL_CACHE_KEY);
+      if (cached && Number.isFinite(at) && Date.now() - at < DUAL_DERIV_TTL_MS) {
+        return extractDerivativesFromParsed(JSON.parse(cached));
+      }
+    }
+  } catch {
+    // ignore cache parse errors
+  }
+
+  let payload = null;
+  try {
+    payload = await fetchBinanceFuturesDirectSnapshot();
+  } catch {
+    // fallback below
+  }
+  if (!payload?.coins) {
+    try {
+      const res = await fetch(`/api/derivatives-live?scope=all${force ? '&force=1' : ''}`, {
+        signal: AbortSignal.timeout(5000),
+      });
+      const ct = res.headers.get('content-type') || '';
+      if (res.ok && ct.includes('application/json')) {
+        const json = await res.json();
+        if (json?.coins) payload = json;
+      }
+    } catch {
+      // fallback below
+    }
+  }
+  if (!payload?.coins) {
+    try {
+      payload = await fetchOkxDirectFallbackSnapshot();
+    } catch {
+      // ignore
+    }
+  }
+  if (payload?.coins) {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(DERIV_ALL_CACHE_KEY, JSON.stringify(payload));
+        localStorage.setItem(DERIV_ALL_AT_KEY, String(Date.now()));
+      }
+    } catch {
+      // ignore quota errors
+    }
+    return extractDerivativesFromParsed(payload);
+  }
+  return readDerivativesTelemetry();
 }
 
 async function fetchBinanceDirectKlines(symbol, interval, limit) {
@@ -255,11 +335,11 @@ async function fetchDualKlinesBundle() {
   const coins = { BTC: {}, ETH: {} };
   await Promise.all(
     [
-      { sym: 'BTC', bar: '1H', bin: '1h', limit: 48 },
-      { sym: 'BTC', bar: '4H', bin: '4h', limit: 42 },
+      { sym: 'BTC', bar: '1H', bin: '1h', limit: 72 },
+      { sym: 'BTC', bar: '4H', bin: '4h', limit: 60 },
       { sym: 'BTC', bar: '1D', bin: '1d', limit: 30 },
-      { sym: 'ETH', bar: '1H', bin: '1h', limit: 48 },
-      { sym: 'ETH', bar: '4H', bin: '4h', limit: 42 },
+      { sym: 'ETH', bar: '1H', bin: '1h', limit: 72 },
+      { sym: 'ETH', bar: '4H', bin: '4h', limit: 60 },
       { sym: 'ETH', bar: '1D', bin: '1d', limit: 30 },
     ].map(async (item) => {
       try {
@@ -306,10 +386,16 @@ export default function DualInvestmentPanel({
   );
   const [klinesBundle, setKlinesBundle] = useState(() => readDualKlinesCache());
   const [klinesLoading, setKlinesLoading] = useState(false);
-  const [fundingHint, setFundingHint] = useState(() => readDerivativesFundingHint());
+  const [derivState, setDerivState] = useState(() => readDerivativesTelemetry());
+  const fundingHint = derivState.fundingHint;
+  const derivatives = derivState.derivatives;
   const [twapMap, setTwapMap] = useState(() => readTwapSummaryFallback());
   const [manualOpenMap, setManualOpenMap] = useState({ BTC: false, ETH: false });
   const [sellHighOpenMap, setSellHighOpenMap] = useState({ BTC: false, ETH: false });
+  const [sellHighCustomMap, setSellHighCustomMap] = useState({
+    BTC: { strikePrice: '', coinQty: '' },
+    ETH: { strikePrice: '', coinQty: '' },
+  });
 
   const mountedRef = useRef(false);
   const skipNextLocalPersistRef = useRef(false);
@@ -333,17 +419,20 @@ export default function DualInvestmentPanel({
     let active = true;
     const refreshKlines = async (force = false) => {
       const cached = readDualKlinesCache();
-      if (!force && cached?.fetchedMs && Date.now() - cached.fetchedMs < DUAL_KLINES_TTL_MS) {
-        return;
+      const klinesFresh = !force && cached?.fetchedMs && Date.now() - cached.fetchedMs < DUAL_KLINES_TTL_MS;
+      if (!klinesFresh) {
+        setKlinesLoading(true);
+        const next = await fetchDualKlinesBundle();
+        if (active && (next.coins?.BTC?.['1H'] || next.coins?.ETH?.['1H'] || next.coins?.BTC?.['1D'])) {
+          writeDualKlinesCache(next);
+          setKlinesBundle(next);
+        }
+        if (active) setKlinesLoading(false);
       }
-      setKlinesLoading(true);
-      const next = await fetchDualKlinesBundle();
-      if (active && (next.coins?.BTC?.['1H'] || next.coins?.ETH?.['1H'] || next.coins?.BTC?.['1D'])) {
-        writeDualKlinesCache(next);
-        setKlinesBundle(next);
+      const nextDeriv = await fetchLiveDerivativesTelemetry(force);
+      if (active) {
+        setDerivState(nextDeriv);
       }
-      setFundingHint(readDerivativesFundingHint());
-      if (active) setKlinesLoading(false);
     };
     refreshKlines(false);
     const id = setInterval(() => {
@@ -434,12 +523,13 @@ export default function DualInvestmentPanel({
     return out;
   }, []);
 
+  const signalNowMs = hasNowOverride ? effectiveNowMs : minuteBucket * 60000;
   const marketSignals = useMemo(() => {
     return {
-      BTC: computeDualMarketSignals(klinesBundle?.coins?.BTC || {}, prices?.BTC || {}, 'BTC'),
-      ETH: computeDualMarketSignals(klinesBundle?.coins?.ETH || {}, prices?.ETH || {}, 'ETH'),
+      BTC: computeDualMarketSignals(klinesBundle?.coins?.BTC || {}, prices?.BTC || {}, 'BTC', { nowMs: signalNowMs }),
+      ETH: computeDualMarketSignals(klinesBundle?.coins?.ETH || {}, prices?.ETH || {}, 'ETH', { nowMs: signalNowMs }),
     };
-  }, [klinesBundle, prices]);
+  }, [klinesBundle, prices, signalNowMs]);
 
   const liveAvailableCash = Math.max(0, Number(portfolio?.binanceAvailableUsdt) || 0);
   const customAprs = useMemo(
@@ -456,8 +546,30 @@ export default function DualInvestmentPanel({
         Number.isFinite(Number(dualState.eth?.aprPct))
           ? Number(dualState.eth.aprPct)
           : DEFAULT_REFERENCE_APR,
+      sellHigh: {
+        BTC:
+          dualState.btc?.sellHighAprPct !== '' &&
+          dualState.btc?.sellHighAprPct !== null &&
+          Number.isFinite(Number(dualState.btc?.sellHighAprPct))
+            ? Number(dualState.btc.sellHighAprPct)
+            : dualState.btc?.aprPct !== '' &&
+              dualState.btc?.aprPct !== null &&
+              Number.isFinite(Number(dualState.btc?.aprPct))
+            ? Number(dualState.btc.aprPct)
+            : DEFAULT_REFERENCE_APR,
+        ETH:
+          dualState.eth?.sellHighAprPct !== '' &&
+          dualState.eth?.sellHighAprPct !== null &&
+          Number.isFinite(Number(dualState.eth?.sellHighAprPct))
+            ? Number(dualState.eth.sellHighAprPct)
+            : dualState.eth?.aprPct !== '' &&
+              dualState.eth?.aprPct !== null &&
+              Number.isFinite(Number(dualState.eth?.aprPct))
+            ? Number(dualState.eth.aprPct)
+            : DEFAULT_REFERENCE_APR,
+      },
     }),
-    [dualState.btc?.aprPct, dualState.eth?.aprPct]
+    [dualState.btc?.aprPct, dualState.eth?.aprPct, dualState.btc?.sellHighAprPct, dualState.eth?.sellHighAprPct]
   );
 
   const allRecords = useMemo(() => dualState.records || [], [dualState.records]);
@@ -469,12 +581,13 @@ export default function DualInvestmentPanel({
         prices,
         portfolio,
         radarEvents,
-        nowMs: hasNowOverride ? effectiveNowMs : minuteBucket * 60000,
+        nowMs: signalNowMs,
         ethUseDeepWater: Boolean(dualState.autoDecision?.ethUseDeepWater),
         allowTier1DeepOverride: Boolean(dualState.autoDecision?.allowTier1DeepOverride),
         allowLowGapDeepOverride: Boolean(dualState.autoDecision?.allowLowGapDeepOverride),
         customAprs,
         marketSignals,
+        derivatives,
         openRecords,
         allRecords,
       }),
@@ -482,14 +595,13 @@ export default function DualInvestmentPanel({
       prices,
       portfolio,
       radarEvents,
-      hasNowOverride,
-      effectiveNowMs,
-      minuteBucket,
+      signalNowMs,
       dualState.autoDecision?.ethUseDeepWater,
       dualState.autoDecision?.allowTier1DeepOverride,
       dualState.autoDecision?.allowLowGapDeepOverride,
       customAprs,
       marketSignals,
+      derivatives,
       openRecords,
       allRecords,
     ]
@@ -572,6 +684,11 @@ export default function DualInvestmentPanel({
       (Math.abs(Number(stored?.coins?.BTC?.gapQty ?? -1) - liveAutoDecision.coins.BTC.gapQty) > 1e-7 ||
         Math.abs(Number(stored?.coins?.ETH?.gapQty ?? -1) - liveAutoDecision.coins.ETH.gapQty) > 1e-7);
     const regimeChanged = stored && stored.regimeId !== liveAutoDecision.regimeId;
+    const trendDrifted =
+      stored &&
+      (stored?.marketTrend16h?.regimeId !== liveAutoDecision?.marketTrend16h?.regimeId ||
+        stored?.coins?.BTC?.trend16h?.regimeId !== liveAutoDecision?.coins?.BTC?.trend16h?.regimeId ||
+        stored?.coins?.ETH?.trend16h?.regimeId !== liveAutoDecision?.coins?.ETH?.trend16h?.regimeId);
     const overrideChanged =
       stored &&
       (Boolean(stored.allowLowGapDeepOverride) !== liveAutoDecision.allowLowGapDeepOverride ||
@@ -611,6 +728,7 @@ export default function DualInvestmentPanel({
       !cashDrifted &&
       !gapDrifted &&
       !regimeChanged &&
+      !trendDrifted &&
       !overrideChanged &&
       !nextWarnChanged &&
       !aprDrifted &&
@@ -633,6 +751,7 @@ export default function DualInvestmentPanel({
       allowLowGapDeepOverride: Boolean(auto.allowLowGapDeepOverride),
       customAprs,
       marketSignals,
+      derivatives,
       openRecords,
       allRecords,
     });
@@ -707,9 +826,13 @@ export default function DualInvestmentPanel({
     liveAutoDecision.coins.BTC.spot,
     liveAutoDecision.coins.ETH.spot,
     liveAutoDecision?.nextRoundMacroWarning?.id,
+    liveAutoDecision?.marketTrend16h?.regimeId,
+    liveAutoDecision?.coins?.BTC?.trend16h?.regimeId,
+    liveAutoDecision?.coins?.ETH?.trend16h?.regimeId,
     minuteBucket,
     customAprs,
     marketSignals,
+    derivatives,
     openRecords,
     allRecords,
     onShowDualBanner,
@@ -794,7 +917,9 @@ export default function DualInvestmentPanel({
   };
 
   const handleManualReevaluate = async () => {
+    const evalMs = hasNowOverride ? effectiveNowMs : Date.now();
     let latestSignals = marketSignals;
+    let latestDerivatives = derivatives;
     if (!hasNowOverride) {
       setKlinesLoading(true);
       const nextBundle = await fetchDualKlinesBundle();
@@ -802,15 +927,16 @@ export default function DualInvestmentPanel({
         writeDualKlinesCache(nextBundle);
         setKlinesBundle(nextBundle);
         latestSignals = {
-          BTC: computeDualMarketSignals(nextBundle.coins?.BTC || {}, prices?.BTC || {}, 'BTC'),
-          ETH: computeDualMarketSignals(nextBundle.coins?.ETH || {}, prices?.ETH || {}, 'ETH'),
+          BTC: computeDualMarketSignals(nextBundle.coins?.BTC || {}, prices?.BTC || {}, 'BTC', { nowMs: evalMs }),
+          ETH: computeDualMarketSignals(nextBundle.coins?.ETH || {}, prices?.ETH || {}, 'ETH', { nowMs: evalMs }),
         };
       }
-      setFundingHint(readDerivativesFundingHint());
+      const nextDeriv = await fetchLiveDerivativesTelemetry(true);
+      setDerivState(nextDeriv);
+      latestDerivatives = nextDeriv.derivatives;
       setKlinesLoading(false);
     }
 
-    const evalMs = hasNowOverride ? effectiveNowMs : Date.now();
     const curSlot = getDailySettlementSlot(evalMs);
     const fresh = computeDailyDualDecision({
       prices,
@@ -822,6 +948,7 @@ export default function DualInvestmentPanel({
       allowLowGapDeepOverride: Boolean(dualState.autoDecision?.allowLowGapDeepOverride),
       customAprs,
       marketSignals: latestSignals,
+      derivatives: latestDerivatives,
       openRecords,
       allRecords,
     });
@@ -834,7 +961,7 @@ export default function DualInvestmentPanel({
         recommendation: fresh,
       },
     }));
-    showToast(`已依即時 ATR／K 線與現價重算（${fresh.regimeLabel}）`);
+    showToast(`已依即時 16:00 趨勢／ATR／K 線重算（${fresh.marketTrend16h?.label || fresh.regimeLabel}）`);
   };
 
   const handleToggleEthDeepWater = () => {
@@ -851,6 +978,7 @@ export default function DualInvestmentPanel({
       allowLowGapDeepOverride: Boolean(dualState.autoDecision?.allowLowGapDeepOverride),
       customAprs,
       marketSignals,
+      derivatives,
       openRecords,
       allRecords,
     });
@@ -885,6 +1013,7 @@ export default function DualInvestmentPanel({
       allowLowGapDeepOverride: Boolean(dualState.autoDecision?.allowLowGapDeepOverride),
       customAprs,
       marketSignals,
+      derivatives,
       openRecords,
       allRecords,
     });
@@ -919,6 +1048,7 @@ export default function DualInvestmentPanel({
       allowLowGapDeepOverride: nextOverride,
       customAprs,
       marketSignals,
+      derivatives,
       openRecords,
       allRecords,
     });
@@ -1081,6 +1211,129 @@ export default function DualInvestmentPanel({
       privacyMode
         ? `已執行記錄 ${sym} 雙幣低買（${trancheLabel} @ ${formatPriceUsd(sym, ticket.strikePrice)} · 本金已遮罩）`
         : `已執行記錄 ${sym} $${ticket.principalUsd.toFixed(2)} U @ ${formatPriceUsd(sym, ticket.strikePrice)}（${trancheLabel}）`
+    );
+  };
+
+  const handleCopySellHighTicket = ({ sym, strikePrice, coinQty, aprPct, trancheLabel }) => {
+    const rec = activeDecision.coins?.[sym];
+    const settlementLabel = activeDecision.settlementLabel || slotInfo.targetSettlementLabel;
+    const settlementDateKey = activeDecision.settlementDateKey || slotInfo.targetSettlementDateKey;
+    const ticket = buildSellHighExecutionTicket({
+      sym,
+      strikePrice,
+      coinQty,
+      aprPct: aprPct ?? rec?.sellHighPlan?.suggestedAprPct ?? DEFAULT_REFERENCE_APR,
+      spot: rec?.spot,
+      costFloorPrice: rec?.sellHighGuard?.costFloorPrice || 0,
+      settlementLabel,
+      settlementDateKey,
+      trancheLabel,
+      privacyMode,
+    });
+    if (!ticket.ok) {
+      showToast(ticket.error);
+      return;
+    }
+    navigator.clipboard?.writeText(ticket.clipboardText)?.catch(() => {});
+    showToast(
+      privacyMode
+        ? `已複製 ${ticket.symbol} 高賣參數（目標 ${formatPriceUsd(ticket.symbol, ticket.strikePrice)} · 數量已遮罩）`
+        : `已複製 ${ticket.symbol} 高賣參數（${formatQty(ticket.symbol, ticket.coinQty)} ${ticket.symbol} @ ${formatPriceUsd(ticket.symbol, ticket.strikePrice)}）`
+    );
+  };
+
+  const handleQuickOpenSellHighLeg = ({ sym, strikePrice, coinQty, aprPct, trancheLabel, role = 'sh_near' }) => {
+    const rec = activeDecision.coins?.[sym];
+    if (!rec) return;
+    if (!rec.sellHighGuard?.isUnlocked) {
+      showToast(`⛔ ${sym} 現價低於成本保護地板，嚴禁低價高賣`);
+      return;
+    }
+    if (activeDecision.isCurrentRoundMacroAlert) {
+      showToast('⛔ Tier-1 總經封鎖期間禁開雙幣高賣');
+      return;
+    }
+    const availableQty = Number(rec.sellHighPlan?.availableSellHighQty || 0);
+    if (Number(coinQty) > availableQty + 1e-8) {
+      showToast(`⛔ ${sym} 高賣投入顆數超出未鎖定可用持倉`);
+      return;
+    }
+
+    const settlementLabel = activeDecision.settlementLabel || slotInfo.targetSettlementLabel;
+    const settlementDateKey = activeDecision.settlementDateKey || slotInfo.targetSettlementDateKey;
+    const nowIso = hasNowOverride
+      ? new Date(effectiveNowMs).toISOString()
+      : new Date().toISOString();
+
+    const ticket = buildSellHighExecutionTicket({
+      sym,
+      strikePrice,
+      coinQty,
+      aprPct: aprPct ?? rec.sellHighPlan?.suggestedAprPct,
+      spot: rec.spot,
+      costFloorPrice: rec.sellHighGuard?.costFloorPrice || 0,
+      settlementLabel,
+      settlementDateKey,
+      trancheLabel,
+      privacyMode,
+    });
+    if (!ticket.ok) {
+      showToast(ticket.error);
+      return;
+    }
+
+    const existingRecords = Array.isArray(dualState.records) ? dualState.records : [];
+    const alreadyOpenSame = existingRecords.some(
+      (r) =>
+        r.outcome === 'open' &&
+        String(r.side || '').toLowerCase() === 'sell_high' &&
+        (r.settlementTime === settlementLabel || r.nodeLabel === settlementLabel) &&
+        r.symbol === sym &&
+        Math.abs(Number(r.targetPrice) - ticket.strikePrice) < 0.01 &&
+        Math.abs(Number(r.coinQty || r.acquiredQty || 0) - ticket.coinQty) < 1e-6
+    );
+    if (alreadyOpenSame) {
+      showToast(`本輪已存在相同 ${sym} 高賣 ${formatPriceUsd(sym, ticket.strikePrice)} 進行中紀錄`);
+      return;
+    }
+
+    setDualState((prev) => ({
+      ...prev,
+      records: [
+        {
+          id: `di-${sym.toLowerCase()}-sh-${role}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          symbol: sym,
+          side: 'sell_high',
+          coinQty: ticket.coinQty,
+          earnedCoinQty: ticket.estInterestCoin,
+          trancheRole: role,
+          nodeLabel: settlementLabel,
+          roundLabel: `1 天期 · ${trancheLabel}`,
+          settlementTime: settlementLabel,
+          tenorDays: TENOR_DAYS,
+          migratedFrom8h: false,
+          openedAt: nowIso,
+          settledAt: '',
+          dateKey: settlementDateKey,
+          outcome: 'open',
+          principalUsd: ticket.principalUsd,
+          targetPrice: ticket.strikePrice,
+          aprPct: ticket.aprPct,
+          earnedInterestUsd: ticket.estInterestUsd,
+          acquiredQty: ticket.coinQty,
+          effectiveEntryPrice: ticket.strikePrice,
+          syncedToPortfolio: false,
+          portfolioSyncRefId: null,
+          note: `高賣單筆執行 (${trancheLabel} · 結算 ${settlementLabel})`,
+        },
+        ...(prev.records || []),
+      ].slice(0, RECORDS_CAP),
+    }));
+
+    showToast(
+      privacyMode
+        ? `已執行記錄 ${sym} 雙幣高賣（${trancheLabel} · 數量已遮罩）`
+        : `已執行記錄 ${sym} 高賣 ${formatQty(sym, ticket.coinQty)} ${sym} @ ${formatPriceUsd(sym, ticket.strikePrice)}`
     );
   };
 
@@ -1374,11 +1627,17 @@ export default function DualInvestmentPanel({
     if (!record || record.outcome === 'open' || record.syncedToPortfolio === true) return false;
     if (typeof onApplyPortfolioUpdate !== 'function') return false;
 
+    const isSellHigh = String(record.side || '').trim().toLowerCase() === 'sell_high';
     const interestUsd = Number(record.earnedInterestUsd || 0);
     const principalUsd = Number(record.principalUsd || 0);
     const acqQty = Number(record.acquiredQty || 0);
-    if (record.outcome === 'interest' && interestUsd <= 0) return false;
-    if (record.outcome === 'exercised' && (principalUsd <= 0 || acqQty <= 0)) return false;
+    if (isSellHigh) {
+      if (record.outcome === 'interest' && Number(record.earnedCoinQty || acqQty || 0) <= 0) return false;
+      if (record.outcome === 'exercised' && Number(record.proceedsUsd || principalUsd || 0) <= 0) return false;
+    } else {
+      if (record.outcome === 'interest' && interestUsd <= 0) return false;
+      if (record.outcome === 'exercised' && (principalUsd <= 0 || acqQty <= 0)) return false;
+    }
 
     onApplyPortfolioUpdate((prev) =>
       applyDualSettlementToPortfolio(prev, record, slotInfo.todayDateKey)
@@ -1396,6 +1655,7 @@ export default function DualInvestmentPanel({
   const handleSettleRecord = (record, outcome) => {
     if (!record || record.outcome !== 'open') return;
     const sym = record.symbol;
+    const isSellHigh = String(record.side || '').trim().toLowerCase() === 'sell_high';
     const settledRec = settleDualInvestRecord(
       record,
       outcome,
@@ -1411,13 +1671,21 @@ export default function DualInvestmentPanel({
     const didSync = autoSync ? syncRecordToPortfolio(settledRec) : false;
     if (didSync) {
       showToast(
-        outcome === 'interest'
+        isSellHigh
+          ? outcome === 'interest'
+            ? `${sym} 高賣未行權已賺幣息並自動寫入底倉`
+            : `${sym} 高賣行權已賣出並自動入帳 USDT`
+          : outcome === 'interest'
           ? `${sym} 已結算賺息續滾並自動同步至幣安帳本`
           : `${sym} 已結算行權接幣並自動入帳更新底倉均價（已啟動 48H 冷卻放寬）`
       );
     } else {
       showToast(
-        outcome === 'interest'
+        isSellHigh
+          ? outcome === 'interest'
+            ? `${sym} 高賣已結算為賺幣息`
+            : `${sym} 高賣已結算為成交換回 USDT`
+          : outcome === 'interest'
           ? `${sym} 已結算為賺息續滾`
           : `${sym} 已結算為行權接幣`
       );
@@ -1445,14 +1713,18 @@ export default function DualInvestmentPanel({
     for (const { rec, verdict } of batchTwapCandidates) {
       const settled = settleDualInvestRecord(rec, verdict.suggestedOutcome, nowIso);
       const sym = settled.symbol;
+      const isSellHigh = String(settled.side || '').trim().toLowerCase() === 'sell_high';
       const autoSync = dualState[sym.toLowerCase()]?.autoSyncToPortfolio !== false;
       const canSync =
         autoSync &&
         typeof onApplyPortfolioUpdate === 'function' &&
-        ((settled.outcome === 'interest' && Number(settled.earnedInterestUsd || 0) > 0) ||
-          (settled.outcome === 'exercised' &&
-            Number(settled.principalUsd || 0) > 0 &&
-            Number(settled.acquiredQty || 0) > 0));
+        (isSellHigh
+          ? (settled.outcome === 'interest' && Number(settled.earnedCoinQty || settled.acquiredQty || 0) > 0) ||
+            (settled.outcome === 'exercised' && Number(settled.proceedsUsd || settled.principalUsd || 0) > 0)
+          : (settled.outcome === 'interest' && Number(settled.earnedInterestUsd || 0) > 0) ||
+            (settled.outcome === 'exercised' &&
+              Number(settled.principalUsd || 0) > 0 &&
+              Number(settled.acquiredQty || 0) > 0));
       if (canSync) {
         onApplyPortfolioUpdate((prev) =>
           applyDualSettlementToPortfolio(prev, settled, slotInfo.todayDateKey)
@@ -1491,20 +1763,24 @@ export default function DualInvestmentPanel({
         r.settlementTime || r.roundLabel || r.nodeLabel,
         r.tenorDays || TENOR_DAYS,
         r.symbol,
+        r.side || 'buy_low',
         r.trancheRole || 'single',
         r.outcome,
         r.principalUsd,
+        r.coinQty || '',
         r.targetPrice,
         r.aprPct,
         r.earnedInterestUsd,
+        r.earnedCoinQty || '',
         r.acquiredQty,
         r.effectiveEntryPrice,
+        r.proceedsUsd || '',
         r.syncedToPortfolio ? 'synced' : 'unsynced',
         r.note || '',
       ].map(csvCell)
     );
     const header =
-      'dateKey,settlementTime,tenorDays,symbol,trancheRole,outcome,principalUsd,targetPrice,aprPct,earnedInterestUsd,acquiredQty,effectiveEntryPrice,syncStatus,note';
+      'dateKey,settlementTime,tenorDays,symbol,side,trancheRole,outcome,principalUsd,coinQty,targetPrice,aprPct,earnedInterestUsd,earnedCoinQty,acquiredQty,effectiveEntryPrice,proceedsUsd,syncStatus,note';
     const csv = [header, ...rows.map((row) => row.join(','))].join('\n');
     const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -1519,9 +1795,15 @@ export default function DualInvestmentPanel({
     const list = dualState.records || [];
     let settledCount = 0;
     let interestCount = 0;
+    let buyLowSettledCount = 0;
+    let buyLowInterestCount = 0;
     let exercisedCount = 0;
+    let sellHighExercisedCount = 0;
+    let sellHighProceedsUsd = 0;
     let openCount = 0;
     let totalUsdtInterest = 0;
+    let sellHighCoinInterestUsd = 0;
+    const sellHighCoinInterestBySym = { BTC: 0, ETH: 0 };
     let btcAcquired = 0;
     let ethAcquired = 0;
     let exercisedCostUsd = 0;
@@ -1530,16 +1812,31 @@ export default function DualInvestmentPanel({
     const ethSpot = Number(prices?.ETH?.price) || fallbackPriceMap.ETH || 0;
 
     for (const r of list) {
+      const isSellHigh = String(r.side || '').trim().toLowerCase() === 'sell_high';
       if (r.outcome === 'open') {
         openCount += 1;
       } else {
         settledCount += 1;
+        if (!isSellHigh) buyLowSettledCount += 1;
         if (r.outcome === 'interest') {
           interestCount += 1;
           const val = Number(r.earnedInterestUsd);
-          totalUsdtInterest += Number.isFinite(val) ? val : 0;
+          if (!isSellHigh) {
+            buyLowInterestCount += 1;
+            totalUsdtInterest += Number.isFinite(val) ? val : 0;
+          } else {
+            const coinBonus = Number(r.earnedCoinQty || r.acquiredQty || 0);
+            if (Number.isFinite(coinBonus) && coinBonus > 0) {
+              if (r.symbol === 'BTC' || r.symbol === 'ETH') {
+                sellHighCoinInterestBySym[r.symbol] += coinBonus;
+              }
+              const spotPx = r.symbol === 'BTC' ? btcSpot : ethSpot;
+              const usdEq = spotPx > 0 ? coinBonus * spotPx : Number.isFinite(val) ? val : 0;
+              sellHighCoinInterestUsd += usdEq;
+              totalUsdtInterest += usdEq;
+            }
+          }
         } else if (r.outcome === 'exercised') {
-          const isSellHigh = String(r.side || '').trim().toLowerCase() === 'sell_high';
           if (!isSellHigh) {
             exercisedCount += 1;
             const q = Number(r.acquiredQty);
@@ -1554,21 +1851,29 @@ export default function DualInvestmentPanel({
                 exercisedLiveUsd += q * ethSpot;
               }
             }
+          } else {
+            sellHighExercisedCount += 1;
+            const pUsd = Number(r.proceedsUsd || r.principalUsd || 0);
+            if (Number.isFinite(pUsd) && pUsd > 0) {
+              sellHighProceedsUsd += pUsd;
+            }
           }
         }
       }
     }
 
+    const winDenom = buyLowSettledCount > 0 ? buyLowSettledCount : settledCount;
+    const winNum = buyLowSettledCount > 0 ? buyLowInterestCount : interestCount;
     const interestWinRatePct =
-      settledCount > 0 ? Math.round((interestCount / settledCount) * 100) : null;
+      winDenom > 0 ? Math.round((winNum / winDenom) * 100) : null;
     const exercisedUnrealizedUsd = round2(exercisedLiveUsd - exercisedCostUsd);
     const netStrategyUsd = round2(totalUsdtInterest + exercisedUnrealizedUsd);
     let diagnosis = '累計足夠結算輪次後將顯示策略健檢診斷。';
     if (settledCount >= 2) {
-      if (exercisedCount > interestCount) {
-        diagnosis = `近 ${settledCount} 輪行權率偏高（未行權勝率 ${interestWinRatePct}%），建議嚴格使用「深防層 60%」或再拉寬 1 檔刻度。`;
+      if (exercisedCount > buyLowInterestCount) {
+        diagnosis = `近 ${buyLowSettledCount || settledCount} 輪買低行權率偏高（未行權勝率 ${interestWinRatePct}%），建議嚴格使用「深防層 60%」或再拉寬 1 檔刻度。`;
       } else if (netStrategyUsd >= 0) {
-        diagnosis = `未行權勝率 ${interestWinRatePct}% · 含接幣浮盈虧合計 ${netStrategyUsd >= 0 ? '+' : ''}$${netStrategyUsd.toFixed(2)}，雙檔紀律穩健。`;
+        diagnosis = `買低未行權勝率 ${interestWinRatePct}% · 含接幣浮盈虧合計 ${netStrategyUsd >= 0 ? '+' : ''}$${netStrategyUsd.toFixed(2)}，雙檔紀律穩健。`;
       } else {
         diagnosis = `雖有賺息但行權接幣浮虧放大，務必確認 APR ≥ minFairApr 且遇急殺遵守接飛刀熔斷。`;
       }
@@ -1578,8 +1883,12 @@ export default function DualInvestmentPanel({
       settledCount,
       interestCount,
       exercisedCount,
+      sellHighExercisedCount,
+      sellHighProceedsUsd: round2(sellHighProceedsUsd),
       openCount,
       totalUsdtInterest,
+      sellHighCoinInterestUsd: round2(sellHighCoinInterestUsd),
+      sellHighCoinInterestBySym,
       btcAcquired,
       ethAcquired,
       exercisedCostUsd: round2(exercisedCostUsd),
@@ -1620,7 +1929,7 @@ export default function DualInvestmentPanel({
       : 'cws-badge-info';
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-5">
       {effectiveStandaloneBanner && (
         <div className="rounded-2xl px-4 py-3 cws-badge-warn flex flex-wrap items-center justify-between gap-2 text-xs">
           <div className="flex items-start gap-2">
@@ -1645,7 +1954,7 @@ export default function DualInvestmentPanel({
 
       {/* 1. Unified Top Risk & Cash Formula Board */}
       <div
-        className="cws-card rounded-2xl p-4 sm:p-5 space-y-3.5 border-2"
+        className="cws-card rounded-2xl p-4 sm:p-5 space-y-4 border"
         style={{
           borderColor:
             activeDecision.regimeId === 'tier1_macro_lock' ||
@@ -1654,7 +1963,7 @@ export default function DualInvestmentPanel({
               : activeDecision.regimeId === 'macro_caution' ||
                 slotInfo.entryWindow.badgeTone === 'warning'
               ? 'var(--warn-border)'
-              : 'var(--border-strong)',
+              : 'var(--border-subtle)',
         }}
       >
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1759,6 +2068,9 @@ export default function DualInvestmentPanel({
             </div>
           </div>
         </div>
+
+        {/* 16:00 CST -> Next 16:00 CST Automated Trend Radar */}
+        <DualTrendRadar activeDecision={activeDecision} slotInfo={slotInfo} />
 
         {/* Tier-1 / Tier-2 / Scenario B / Entry Window Advisories */}
         {currentMacroAlert && (
@@ -2274,8 +2586,8 @@ export default function DualInvestmentPanel({
                 </div>
               )}
 
-              {/* Sell-High Cost Floor & Actionable Target Strip */}
-              <div className="cws-elevated rounded-xl px-3 py-2.5 text-[11px] space-y-1.5">
+              {/* Sell-High Cost Floor & Actionable Execution Workbench */}
+              <div className="cws-elevated rounded-xl px-3 py-2.5 text-[11px] space-y-2">
                 <button
                   type="button"
                   onClick={() => setSellHighOpenMap((p) => ({ ...p, [sym]: !p[sym] }))}
@@ -2296,7 +2608,7 @@ export default function DualInvestmentPanel({
                   </span>
                 </button>
                 {sellHighOpenMap[sym] && (
-                  <div className="pt-1.5 border-t space-y-1 font-num" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}>
+                  <div className="pt-2 border-t space-y-2.5 font-num" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}>
                     <div>
                       {privacyMode
                         ? rec.sellHighGuard.isUnlocked
@@ -2304,9 +2616,237 @@ export default function DualInvestmentPanel({
                           : '現價低於持倉均價成本保護地板，高賣功能已鎖定避免虧本賣飛'
                         : rec.sellHighGuard.reason}
                     </div>
-                    <div>
-                      持倉成本地板：{maskValue(privacyMode, formatPriceUsd(sym, rec.sellHighGuard.costFloorPrice))} ｜ 最低安全高賣：<strong>{maskValue(privacyMode, formatPriceUsd(sym, rec.sellHighGuard.minSellHighStrike))}</strong> ｜ 建議波段高賣：<strong>{maskValue(privacyMode, formatPriceUsd(sym, rec.sellHighGuard.suggestedNearStrike))}</strong> / {maskValue(privacyMode, formatPriceUsd(sym, rec.sellHighGuard.suggestedFarStrike))}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span>
+                        持倉成本地板：{maskValue(privacyMode, formatPriceUsd(sym, rec.sellHighGuard.costFloorPrice))} ｜ 最低安全高賣：<strong>{maskValue(privacyMode, formatPriceUsd(sym, rec.sellHighGuard.minSellHighStrike))}</strong>
+                      </span>
+                      <span>
+                        可高賣餘額：<strong>{maskValue(privacyMode, `${formatQty(sym, rec.sellHighPlan?.availableSellHighQty || 0)} ${sym}`)}</strong>
+                      </span>
                     </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold">高賣實盤 APR (%)：</span>
+                      <input
+                        type={privacyMode ? 'password' : 'number'}
+                        min="0"
+                        step="1"
+                        value={manual.cfg.sellHighAprPct ?? manual.cfg.aprPct ?? DEFAULT_REFERENCE_APR}
+                        onChange={(e) => updateCoinConfig(sym, { sellHighAprPct: e.target.value })}
+                        onBlur={() => {
+                          if (manual.cfg.sellHighAprPct === '' || !Number.isFinite(Number(manual.cfg.sellHighAprPct))) {
+                            updateCoinConfig(sym, { sellHighAprPct: manual.cfg.aprPct ?? DEFAULT_REFERENCE_APR });
+                          }
+                        }}
+                        className="w-20 rounded-lg px-2 py-1 text-xs font-num font-bold cws-input"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {[rec.sellHighPlan?.near, rec.sellHighPlan?.far].filter(Boolean).map((leg) => (
+                        <div
+                          key={`${sym}-${leg.role}`}
+                          className="cws-card rounded-lg p-2.5 border space-y-1.5"
+                          style={{ borderColor: 'var(--border-subtle)' }}
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="font-bold" style={{ color: 'var(--text-primary)' }}>
+                              {leg.label}
+                            </span>
+                            <span className="font-bold" style={{ color: 'var(--positive)' }}>
+                              {maskValue(privacyMode, `+${leg.premiumPct.toFixed(2)}%`)}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="font-bold text-xs" style={{ color: 'var(--accent)' }}>
+                              {maskValue(privacyMode, formatPriceUsd(sym, leg.strikePrice))}
+                            </span>
+                            <span>
+                              數量 {maskValue(privacyMode, `${formatQty(sym, leg.coinQty)} ${sym}`)}
+                            </span>
+                          </div>
+                          <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                            Fair {maskValue(privacyMode, `${leg.minFairAprPct.toFixed(0)}%`)} · 預估息 +{maskValue(privacyMode, `${formatQty(sym, leg.estInterestCoin)} ${sym}`)}
+                          </div>
+                          <div className="flex items-center justify-end gap-1.5 pt-1">
+                            <button
+                              type="button"
+                              disabled={!rec.sellHighPlan?.canExecute || leg.notionalUsd < MIN_ORDER_USD}
+                              onClick={() =>
+                                handleCopySellHighTicket({
+                                  sym,
+                                  strikePrice: leg.strikePrice,
+                                  coinQty: leg.coinQty,
+                                  aprPct: rec.sellHighPlan?.suggestedAprPct,
+                                  trancheLabel: leg.label,
+                                })
+                              }
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold cws-elevated hover:opacity-85 disabled:opacity-40"
+                            >
+                              <Copy className="w-2.5 h-2.5" /> 複製高賣
+                            </button>
+                            <button
+                              type="button"
+                              disabled={!rec.sellHighPlan?.canExecute || leg.notionalUsd < MIN_ORDER_USD}
+                              onClick={() =>
+                                handleQuickOpenSellHighLeg({
+                                  sym,
+                                  strikePrice: leg.strikePrice,
+                                  coinQty: leg.coinQty,
+                                  aprPct: rec.sellHighPlan?.suggestedAprPct,
+                                  trancheLabel: leg.label,
+                                  role: leg.role,
+                                })
+                              }
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold hover:opacity-90 disabled:opacity-40"
+                              style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
+                            >
+                              <PlusCircle className="w-2.5 h-2.5" /> 記錄高賣單
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    {/* Custom Sell-High Qty & Strike Workbench */}
+                    {(() => {
+                      const avail = Number(rec.sellHighPlan?.availableSellHighQty || 0);
+                      const customSh = sellHighCustomMap[sym] || { strikePrice: '', coinQty: '' };
+                      const defaultStrike =
+                        rec.sellHighPlan?.near?.strikePrice ||
+                        rec.sellHighGuard?.suggestedNearStrike ||
+                        ensureSellHighStrike((rec.spot || 0) * 1.03, rec.spot, rec.tickSize, sym);
+                      const effShStrike =
+                        customSh.strikePrice !== '' && Number(customSh.strikePrice) > 0
+                          ? Number(customSh.strikePrice)
+                          : defaultStrike;
+                      const effShQty =
+                        customSh.coinQty !== '' && Number(customSh.coinQty) >= 0
+                          ? Number(customSh.coinQty)
+                          : Number((avail * 0.5).toFixed(sym === 'BTC' ? 5 : 4));
+                      const shCustomTicket = buildSellHighExecutionTicket({
+                        sym,
+                        strikePrice: effShStrike,
+                        coinQty: effShQty,
+                        aprPct: rec.sellHighPlan?.suggestedAprPct,
+                        spot: rec.spot,
+                        costFloorPrice: rec.sellHighGuard?.costFloorPrice || 0,
+                        settlementLabel: activeDecision.settlementLabel || slotInfo.targetSettlementLabel,
+                        settlementDateKey: activeDecision.settlementDateKey || slotInfo.targetSettlementDateKey,
+                        trancheLabel: '自訂高賣',
+                        privacyMode,
+                      });
+                      const setShCustom = (patch) =>
+                        setSellHighCustomMap((p) => ({
+                          ...p,
+                          [sym]: { ...(p[sym] || { strikePrice: '', coinQty: '' }), ...patch },
+                        }));
+
+                      return (
+                        <div
+                          className="cws-card rounded-lg p-2.5 border space-y-2"
+                          style={{ borderColor: 'var(--border-subtle)' }}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <span className="font-bold" style={{ color: 'var(--text-primary)' }}>
+                              自訂高賣目標價與顆數（支援小倉位 50% / 100%）
+                            </span>
+                            <div className="flex items-center gap-1">
+                              {[0.25, 0.5, 1].map((pct) => (
+                                <button
+                                  key={`${sym}-sh-pct-${pct}`}
+                                  type="button"
+                                  disabled={avail <= 0}
+                                  onClick={() =>
+                                    setShCustom({
+                                      coinQty: String(Number((avail * pct).toFixed(sym === 'BTC' ? 5 : 4))),
+                                    })
+                                  }
+                                  className="px-1.5 py-0.5 rounded text-[10px] font-semibold cws-elevated hover:opacity-85 disabled:opacity-40"
+                                >
+                                  {Math.round(pct * 100)}%
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-2">
+                            <div>
+                              <label className="block text-[10px] mb-0.5" style={{ color: 'var(--text-muted)' }}>
+                                投入顆數 ({sym})
+                              </label>
+                              <input
+                                type={privacyMode ? 'password' : 'number'}
+                                min="0"
+                                step={sym === 'BTC' ? '0.0001' : '0.001'}
+                                value={customSh.coinQty !== '' ? customSh.coinQty : String(effShQty)}
+                                onChange={(e) => setShCustom({ coinQty: e.target.value })}
+                                className="w-full rounded-lg px-2 py-1 text-xs font-num cws-input"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[10px] mb-0.5" style={{ color: 'var(--text-muted)' }}>
+                                目標高賣價 (${rec.tickSize} 倍數)
+                              </label>
+                              <input
+                                type="number"
+                                min="0"
+                                step={rec.tickSize}
+                                value={customSh.strikePrice !== '' ? customSh.strikePrice : String(effShStrike || '')}
+                                onChange={(e) => setShCustom({ strikePrice: e.target.value })}
+                                className="w-full rounded-lg px-2 py-1 text-xs font-num cws-input"
+                              />
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
+                            <span style={{ color: shCustomTicket.ok ? 'var(--text-muted)' : 'var(--warning)' }}>
+                              {shCustomTicket.ok
+                                ? `預估息 +${maskValue(privacyMode, `${formatQty(sym, shCustomTicket.estInterestCoin)} ${sym}`)} · 成交換回 ${fmtMoney(shCustomTicket.proceedsUsd)}`
+                                : privacyMode
+                                ? '高賣參數待調整或受成本地板保護'
+                                : shCustomTicket.error}
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={!rec.sellHighPlan?.canExecute || !shCustomTicket.ok}
+                                onClick={() =>
+                                  handleCopySellHighTicket({
+                                    sym,
+                                    strikePrice: effShStrike,
+                                    coinQty: effShQty,
+                                    aprPct: rec.sellHighPlan?.suggestedAprPct,
+                                    trancheLabel: '自訂高賣',
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold cws-elevated hover:opacity-85 disabled:opacity-40"
+                              >
+                                <Copy className="w-2.5 h-2.5" /> 複製
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!rec.sellHighPlan?.canExecute || !shCustomTicket.ok}
+                                onClick={() =>
+                                  handleQuickOpenSellHighLeg({
+                                    sym,
+                                    strikePrice: effShStrike,
+                                    coinQty: effShQty,
+                                    aprPct: rec.sellHighPlan?.suggestedAprPct,
+                                    trancheLabel: '自訂高賣',
+                                    role: 'sh_custom',
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold hover:opacity-90 disabled:opacity-40"
+                                style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
+                              >
+                                <PlusCircle className="w-2.5 h-2.5" /> 記錄自訂高賣
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </div>
                 )}
               </div>
@@ -2562,11 +3102,16 @@ export default function DualInvestmentPanel({
 
           <div className="cws-elevated rounded-xl px-3 py-2.5">
             <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-              累計賺取 USDT 利息
+              累計賺取雙幣利息（折合 USDT）
             </div>
             <div className="font-num font-bold text-base mt-0.5" style={{ color: 'var(--positive)' }}>
               +{fmtMoney(ledgerStats.totalUsdtInterest, { decimals: 2 })}
             </div>
+            {ledgerStats.sellHighCoinInterestUsd > 0 && (
+              <div className="font-num text-[10px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                含高賣幣息 +{maskValue(privacyMode, `${ledgerStats.sellHighCoinInterestBySym.BTC.toFixed(5)} BTC · ${ledgerStats.sellHighCoinInterestBySym.ETH.toFixed(4)} ETH`)}
+              </div>
+            )}
           </div>
 
           <div className="cws-elevated rounded-xl px-3 py-2.5">
@@ -2613,11 +3158,14 @@ export default function DualInvestmentPanel({
               const isOpen = rec.outcome === 'open';
               const isInterest = rec.outcome === 'interest';
               const isExercised = rec.outcome === 'exercised';
+              const isSellHigh = String(rec.side || '').trim().toLowerCase() === 'sell_high';
               const liveSpot =
                 Number(prices?.[rec.symbol]?.price) || fallbackPriceMap[rec.symbol] || 0;
               const bufferPct =
                 isOpen && liveSpot > 0 && rec.targetPrice > 0
-                  ? ((liveSpot - rec.targetPrice) / rec.targetPrice) * 100
+                  ? isSellHigh
+                    ? ((rec.targetPrice - liveSpot) / rec.targetPrice) * 100
+                    : ((liveSpot - rec.targetPrice) / rec.targetPrice) * 100
                   : null;
               const settleMatch = /^(\d{4}-\d{2}-\d{2})\s+16:00\s+CST/.exec(
                 String(rec.settlementTime || '')
@@ -2637,6 +3185,9 @@ export default function DualInvestmentPanel({
                         style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
                       >
                         {rec.symbol}
+                      </span>
+                      <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${isSellHigh ? 'cws-badge-info' : 'cws-badge-neutral'}`}>
+                        {isSellHigh ? '高賣 Sell-High' : '低買 Buy-Low'}
                       </span>
                       <span className="font-num font-semibold" style={{ color: 'var(--text-secondary)' }}>
                         {rec.settlementTime || rec.nodeLabel || `${rec.dateKey} 16:00 CST`}
@@ -2662,18 +3213,20 @@ export default function DualInvestmentPanel({
                           }`}
                         >
                           {bufferPct <= 0
-                            ? `已跌穿行權線 (${bufferPct.toFixed(2)}%)`
+                            ? isSellHigh
+                              ? `已漲穿高賣線 (${bufferPct.toFixed(2)}%)`
+                              : `已跌穿行權線 (${bufferPct.toFixed(2)}%)`
                             : `安全緩衝 +${bufferPct.toFixed(2)}%`}
                         </span>
                       )}
                       {isInterest && (
                         <span className="px-2 py-0.5 rounded-full text-[11px] font-bold cws-badge-pos">
-                          賺息續滾 USDT
+                          {isSellHigh ? `賺幣息續抱 ${rec.symbol}` : '賺息續滾 USDT'}
                         </span>
                       )}
                       {isExercised && (
                         <span className="px-2 py-0.5 rounded-full text-[11px] font-bold cws-badge-info">
-                          行權接幣 {rec.symbol}
+                          {isSellHigh ? '高賣成交換 U' : `行權接幣 ${rec.symbol}`}
                         </span>
                       )}
                       {rec.syncedToPortfolio && (
@@ -2687,8 +3240,14 @@ export default function DualInvestmentPanel({
                       className="flex flex-wrap items-center gap-x-3 gap-y-1 font-num"
                       style={{ color: 'var(--text-secondary)' }}
                     >
-                      <span>本金 {fmtMoney(rec.principalUsd)}</span>
-                      <span>目標買低 {formatPriceUsd(rec.symbol, rec.targetPrice)}</span>
+                      {isSellHigh ? (
+                        <span>
+                          投入 {maskValue(privacyMode, `${formatQty(rec.symbol, rec.coinQty || rec.acquiredQty)} ${rec.symbol}`)} (約 {fmtMoney(rec.principalUsd)})
+                        </span>
+                      ) : (
+                        <span>本金 {fmtMoney(rec.principalUsd)}</span>
+                      )}
+                      <span>{isSellHigh ? '目標高賣' : '目標買低'} {formatPriceUsd(rec.symbol, rec.targetPrice)}</span>
                       <span>APR {Number(rec.aprPct).toFixed(1)}%</span>
                       {isOpen && (
                         <span style={{ color: 'var(--positive)' }}>
@@ -2697,13 +3256,14 @@ export default function DualInvestmentPanel({
                       )}
                       {isInterest && (
                         <span style={{ color: 'var(--positive)' }}>
-                          實收利息 +{fmtMoney(rec.earnedInterestUsd, { decimals: 2 })}
+                          實收利息 +{isSellHigh ? maskValue(privacyMode, `${formatQty(rec.symbol, rec.earnedCoinQty || rec.acquiredQty)} ${rec.symbol}`) : fmtMoney(rec.earnedInterestUsd, { decimals: 2 })}
                         </span>
                       )}
                       {isExercised && (
                         <span style={{ color: 'var(--accent)' }}>
-                          接幣 +{maskValue(privacyMode, `${formatQty(rec.symbol, rec.acquiredQty)} ${rec.symbol}`)}{' '}
-                          @ 等效 {maskValue(privacyMode, formatPriceUsd(rec.symbol, rec.effectiveEntryPrice))}
+                          {isSellHigh
+                            ? `賣出換回 +${fmtMoney(rec.proceedsUsd || rec.principalUsd, { decimals: 2 })}`
+                            : `接幣 +${maskValue(privacyMode, `${formatQty(rec.symbol, rec.acquiredQty)} ${rec.symbol}`)} @ 等效 ${maskValue(privacyMode, formatPriceUsd(rec.symbol, rec.effectiveEntryPrice))}`}
                         </span>
                       )}
                     </div>
@@ -2724,14 +3284,14 @@ export default function DualInvestmentPanel({
                           onClick={() => handleSettleRecord(rec, 'interest')}
                           className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg font-bold cws-badge-pos hover:opacity-85"
                         >
-                          <RefreshCw className="w-3 h-3" /> 賺息續滾 USDT
+                          <RefreshCw className="w-3 h-3" /> {isSellHigh ? `賺幣息續抱 ${rec.symbol}` : '賺息續滾 USDT'}
                         </button>
                         <button
                           type="button"
                           onClick={() => handleSettleRecord(rec, 'exercised')}
                           className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg font-bold cws-badge-info hover:opacity-85"
                         >
-                          <Coins className="w-3 h-3" /> 行權接幣 {rec.symbol}
+                          <Coins className="w-3 h-3" /> {isSellHigh ? '高賣成交換 U' : `行權接幣 ${rec.symbol}`}
                         </button>
                       </>
                     )}

@@ -180,6 +180,7 @@ test('5. Vite SSR verification of WolfyWaveTab, bucket controls, degraded banner
   try {
     const wolfyMod = await vite.ssrLoadModule('/src/components/WolfyWaveTab.jsx');
     const WolfyWaveTab = wolfyMod.default;
+    const marketMod = await vite.ssrLoadModule('/src/components/MarketStructureTab.jsx');
     const appMod = await vite.ssrLoadModule('/src/App.jsx');
 
     const memStore = new Map();
@@ -216,7 +217,12 @@ test('5. Vite SSR verification of WolfyWaveTab, bucket controls, degraded banner
       assert.equal(privacyHtml.includes('我的 BTC 均價線'), false);
 
       const appHtml = renderToStaticMarkup(React.createElement(appMod.default));
-      assert.ok(appHtml.includes('狼波週期 (WWI)'));
+      assert.ok(appHtml.includes('市場總經'));
+
+      const marketHtml = renderToStaticMarkup(
+        React.createElement(marketMod.default, { prices, privacyMode: false, currencyPrefs })
+      );
+      assert.ok(marketHtml.includes('狼波週期 (WWI)'));
     } finally {
       globalThis.localStorage = prevStorage;
     }

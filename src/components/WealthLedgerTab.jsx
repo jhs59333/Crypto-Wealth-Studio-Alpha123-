@@ -71,6 +71,11 @@ const COIN_ATH_REFERENCE = {
   LINK: 52.8,
 };
 
+const WEALTH_SUB_TABS = [
+  { id: 'allocation', label: '資產總覽 & 再平衡' },
+  { id: 'ledger', label: '止盈階梯 & 交易流水' },
+];
+
 const LEDGER_FILTERS = [
   { id: 'all', label: '全部' },
   { id: 'order-fill', label: '掛單成交' },
@@ -725,6 +730,7 @@ export default function WealthLedgerTab({
   const [csvModalOpen, setCsvModalOpen] = useState(false);
 
   // Ledger filters
+  const [activeSubTab, setActiveSubTab] = useState('allocation');
   const [typeFilter, setTypeFilter] = useState('all');
   const [symbolFilter, setSymbolFilter] = useState('ALL');
   const [exchangeFilter, setExchangeFilter] = useState('ALL');
@@ -1228,6 +1234,7 @@ export default function WealthLedgerTab({
       note: sellPrefill.tranche?.label ? `止盈觸發：${sellPrefill.tranche.label}` : `分批止盈：${sym}`,
     });
     setSellFeedback(`已預填 ${sym} 止盈賣出單，確認顆數與價格後送出即可入帳。`);
+    setActiveSubTab('ledger');
     sellFormRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
     onClearSellPrefill?.();
   }, [sellPrefill]);
@@ -1424,7 +1431,36 @@ export default function WealthLedgerTab({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
+      {/* Dribbble Sub-View Segmented Header */}
+      <div className="cws-bento p-3.5 sm:px-5 flex flex-wrap items-center justify-between gap-3">
+        <div className="cws-segment-bar" role="tablist" aria-label="資產止盈切換">
+          {WEALTH_SUB_TABS.map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={activeSubTab === tab.id}
+              data-active={activeSubTab === tab.id}
+              onClick={() => setActiveSubTab(tab.id)}
+              className="cws-segment-btn"
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+        <button
+          type="button"
+          onClick={() => setCsvModalOpen(true)}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold cws-elevated hover:opacity-90"
+          style={{ color: 'var(--accent)' }}
+        >
+          <Upload className="w-3.5 h-3.5" /> CSV 對帳匯入
+        </button>
+      </div>
+
+      {/* Sub-view 1A: Cross-Ledger Summary & Net Worth Chart */}
+      <div className={activeSubTab === 'allocation' ? 'space-y-5' : 'hidden'}>
       {/* SECTION 1: 跨帳本總財富總覽 (Spot + Cash + Alpha) */}
       <section className="cws-panel rounded-2xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1666,7 +1702,10 @@ export default function WealthLedgerTab({
           privacyMode={privacyMode}
         />
       </section>
+      </div>
 
+      {/* Sub-view 2A: Take-Profit Ladder */}
+      <div className={activeSubTab === 'ledger' ? 'space-y-5' : 'hidden'}>
       {/* SECTION 3: 6 幣分批止盈階梯試算器（預設收合） */}
       <section className="cws-panel rounded-2xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -2004,7 +2043,10 @@ export default function WealthLedgerTab({
           </>
         )}
       </section>
+      </div>
 
+      {/* Sub-view 1B: 6-Coin Target Rebalance */}
+      <div className={activeSubTab === 'allocation' ? 'space-y-5' : 'hidden'}>
       {/* SECTION 4: 6 幣目標配置再平衡 */}
       <section className="cws-panel rounded-2xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2231,7 +2273,10 @@ export default function WealthLedgerTab({
           </div>
         </div>
       </section>
+      </div>
 
+      {/* Sub-view 2B: Transaction Ledger */}
+      <div className={activeSubTab === 'ledger' ? 'space-y-5' : 'hidden'}>
       {/* SECTION 5: 實盤交易流水帳本 × 賣出止盈／出入金入帳 */}
       <section className="cws-panel rounded-2xl p-4 sm:p-5 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2753,6 +2798,7 @@ export default function WealthLedgerTab({
           </div>
         )}
       </section>
+      </div>
 
       {csvModalOpen && (
         <CsvReconcileModal

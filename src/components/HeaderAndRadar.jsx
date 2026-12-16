@@ -20,6 +20,7 @@ import {
   RefreshCw,
   RotateCcw,
   ShieldCheck,
+  SlidersHorizontal,
   Sun,
   Trash2,
   X,
@@ -43,8 +44,8 @@ import {
 import { triggerTestAlphaAnnouncementAlert } from '../utils/alphaAnnouncementMonitor';
 
 const THEME_OPTIONS = [
-  { id: 'cyber', label: '柔暗護眼', icon: Moon },
-  { id: 'paper', label: '暖紙護眼', icon: Sun },
+  { id: 'cyber', label: '純黑微光', icon: Moon },
+  { id: 'paper', label: '極簡霧白', icon: Sun },
 ];
 
 const CONDITION_LABELS = {
@@ -76,7 +77,7 @@ function CorridorBar({ symbol, price, config }) {
   const hitHigh = price >= high;
 
   return (
-    <div className="cws-card rounded-xl p-3 flex flex-col gap-2">
+    <div className="cws-card rounded-2xl p-3.5 flex flex-col gap-2">
       <div className="flex items-center justify-between gap-2 text-xs">
         <div className="flex items-center gap-2">
           <span className="font-bold tracking-wide text-sm">{symbol}</span>
@@ -99,7 +100,7 @@ function CorridorBar({ symbol, price, config }) {
         )}
       </div>
 
-      <div className="relative h-2.5 rounded-full overflow-hidden" style={{ backgroundColor: 'var(--bg-input)' }}>
+      <div className="relative h-2 rounded-full overflow-hidden" style={{ backgroundColor: 'var(--bg-input)' }}>
         <div
           className="absolute inset-y-0 left-0 rounded-full transition-all duration-300"
           style={{
@@ -112,9 +113,9 @@ function CorridorBar({ symbol, price, config }) {
           }}
         />
         <div
-          className="absolute top-1/2 -translate-y-1/2 w-3 h-3 rounded-full border-2 border-white shadow transition-all duration-300"
+          className="absolute top-1/2 -translate-y-1/2 w-2.5 h-2.5 rounded-full border-2 border-white shadow transition-all duration-300"
           style={{
-            left: `calc(${clampedPct}% - 6px)`,
+            left: `calc(${clampedPct}% - 5px)`,
             backgroundColor: 'var(--accent)',
           }}
         />
@@ -136,14 +137,13 @@ export default function HeaderAndRadar({
   privacyMode,
   setPrivacyMode,
   prices,
-  streamStatus,
+  streamStatus = { mode: 'ws', label: '即時串流' },
   isPaused,
   onTogglePause,
   onReconnect,
   onResetCache,
   activeTab,
-  setActiveTab,
-  tabs,
+  tabs = [],
   syncState,
   onOpenSyncModal,
   alertConfig,
@@ -160,9 +160,9 @@ export default function HeaderAndRadar({
       return false;
     }
   });
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isAlertModalOpen, setIsAlertModalOpen] = useState(false);
   const [corridorError, setCorridorError] = useState('');
-  const [isRatePopoverOpen, setIsRatePopoverOpen] = useState(false);
   const [manualRateDraft, setManualRateDraft] = useState('');
   const [fxBusy, setFxBusy] = useState(false);
   const [alertDraft, setAlertDraft] = useState(alertConfig || {});
@@ -220,10 +220,10 @@ export default function HeaderAndRadar({
     }
   }, [openAlertModalTick]);
 
-  const btcPrice = prices.BTC?.price ?? COINS_CONFIG[0].fallbackPrice;
-  const ethPrice = prices.ETH?.price ?? COINS_CONFIG[1].fallbackPrice;
-  const btcChg = prices.BTC?.change24h ?? COINS_CONFIG[0].fallbackChange24h;
-  const ethChg = prices.ETH?.change24h ?? COINS_CONFIG[1].fallbackChange24h;
+  const btcPrice = prices?.BTC?.price ?? COINS_CONFIG[0].fallbackPrice;
+  const ethPrice = prices?.ETH?.price ?? COINS_CONFIG[1].fallbackPrice;
+  const btcChg = prices?.BTC?.change24h ?? COINS_CONFIG[0].fallbackChange24h;
+  const ethChg = prices?.ETH?.change24h ?? COINS_CONFIG[1].fallbackChange24h;
   const ethBtcRatio = btcPrice > 0 ? ethPrice / btcPrice : 0;
 
   const sortedRadarEvents = [...RADAR_EVENTS].sort(
@@ -236,6 +236,8 @@ export default function HeaderAndRadar({
 
   const isTwd = currencyPrefs?.currency === 'TWD';
   const fxRate = Number(currencyPrefs?.usdTwdRate || 32.5);
+  const activeTabObj = (Array.isArray(tabs) ? tabs : []).find((t) => t.id === activeTab);
+  const activeTabLabel = activeTabObj?.label || 'Crypto Wealth';
 
   const handleToggleCurrency = () => {
     onUpdateCurrencyPrefs?.({ currency: isTwd ? 'USD' : 'TWD' });
@@ -248,6 +250,28 @@ export default function HeaderAndRadar({
       setManualRateDraft(String(updated.usdTwdRate));
     }
     setFxBusy(false);
+  };
+
+  const toggleRadarExpanded = () => {
+    setRadarExpanded((v) => {
+      const next = !v;
+      try {
+        localStorage.setItem('cws_v17_header_radar_open', String(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const openAlertModal = () => {
+    setAlertDraft(alertConfig || {});
+    setCorridorDraft(readPortfolioState().corridorThresholds || createDefaultCorridorThresholds());
+    setCorridorError('');
+    setAlertHistory(readAlertHistory());
+    setTestAlertStatus('');
+    setIsSettingsOpen(false);
+    setIsAlertModalOpen(true);
   };
 
   const handleAddCustomRule = () => {
@@ -305,148 +329,229 @@ export default function HeaderAndRadar({
     setIsAlertModalOpen(false);
   };
 
+  const streamDotColor = isPaused
+    ? 'var(--text-muted)'
+    : streamStatus?.mode === 'ws'
+    ? 'var(--positive)'
+    : 'var(--warning)';
+
   return (
     <header
-      className="relative z-30 border-b"
-      style={{ backgroundColor: 'var(--bg-app)', borderColor: 'var(--border-subtle)' }}
+      className="sticky top-0 z-30 border-b backdrop-blur-md"
+      style={{ backgroundColor: 'var(--bg-glass)', borderColor: 'var(--border-subtle)' }}
     >
-      <div className="max-w-[1440px] mx-auto px-3 sm:px-5 pt-3 pb-2 space-y-3">
-        {/* Row 1: Brand + Controls */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
+      <div className="max-w-[1380px] mx-auto px-4 sm:px-6 lg:px-8">
+        {/* Razor-Clean Single-Row Sticky Top Bar */}
+        <div className="h-14 flex items-center justify-between gap-3">
+          {/* Left: Page Context + Live BTC/ETH Tape + Macro Countdown */}
+          <div className="flex items-center gap-3 min-w-0">
             <div
-              className="w-9 h-9 rounded-xl flex items-center justify-center font-bold shadow-sm"
-              style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)', border: '1px solid var(--border-strong)' }}
+              className="lg:hidden w-8 h-8 rounded-xl flex items-center justify-center shrink-0"
+              style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
             >
-              <ShieldCheck className="w-5 h-5" />
+              <ShieldCheck className="w-4 h-4" />
             </div>
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-base sm:text-lg font-bold tracking-tight">
-                  Crypto Wealth Studio × Alpha123
-                </h1>
-                <span
-                  className="text-xs font-semibold px-2 py-0.5 rounded-full"
-                  style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
-                >
-                  {SNAPSHOT_META.version}
-                </span>
-              </div>
-              <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                戰情基準 {SNAPSHOT_META.baselineDate} ｜ 數據同步 {SNAPSHOT_META.updatedAt} ｜ 熊市第 {SNAPSHOT_META.bearMarketDay} 天
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {/* Stream Controls */}
-            <div className="cws-card rounded-xl px-2.5 py-1.5 flex items-center gap-2 text-xs">
-              <span className="inline-flex items-center gap-1.5 font-medium">
-                <Radio
-                  className="w-3.5 h-3.5"
-                  style={{ color: isPaused ? 'var(--text-muted)' : streamStatus.mode === 'ws' ? 'var(--positive)' : 'var(--warning)' }}
-                />
-                <span>{isPaused ? '已暫停' : streamStatus.label}</span>
+            <div className="hidden lg:flex items-center gap-2 shrink-0">
+              <h1 className="text-sm font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+                {activeTabLabel}
+              </h1>
+              <span
+                className="text-[11px] font-num px-2 py-0.5 rounded-full"
+                style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-muted)' }}
+              >
+                熊市 D{SNAPSHOT_META.bearMarketDay}
               </span>
-              <div className="h-3.5 w-px" style={{ backgroundColor: 'var(--border-subtle)' }} />
-              <button
-                type="button"
-                onClick={onTogglePause}
-                title={isPaused ? '恢復串流' : '暫停串流'}
-                className="p-1 rounded hover:opacity-80 transition"
-                style={{ color: 'var(--text-secondary)' }}
-              >
-                {isPaused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
-              </button>
-              <button
-                type="button"
-                onClick={onReconnect}
-                title="重連刷新"
-                className="p-1 rounded hover:opacity-80 transition"
-                style={{ color: 'var(--text-secondary)' }}
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={onResetCache}
-                title="重設報價與本地快取"
-                className="p-1 rounded hover:opacity-80 transition"
-                style={{ color: 'var(--text-secondary)' }}
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-              </button>
             </div>
 
-            {/* Theme Switcher */}
-            <div className="cws-card rounded-xl p-1 flex items-center gap-1">
-              {THEME_OPTIONS.map((opt) => {
-                const Icon = opt.icon;
-                const active = theme === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => setTheme(opt.id)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium transition whitespace-nowrap"
-                    style={
-                      active
-                        ? { backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }
-                        : { color: 'var(--text-secondary)' }
-                    }
-                  >
-                    <Icon className="w-3.5 h-3.5" />
-                    <span>{opt.label}</span>
-                  </button>
-                );
-              })}
-            </div>
+            <div className="hidden lg:block h-4 w-px shrink-0" style={{ backgroundColor: 'var(--border-subtle)' }} />
 
-            {/* Eye-care Font Scale Toggle */}
+            {/* Compact Live Market Ticker + Expand Toggle */}
             <button
               type="button"
-              onClick={() => setFontScale?.((s) => (s === 'large' ? 'normal' : 'large'))}
-              title="切換護眼大字模式（放大整體字級 +12.5%）"
-              className="px-2.5 py-1.5 rounded-xl text-xs font-semibold border transition whitespace-nowrap"
+              onClick={toggleRadarExpanded}
+              title={radarExpanded ? '收合 6 幣報價與走廊' : '展開 6 幣報價與戰術走廊'}
+              className="inline-flex items-center gap-2 sm:gap-2.5 px-2.5 py-1 rounded-xl text-xs font-num cws-card hover:opacity-90 min-w-0"
+            >
+              <span
+                className="w-1.5 h-1.5 rounded-full shrink-0"
+                style={{ backgroundColor: streamDotColor }}
+                title={isPaused ? '串流已暫停' : streamStatus?.label}
+              />
+              <span className="truncate">
+                <strong style={{ color: 'var(--text-primary)' }}>BTC</strong>{' '}
+                <span>${btcPrice.toLocaleString('en-US', { maximumFractionDigits: 0 })}</span>{' '}
+                <span style={{ color: btcChg >= 0 ? 'var(--positive)' : 'var(--negative)' }}>
+                  {btcChg >= 0 ? '+' : ''}{Number(btcChg).toFixed(1)}%
+                </span>
+              </span>
+              <span className="hidden sm:inline opacity-40">/</span>
+              <span className="hidden sm:inline truncate">
+                <strong style={{ color: 'var(--text-primary)' }}>ETH</strong>{' '}
+                <span>${ethPrice.toLocaleString('en-US', { maximumFractionDigits: 0 })}</span>{' '}
+                <span style={{ color: ethChg >= 0 ? 'var(--positive)' : 'var(--negative)' }}>
+                  {ethChg >= 0 ? '+' : ''}{Number(ethChg).toFixed(1)}%
+                </span>
+              </span>
+              {nextRadarEvent && (
+                <>
+                  <span className="hidden xl:inline opacity-40">·</span>
+                  <span className="hidden xl:inline-flex items-center gap-1 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                    <Clock className="w-3 h-3" style={{ color: 'var(--warning)' }} />
+                    <span className="truncate max-w-[160px]">{nextRadarEvent.title}</span>
+                    <strong style={{ color: 'var(--accent)' }}>{formatCountdown(nextRadarEvent.targetIso, nowMs)}</strong>
+                  </span>
+                </>
+              )}
+              {radarExpanded ? (
+                <ChevronUp className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
+              )}
+            </button>
+          </div>
+
+          {/* Right: 3 Uncluttered Action Controls (Cloud Sync, Privacy Mask, Settings Popover) */}
+          <div className="relative flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={onOpenSyncModal}
+              title="GitHub Gist 雲端同步與備份"
+              className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-semibold border transition ${
+                syncState?.status === 'error' ? 'cws-badge-neg' : ''
+              }`}
               style={
-                fontScale === 'large'
-                  ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)', borderColor: 'var(--border-strong)' }
+                syncState?.status === 'error'
+                  ? undefined
+                  : syncState?.status === 'synced'
+                  ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)', borderColor: 'var(--pos-border)' }
                   : { backgroundColor: 'var(--bg-card)', color: 'var(--text-secondary)', borderColor: 'var(--border-subtle)' }
               }
             >
-              {fontScale === 'large' ? 'A+ 大字中' : 'A+ 護眼大字'}
+              {syncState?.status === 'syncing' ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : syncState?.status === 'error' ? (
+                <CloudOff className="w-3.5 h-3.5" />
+              ) : (
+                <Cloud className="w-3.5 h-3.5" />
+              )}
+              <span className="hidden sm:inline">{syncState?.label || '同步'}</span>
             </button>
 
-            {/* USD / TWD Toggle + Anchored Popover */}
-            <div className="relative cws-card rounded-xl p-1 flex items-center gap-1 text-xs shrink-0">
-              <button
-                type="button"
-                onClick={handleToggleCurrency}
-                title="切換資產淨值與損益顯示幣別（掛單限價維持 USDT）"
-                className="px-2.5 py-1 rounded-lg font-num font-bold transition whitespace-nowrap"
-                style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
-              >
-                {isTwd ? 'NT$ TWD' : '$ USD'}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setManualRateDraft(String(fxRate));
-                  setIsRatePopoverOpen((v) => !v);
-                }}
-                title="調整 USD/TWD 匯率或自動更新"
-                className="px-2 py-1 rounded-lg font-num text-xs hover:opacity-80 whitespace-nowrap"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                1U≈{fxRate.toFixed(2)}
-              </button>
+            <button
+              type="button"
+              onClick={() => setPrivacyMode?.((p) => !p)}
+              title={privacyMode ? '關閉外出隱私遮罩' : '開啟外出隱私遮罩'}
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-semibold border transition"
+              style={
+                privacyMode
+                  ? { backgroundColor: 'var(--warning)', color: '#1f1600', borderColor: 'var(--warning)' }
+                  : { backgroundColor: 'var(--bg-card)', color: 'var(--text-secondary)', borderColor: 'var(--border-subtle)' }
+              }
+            >
+              {privacyMode ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+              <span className="hidden md:inline">{privacyMode ? '隱私中' : '隱私'}</span>
+            </button>
 
-              {isRatePopoverOpen && (
-                <div className="fixed sm:absolute left-4 right-4 sm:left-auto sm:right-0 top-24 sm:top-full sm:mt-2 sm:w-64 cws-panel rounded-xl p-3 space-y-2 shadow-xl z-50 border" style={{ borderColor: 'var(--border-strong)' }}>
+            <button
+              type="button"
+              onClick={() => {
+                setManualRateDraft(String(fxRate));
+                setIsSettingsOpen((v) => !v);
+              }}
+              title="外觀主題、幣別匯率、串流與警報設定"
+              aria-label="開啟設定與警報選單"
+              className="relative inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-semibold border transition"
+              style={
+                isSettingsOpen
+                  ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)', borderColor: 'var(--border-strong)' }
+                  : { backgroundColor: 'var(--bg-card)', color: 'var(--text-primary)', borderColor: 'var(--border-subtle)' }
+              }
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">設定</span>
+              {alertConfig?.enabled && (
+                <span
+                  className="w-1.5 h-1.5 rounded-full"
+                  style={{ backgroundColor: 'var(--accent)' }}
+                  title="警報啟用中"
+                />
+              )}
+            </button>
+
+            {/* Unified Settings & Quick Controls Popover */}
+            {isSettingsOpen && (
+              <div
+                className="fixed sm:absolute left-4 right-4 sm:left-auto sm:right-0 top-16 sm:top-full sm:mt-2 sm:w-80 cws-bento p-4 space-y-3.5 shadow-2xl z-50 border"
+                style={{ borderColor: 'var(--border-strong)' }}
+              >
+                <div className="flex items-center justify-between pb-2 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
+                  <span className="text-xs font-bold tracking-wide">系統與顯示設定</span>
+                  <button
+                    type="button"
+                    onClick={() => setIsSettingsOpen(false)}
+                    className="p-1 rounded-lg hover:opacity-75"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                {/* Theme & Font Scale */}
+                <div className="space-y-2 text-xs">
                   <div className="flex items-center justify-between">
-                    <span className="font-bold text-xs">USD / TWD 匯率設定</span>
-                    <button type="button" onClick={() => setIsRatePopoverOpen(false)}>
-                      <X className="w-3.5 h-3.5" />
+                    <span style={{ color: 'var(--text-secondary)' }}>介面外觀</span>
+                    <div className="cws-elevated rounded-xl p-0.5 flex items-center gap-0.5">
+                      {THEME_OPTIONS.map((opt) => {
+                        const Icon = opt.icon;
+                        const active = theme === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => setTheme?.(opt.id)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold transition"
+                            style={
+                              active
+                                ? { backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }
+                                : { color: 'var(--text-secondary)' }
+                            }
+                          >
+                            <Icon className="w-3 h-3" />
+                            <span>{opt.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between">
+                    <span style={{ color: 'var(--text-secondary)' }}>字級縮放</span>
+                    <button
+                      type="button"
+                      onClick={() => setFontScale?.((s) => (s === 'large' ? 'normal' : 'large'))}
+                      className="px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition"
+                      style={
+                        fontScale === 'large'
+                          ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)', borderColor: 'var(--border-strong)' }
+                          : { backgroundColor: 'var(--bg-card)', color: 'var(--text-secondary)', borderColor: 'var(--border-subtle)' }
+                      }
+                    >
+                      {fontScale === 'large' ? 'A+ 護眼大字 (開啟)' : '標準字級 (切換大字)'}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Currency & FX Rate */}
+                <div className="cws-card rounded-xl p-3 space-y-2 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span style={{ color: 'var(--text-secondary)' }}>顯示幣別</span>
+                    <button
+                      type="button"
+                      onClick={handleToggleCurrency}
+                      className="px-2.5 py-1 rounded-lg font-num font-bold"
+                      style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+                    >
+                      {isTwd ? 'NT$ TWD' : '$ USD'} · 1U≈{fxRate.toFixed(2)}
                     </button>
                   </div>
                   <div className="flex items-center gap-1.5">
@@ -463,7 +568,6 @@ export default function HeaderAndRadar({
                         const val = Number(manualRateDraft);
                         if (Number.isFinite(val) && val > 10 && val < 100) {
                           onUpdateCurrencyPrefs?.({ usdTwdRate: Number(val.toFixed(2)), autoRate: false });
-                          setIsRatePopoverOpen(false);
                         }
                       }}
                       className="px-2.5 py-1 rounded-lg text-xs font-semibold shrink-0"
@@ -471,286 +575,173 @@ export default function HeaderAndRadar({
                     >
                       套用
                     </button>
+                    <button
+                      type="button"
+                      onClick={handleRefreshFx}
+                      disabled={fxBusy}
+                      title="自動抓最新匯率 (open.er-api)"
+                      className="p-1.5 rounded-lg cws-elevated hover:opacity-85 shrink-0"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${fxBusy ? 'animate-spin' : ''}`} />
+                    </button>
                   </div>
+                </div>
+
+                {/* Live WS Stream Controls */}
+                <div className="cws-card rounded-xl p-3 flex items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <Radio className="w-3.5 h-3.5 shrink-0" style={{ color: streamDotColor }} />
+                    <span className="truncate font-medium">
+                      {isPaused ? '已暫停串流' : streamStatus?.label}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={onTogglePause}
+                      title={isPaused ? '恢復串流' : '暫停串流'}
+                      className="p-1.5 rounded-lg cws-elevated hover:opacity-80"
+                    >
+                      {isPaused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onReconnect}
+                      title="重連刷新"
+                      className="p-1.5 rounded-lg cws-elevated hover:opacity-80"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onResetCache}
+                      title="重設報價與本地快取"
+                      className="p-1.5 rounded-lg cws-elevated hover:opacity-80"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Alerts & Radar Quick Links */}
+                <div className="grid grid-cols-2 gap-2 text-xs">
                   <button
                     type="button"
-                    onClick={handleRefreshFx}
-                    disabled={fxBusy}
-                    className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs cws-elevated hover:opacity-85"
+                    onClick={openAlertModal}
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl font-semibold border transition"
+                    style={
+                      alertConfig?.enabled
+                        ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)', borderColor: 'var(--border-strong)' }
+                        : { backgroundColor: 'var(--bg-card)', color: 'var(--text-primary)', borderColor: 'var(--border-subtle)' }
+                    }
                   >
-                    <RefreshCw className={`w-3 h-3 ${fxBusy ? 'animate-spin' : ''}`} />
-                    自動抓最新匯率 (open.er-api)
+                    {alertConfig?.enabled ? <BellRing className="w-3.5 h-3.5" /> : <Bell className="w-3.5 h-3.5" />}
+                    <span>{alertConfig?.enabled ? '警報啟用中' : '警報設定'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      toggleRadarExpanded();
+                      setIsSettingsOpen(false);
+                    }}
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl font-semibold cws-elevated"
+                  >
+                    <span>{radarExpanded ? '收合 6 幣走廊' : '展開 6 幣走廊'}</span>
                   </button>
                 </div>
-              )}
-            </div>
-
-            {/* Cloud Gist Sync */}
-            <button
-              type="button"
-              onClick={onOpenSyncModal}
-              title="設定或執行 GitHub 私人 Gist 雲端同步與本機單檔備份"
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition whitespace-nowrap ${
-                syncState?.status === 'error' ? 'cws-badge-neg' : ''
-              }`}
-              style={
-                syncState?.status === 'error'
-                  ? undefined
-                  : syncState?.status === 'synced'
-                  ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)', borderColor: 'var(--border-strong)' }
-                  : { backgroundColor: 'var(--bg-card)', color: 'var(--text-primary)', borderColor: 'var(--border-strong)' }
-              }
-            >
-              {syncState?.status === 'syncing' ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : syncState?.status === 'error' ? (
-                <CloudOff className="w-3.5 h-3.5" />
-              ) : (
-                <Cloud className="w-3.5 h-3.5" />
-              )}
-              <span>{syncState?.label || '雲端同步'}</span>
-            </button>
-
-            {/* Price & Corridor Alerts */}
-            <button
-              type="button"
-              onClick={() => {
-                setAlertDraft(alertConfig || {});
-                setCorridorDraft(readPortfolioState().corridorThresholds || createDefaultCorridorThresholds());
-                setCorridorError('');
-                setAlertHistory(readAlertHistory());
-                setTestAlertStatus('');
-                setIsAlertModalOpen(true);
-              }}
-              title="設定觸價與深水掛單警報（桌面通知 / 音效 / Webhook）"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition"
-              style={
-                alertConfig?.enabled
-                  ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)', borderColor: 'var(--border-strong)' }
-                  : { backgroundColor: 'var(--bg-card)', color: 'var(--text-primary)', borderColor: 'var(--border-strong)' }
-              }
-            >
-              {alertConfig?.enabled ? <BellRing className="w-3.5 h-3.5" /> : <Bell className="w-3.5 h-3.5" />}
-              <span>{alertConfig?.enabled ? '警報啟用中' : '價格警報'}</span>
-            </button>
-
-            {/* Privacy Mask */}
-            <button
-              type="button"
-              onClick={() => setPrivacyMode((p) => !p)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition"
-              style={
-                privacyMode
-                  ? { backgroundColor: 'var(--warning)', color: '#1f1600', borderColor: 'var(--warning)' }
-                  : { backgroundColor: 'var(--bg-card)', color: 'var(--text-primary)', borderColor: 'var(--border-strong)' }
-              }
-            >
-              {privacyMode ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-              <span>{privacyMode ? '隱私遮罩中' : '外出隱私'}</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Compact 1-Row Live Summary Bar + Toggle (All viewports, eliminates vertical bloat) */}
-        <div className="cws-card rounded-xl px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm">
-          <div className="flex flex-wrap items-center gap-3 font-num">
-            <span>
-              <strong>BTC</strong> ${btcPrice.toLocaleString('en-US', { maximumFractionDigits: 0 })}{' '}
-              <span style={{ color: btcChg >= 0 ? 'var(--positive)' : 'var(--negative)' }}>
-                {btcChg >= 0 ? '+' : ''}{Number(btcChg).toFixed(2)}%
-              </span>
-            </span>
-            <span style={{ color: 'var(--border-strong)' }}>|</span>
-            <span>
-              <strong>ETH</strong> ${ethPrice.toLocaleString('en-US', { maximumFractionDigits: 0 })}{' '}
-              <span style={{ color: ethChg >= 0 ? 'var(--positive)' : 'var(--negative)' }}>
-                {ethChg >= 0 ? '+' : ''}{Number(ethChg).toFixed(2)}%
-              </span>
-            </span>
-            <span style={{ color: 'var(--border-strong)' }}>|</span>
-            <span className="text-xs" style={{ color: 'var(--text-muted)' }}>ETH/BTC {ethBtcRatio.toFixed(4)}</span>
-            {nextRadarEvent && (
-              <>
-                <span className="hidden md:inline" style={{ color: 'var(--border-strong)' }}>|</span>
-                <span
-                  title={nextRadarEvent.note}
-                  className="hidden md:inline-flex items-center gap-1.5 text-xs"
-                  style={{ color: 'var(--text-secondary)' }}
-                >
-                  <Clock className="w-3.5 h-3.5" style={{ color: 'var(--warning)' }} />
-                  <span className="truncate max-w-[260px]">{nextRadarEvent.title}</span>
-                  <span className="font-bold" style={{ color: 'var(--accent)' }}>
-                    {formatCountdown(nextRadarEvent.targetIso, nowMs)}
-                  </span>
-                </span>
-              </>
-            )}
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              setRadarExpanded((v) => {
-                const next = !v;
-                try {
-                  localStorage.setItem('cws_v17_header_radar_open', String(next));
-                } catch {
-                  // ignore
-                }
-                return next;
-              });
-            }}
-            className="inline-flex items-center gap-1 shrink-0 text-xs font-semibold px-2.5 py-1 rounded-lg cws-elevated"
-            style={{ color: 'var(--accent)' }}
-          >
-            <span>{radarExpanded ? '收合 6 幣與走廊' : '展開 6 幣與走廊'}</span>
-            {radarExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-          </button>
-        </div>
-
-        {/* Row 2 & 3: Collapsible 6-Coin Ticker Grid + Tactical Radar */}
-        {radarExpanded && (
-        <div className="space-y-3">
-          {/* Row 2: 6-Coin Live Ticker + 24h Range Strip (Calm, zero border-strobing) */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
-            {COINS_CONFIG.map((coin) => {
-              const live = prices[coin.symbol] || {
-                price: coin.fallbackPrice,
-                change24h: coin.fallbackChange24h,
-                high24h: null,
-                low24h: null,
-                source: 'baseline',
-              };
-              const isUp = live.change24h >= 0;
-              const hasRange =
-                Number.isFinite(live.high24h) &&
-                Number.isFinite(live.low24h) &&
-                live.high24h > live.low24h;
-              const rangePct = hasRange
-                ? Math.max(0, Math.min(100, ((live.price - live.low24h) / (live.high24h - live.low24h)) * 100))
-                : null;
-
-              return (
-                <div
-                  key={coin.symbol}
-                  className="cws-card rounded-xl px-3 py-2.5 flex flex-col gap-1.5"
-                >
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <div className="flex items-center gap-1.5">
-                        <span className="font-bold text-xs">{coin.symbol}</span>
-                        <span
-                          className="text-[11px] px-1.5 py-0.2 rounded font-medium"
-                          style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-muted)' }}
-                        >
-                          {coin.exchange}
-                        </span>
-                      </div>
-                      <div className="font-num font-bold text-sm mt-0.5">
-                        ${live.price.toLocaleString('en-US', {
-                          minimumFractionDigits: coin.decimals,
-                          maximumFractionDigits: coin.decimals,
-                        })}
-                      </div>
-                    </div>
-                    <div className="text-right">
-                      <div
-                        className="font-num text-xs font-semibold"
-                        style={{ color: isUp ? 'var(--positive)' : 'var(--negative)' }}
-                      >
-                        {isUp ? '+' : ''}
-                        {Number(live.change24h).toFixed(2)}%
-                      </div>
-                      <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                        {coin.symbol === 'ETH'
-                          ? `Ratio ${ethBtcRatio.toFixed(4)}`
-                          : coin.group}
-                      </div>
-                    </div>
-                  </div>
-                  {hasRange && (
-                    <div className="space-y-0.5">
-                      <div className="relative h-1 rounded-full overflow-hidden" style={{ backgroundColor: 'var(--bg-input)' }}>
-                        <div
-                          className="absolute top-0 bottom-0 left-0 rounded-full"
-                          style={{ width: `${rangePct}%`, backgroundColor: 'var(--accent)' }}
-                        />
-                      </div>
-                      <div className="flex justify-between font-num text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                        <span>L ${live.low24h.toLocaleString('en-US', { maximumFractionDigits: coin.decimals })}</span>
-                        <span>H ${live.high24h.toLocaleString('en-US', { maximumFractionDigits: coin.decimals })}</span>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-
-          {/* Row 3: Next Catalyst Strip + Bidirectional Alert Corridors */}
-          <div className="space-y-2.5">
-            {nextRadarEvent && (
-              <div
-                title={nextRadarEvent.note}
-                className="cws-panel rounded-xl px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
-              >
-                <div className="flex items-center gap-2 min-w-0">
-                  <Clock className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--warning)' }} />
-                  <span className="text-xs font-semibold px-1.5 py-0.5 rounded shrink-0 cws-badge-warn">
-                    {nextRadarEvent.level}
-                  </span>
-                  <span className="font-medium truncate">{nextRadarEvent.title}</span>
-                </div>
-                <span
-                  className="font-num font-bold shrink-0"
-                  style={{
-                    color:
-                      formatCountdown(nextRadarEvent.targetIso, nowMs) === '進行中'
-                        ? 'var(--positive)'
-                        : 'var(--accent)',
-                  }}
-                >
-                  {formatCountdown(nextRadarEvent.targetIso, nowMs)}
-                </span>
               </div>
             )}
+          </div>
+        </div>
+
+        {/* Collapsible 6-Coin Live Ticker + Bidirectional Corridors Drawer */}
+        {radarExpanded && (
+          <div className="pb-4 pt-1 space-y-3 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 pt-2">
+              {COINS_CONFIG.map((coin) => {
+                const live = prices?.[coin.symbol] || {
+                  price: coin.fallbackPrice,
+                  change24h: coin.fallbackChange24h,
+                  high24h: null,
+                  low24h: null,
+                  source: 'baseline',
+                };
+                const isUp = live.change24h >= 0;
+                const hasRange =
+                  Number.isFinite(live.high24h) &&
+                  Number.isFinite(live.low24h) &&
+                  live.high24h > live.low24h;
+                const rangePct = hasRange
+                  ? Math.max(0, Math.min(100, ((live.price - live.low24h) / (live.high24h - live.low24h)) * 100))
+                  : null;
+
+                return (
+                  <div
+                    key={coin.symbol}
+                    className="cws-card rounded-2xl px-3 py-2.5 flex flex-col gap-1.5"
+                  >
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-bold text-xs">{coin.symbol}</span>
+                          <span
+                            className="text-[10px] px-1.5 py-0.2 rounded font-medium"
+                            style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-muted)' }}
+                          >
+                            {coin.exchange}
+                          </span>
+                        </div>
+                        <div className="font-num font-bold text-sm mt-0.5">
+                          ${live.price.toLocaleString('en-US', {
+                            minimumFractionDigits: coin.decimals,
+                            maximumFractionDigits: coin.decimals,
+                          })}
+                        </div>
+                      </div>
+                      <div className="text-right">
+                        <div
+                          className="font-num text-xs font-semibold"
+                          style={{ color: isUp ? 'var(--positive)' : 'var(--negative)' }}
+                        >
+                          {isUp ? '+' : ''}
+                          {Number(live.change24h).toFixed(2)}%
+                        </div>
+                        <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                          {coin.symbol === 'ETH' ? `Ratio ${ethBtcRatio.toFixed(4)}` : coin.group}
+                        </div>
+                      </div>
+                    </div>
+                    {hasRange && (
+                      <div className="space-y-0.5">
+                        <div className="relative h-1 rounded-full overflow-hidden" style={{ backgroundColor: 'var(--bg-input)' }}>
+                          <div
+                            className="absolute top-0 bottom-0 left-0 rounded-full"
+                            style={{ width: `${rangePct}%`, backgroundColor: 'var(--accent)' }}
+                          />
+                        </div>
+                        <div className="flex justify-between font-num text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                          <span>L ${live.low24h.toLocaleString('en-US', { maximumFractionDigits: coin.decimals })}</span>
+                          <span>H ${live.high24h.toLocaleString('en-US', { maximumFractionDigits: coin.decimals })}</span>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
               <CorridorBar symbol="BTC" price={btcPrice} config={portfolioMeta.corridorThresholds.BTC} />
               <CorridorBar symbol="ETH" price={ethPrice} config={portfolioMeta.corridorThresholds.ETH} />
             </div>
           </div>
-        </div>
         )}
-
-        {/* Row 4: Main Tabs */}
-        <nav className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-          {tabs.map((tab) => {
-            const Icon = tab.icon;
-            const active = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setActiveTab(tab.id)}
-                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold whitespace-nowrap transition"
-                style={
-                  active
-                    ? { backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }
-                    : { backgroundColor: 'var(--bg-card)', color: 'var(--text-secondary)', border: '1px solid var(--border-subtle)' }
-                }
-              >
-                {Icon && <Icon className="w-4 h-4" />}
-                <span>{tab.label}</span>
-              </button>
-            );
-          })}
-        </nav>
       </div>
 
       {/* Price, Custom Rules & Corridor Alert Settings Modal */}
       {isAlertModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-3 sm:p-4 backdrop-blur-sm">
-          <div className="cws-panel rounded-2xl w-full max-w-xl max-h-[90vh] overflow-y-auto p-5 space-y-4 shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3 sm:p-4 backdrop-blur-sm">
+          <div className="cws-bento w-full max-w-xl max-h-[90vh] overflow-y-auto p-5 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between pb-2 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
               <h3 className="text-base font-bold flex items-center gap-2">
                 <BellRing className="w-4 h-4" style={{ color: 'var(--accent)' }} />
@@ -850,10 +841,9 @@ export default function HeaderAndRadar({
                 </div>
               </div>
 
-              {/* Binance Alpha Airdrop Official Announcement Alerts */}
               <div
                 className="cws-card rounded-xl p-3 space-y-2 border"
-                style={{ borderColor: 'rgba(16, 185, 129, 0.35)' }}
+                style={{ borderColor: 'var(--pos-border)' }}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="font-bold flex items-center gap-1.5" style={{ color: 'var(--positive)' }}>
@@ -928,7 +918,6 @@ export default function HeaderAndRadar({
                 </div>
               </div>
 
-              {/* Corridor Threshold Calibration */}
               <div className="cws-card rounded-xl p-3 space-y-2">
                 <div className="font-bold">BTC / ETH 戰術走廊門檻微調 (USDT)</div>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
@@ -984,7 +973,6 @@ export default function HeaderAndRadar({
                 )}
               </div>
 
-              {/* Custom 6-Coin Alert Rules */}
               <div className="cws-card rounded-xl p-3 space-y-2">
                 <div className="font-bold">自訂 6 幣價格／24h 波動規則</div>
                 <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
@@ -1055,7 +1043,6 @@ export default function HeaderAndRadar({
                 )}
               </div>
 
-              {/* Recent Trigger History */}
               <div className="cws-card rounded-xl p-3 space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="font-bold">最近觸發紀錄 ({alertHistory.length})</span>

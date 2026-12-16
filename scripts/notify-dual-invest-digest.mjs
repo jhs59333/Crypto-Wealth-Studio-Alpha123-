@@ -136,6 +136,7 @@ export async function fetchBinanceDualMarketData({
   fetchImpl = fetch,
   skipNetwork = false,
   timeoutMs = 4500,
+  nowMs = Date.now(),
 } = {}) {
   const baselinePrices = buildBaselinePrices();
   if (skipNetwork) {
@@ -153,10 +154,11 @@ export async function fetchBinanceDualMarketData({
 
   for (const sym of ['BTC', 'ETH']) {
     const pair = `${sym}USDT`;
-    const [tickerJson, klines1hJson, klines4hJson] = await Promise.all([
+    const [tickerJson, klines1hJson, klines4hJson, klines1dJson] = await Promise.all([
       fetchJsonWithHosts(`/ticker/24hr?symbol=${pair}`, fetchImpl, timeoutMs),
-      fetchJsonWithHosts(`/klines?symbol=${pair}&interval=1h&limit=48`, fetchImpl, timeoutMs),
-      fetchJsonWithHosts(`/klines?symbol=${pair}&interval=4h&limit=42`, fetchImpl, timeoutMs),
+      fetchJsonWithHosts(`/klines?symbol=${pair}&interval=1h&limit=72`, fetchImpl, timeoutMs),
+      fetchJsonWithHosts(`/klines?symbol=${pair}&interval=4h&limit=60`, fetchImpl, timeoutMs),
+      fetchJsonWithHosts(`/klines?symbol=${pair}&interval=1d&limit=30`, fetchImpl, timeoutMs),
     ]);
 
     const lastPrice = Number(tickerJson?.lastPrice);
@@ -166,6 +168,7 @@ export async function fetchBinanceDualMarketData({
 
     const k1h = parseBinanceKlines(klines1hJson);
     const k4h = parseBinanceKlines(klines4hJson);
+    const k1d = parseBinanceKlines(klines1dJson);
 
     const hasValidTicker = Number.isFinite(lastPrice) && lastPrice > 0;
     const fallbackPrice = baselinePrices[sym].price;
@@ -175,7 +178,7 @@ export async function fetchBinanceDualMarketData({
       ? k1h[k1h.length - 1].close
       : fallbackPrice;
 
-    if (hasValidTicker || k1h.length > 0 || k4h.length > 0) {
+    if (hasValidTicker || k1h.length > 0 || k4h.length > 0 || k1d.length > 0) {
       liveCount += 1;
       const tickerObj = {
         price: spot,
@@ -186,9 +189,10 @@ export async function fetchBinanceDualMarketData({
       };
       prices[sym] = tickerObj;
       marketSignals[sym] = computeDualMarketSignals(
-        { '1H': k1h, '4H': k4h },
+        { '1H': k1h, '4H': k4h, '1D': k1d },
         tickerObj,
-        sym
+        sym,
+        { nowMs }
       );
     }
   }
@@ -277,15 +281,26 @@ export function buildDualInvestDigestMessage({
         ? `建議投入 $${Number(coin.principalUsd).toFixed(2)} U`
         : `觀望 (${coin.skipReason || '未達下單條件'})`;
 
+    const trend = coin.trend16h;
+    const trendTag = trend ? `｜16:00趨勢 ${trend.shortLabel}(${trend.trendScore >= 0 ? '+' : ''}${trend.trendScore})` : '';
+    const shNear = coin.sellHighPlan?.canExecute && coin.sellHighPlan?.near?.strikePrice
+      ? `｜高賣可開 ${fmtStrike(sym, coin.sellHighPlan.near.strikePrice)}`
+      : '';
+
     strikes[sym] = { spot, nearStrike, deepStrike, tick };
     coinBlocks.push(
-      `• ${sym} 現價 ${fmtUsd(sym, spot)} (${chgStr})｜近防 ${fmtStrike(sym, nearStrike)} (-${nearDiscPct}%) / 深防 ${fmtStrike(sym, deepStrike)} (-${deepDiscPct}%) [Tick $${tick}]｜${allocStr}`
+      `• ${sym} 現價 ${fmtUsd(sym, spot)} (${chgStr})${trendTag}｜近防 ${fmtStrike(sym, nearStrike)} (-${nearDiscPct}%) / 深防 ${fmtStrike(sym, deepStrike)} (-${deepDiscPct}%) [Tick $${tick}]｜${allocStr}${shNear}`
     );
   }
+
+  const trendSummaryLine = decision?.marketTrend16h?.summaryText
+    ? `📈 16:00→16:00 趨勢判讀：${decision.marketTrend16h.summaryText}`
+    : '';
 
   const lines = [
     `⏰ 窗口：${windowLabel}｜結算節點：${settlementLabel}（15:30–16:00 CST 30m TWAP）`,
     `🛡️ 倉位紀律：${macroLine}`,
+    ...(trendSummaryLine ? [trendSummaryLine] : []),
     ...coinBlocks,
     `📡 行情來源：${priceSource === 'binance_rest' ? 'Binance REST 即時' : priceSource === 'mixed' ? '部分即時＋快照備援' : 'COINS_CONFIG 快照備援'}`,
   ];
@@ -427,6 +442,7 @@ export async function runDualDigest({
       : fetchBinanceDualMarketData({
           fetchImpl,
           skipNetwork: shouldSkipNetwork,
+          nowMs: safeNow,
         }),
     shouldFetchGist
       ? fetchDigestGistLedger({

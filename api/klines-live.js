@@ -194,11 +194,11 @@ function parseSettlementWindow(settlementDate) {
 
 async function handleDualMode(req, res, isForce) {
   const specs = [
-    { symbol: 'BTC', bar: '1H', limit: 48 },
-    { symbol: 'BTC', bar: '4H', limit: 42 },
+    { symbol: 'BTC', bar: '1H', limit: 72 },
+    { symbol: 'BTC', bar: '4H', limit: 60 },
     { symbol: 'BTC', bar: '1D', limit: 30 },
-    { symbol: 'ETH', bar: '1H', limit: 48 },
-    { symbol: 'ETH', bar: '4H', limit: 42 },
+    { symbol: 'ETH', bar: '1H', limit: 72 },
+    { symbol: 'ETH', bar: '4H', limit: 60 },
     { symbol: 'ETH', bar: '1D', limit: 30 },
   ];
 

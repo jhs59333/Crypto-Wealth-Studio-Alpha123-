@@ -157,6 +157,25 @@ export function ensureBuyLowStrike(candidateVal, spot, tick, sym = 'BTC') {
   return strike;
 }
 
+export function ensureSellHighStrike(candidateVal, spot, tick, sym = 'BTC') {
+  const safeSpot = Number(spot);
+  const t = Number(tick) || getTickSize(sym);
+  if (!Number.isFinite(safeSpot) || safeSpot <= 0) {
+    return ceilToTick(candidateVal, t);
+  }
+  let strike = ceilToTick(candidateVal, t);
+  if (strike <= safeSpot) {
+    strike = ceilToTick(safeSpot + 0.0001, t);
+  }
+  if (strike <= safeSpot) {
+    strike = ceilToTick(safeSpot * 1.01, t);
+  }
+  if (strike <= safeSpot) {
+    return roundPrice(sym, safeSpot * 1.01);
+  }
+  return strike;
+}
+
 export function formatDurationHms(diffMs) {
   const safe = Math.max(0, Math.floor(diffMs / 1000));
   const h = Math.floor(safe / 3600);
@@ -473,6 +492,44 @@ export function computeMinFairApr({
 }
 
 /**
+ * Computes minimum fair APR (`minFairApr`) compensating upside assignment risk of a 1D Sell-High covered call.
+ */
+export function computeSellHighMinFairApr({
+  spot,
+  strikePrice,
+  sigmaEffPct,
+  tauDays = 1,
+  lambdaCall = 1.2,
+} = {}) {
+  const s = Number(spot);
+  const k = Number(strikePrice);
+  const sigmaEff = Number(sigmaEffPct);
+  const tau = clamp(tauDays, 0.5, 1.75);
+  const lambda = Number.isFinite(Number(lambdaCall)) && Number(lambdaCall) > 0 ? Number(lambdaCall) : 1.2;
+
+  if (!Number.isFinite(s) || s <= 0 || !Number.isFinite(k) || k <= s) {
+    return { minFairAprPct: 0, impliedExerciseProbPct: 0, sigma1dPct: 0, zScore: 0 };
+  }
+
+  const sigma1dPct = Math.max(0.8, (Number.isFinite(sigmaEff) && sigmaEff > 0 ? sigmaEff : 3.0) * 0.8);
+  const sigma1d = sigma1dPct / 100;
+  const volTau = sigma1d * Math.sqrt(tau);
+  const d = (k - s) / s;
+  const z = d / volTau;
+  const pdf = Math.exp(-0.5 * z * z) / Math.sqrt(2 * Math.PI);
+  const pExercise = normalCdf(-z);
+  const yFair = Math.max(0, volTau * pdf - d * pExercise);
+  const minFairAprPct = round2(Math.max(5, lambda * yFair * (DAYS_PER_YEAR / tau) * 100));
+
+  return {
+    minFairAprPct,
+    impliedExerciseProbPct: round2(pExercise * 100),
+    sigma1dPct: round2(sigma1dPct),
+    zScore: round2(z),
+  };
+}
+
+/**
  * Evaluates whether Binance's offered APR justifies locking liquidity & 15:30–16:00 TWAP risk.
  */
 export function evaluateAprEdge({
@@ -604,6 +661,7 @@ export function getOpenDualInvestSummary(openRecords = [], nowMs = Date.now()) {
   const list = Array.isArray(openRecords) ? openRecords.filter((r) => r && r.outcome === 'open') : [];
   let openLockedUsd = 0;
   const openPotentialQtyBySym = { BTC: 0, ETH: 0 };
+  const openSellHighQtyBySym = { BTC: 0, ETH: 0 };
   const dueRecords = [];
 
   for (const r of list) {
@@ -621,12 +679,22 @@ export function getOpenDualInvestSummary(openRecords = [], nowMs = Date.now()) {
             : 0;
         openPotentialQtyBySym[sym] += qty;
       }
+    } else if (sym === 'BTC' || sym === 'ETH') {
+      const shQty =
+        Number(r.coinQty) > 0
+          ? Number(r.coinQty)
+          : Number(r.acquiredQty) > 0
+          ? Number(r.acquiredQty)
+          : r.targetPrice > 0
+          ? p / Number(r.targetPrice)
+          : 0;
+      openSellHighQtyBySym[sym] += shQty;
     }
 
     const settleMs = parseSettlementTimeMs(r.settlementTime, r.dateKey);
     if (Number.isFinite(settleMs) && safeNow >= settleMs) {
       const settlementDate = new Date(settleMs + CST_OFFSET_MS).toISOString().slice(0, 10);
-      dueRecords.push({ id: r.id, symbol: sym, settlementDate, settleMs });
+      dueRecords.push({ id: r.id, symbol: sym, side: isSellHigh ? 'sell_high' : 'buy_low', settlementDate, settleMs });
     }
   }
 
@@ -636,6 +704,10 @@ export function getOpenDualInvestSummary(openRecords = [], nowMs = Date.now()) {
     openPotentialQtyBySym: {
       BTC: Number(openPotentialQtyBySym.BTC.toFixed(8)),
       ETH: Number(openPotentialQtyBySym.ETH.toFixed(8)),
+    },
+    openSellHighQtyBySym: {
+      BTC: Number(openSellHighQtyBySym.BTC.toFixed(8)),
+      ETH: Number(openSellHighQtyBySym.ETH.toFixed(8)),
     },
     dueRecords,
     dueNowCount: dueRecords.length,
@@ -744,11 +816,27 @@ export function evaluateTwapSettlement(record, twapData) {
   }
   const twapPrice = Number(twapData.twapPrice);
   const strike = Number(record.targetPrice || 0);
-  const suggestedOutcome = twapPrice <= strike ? 'exercised' : 'interest';
+  const isSellHigh = String(record.side || '').trim().toLowerCase() === 'sell_high';
+  const suggestedOutcome = isSellHigh
+    ? twapPrice >= strike
+      ? 'exercised'
+      : 'interest'
+    : twapPrice <= strike
+    ? 'exercised'
+    : 'interest';
   const diffPct = strike > 0 ? round2(((twapPrice - strike) / strike) * 100) : 0;
+  const label = isSellHigh
+    ? suggestedOutcome === 'exercised'
+      ? `15:30–16:00 均價 ${fmtUsdText(record.symbol, twapPrice)} ≥ 高賣價（預判已成交換回 USDT）`
+      : `15:30–16:00 均價 ${fmtUsdText(record.symbol, twapPrice)} < 高賣價（預判未行權賺幣息）`
+    : suggestedOutcome === 'exercised'
+    ? `15:30–16:00 均價 ${fmtUsdText(record.symbol, twapPrice)} ≤ 目標價（預判已行權接幣）`
+    : `15:30–16:00 均價 ${fmtUsdText(record.symbol, twapPrice)} > 目標價（預判未行權賺息）`;
+
   return {
     recordId: record.id,
     symbol: record.symbol,
+    side: isSellHigh ? 'sell_high' : 'buy_low',
     settlementDate: twapData.settlementDate,
     twapPrice,
     minPrice: Number(twapData.minPrice || twapPrice),
@@ -757,10 +845,7 @@ export function evaluateTwapSettlement(record, twapData) {
     provider: twapData.provider || 'Public',
     suggestedOutcome,
     diffPct,
-    label:
-      suggestedOutcome === 'exercised'
-        ? `15:30–16:00 均價 ${fmtUsdText(record.symbol, twapPrice)} ≤ 目標價（預判已行權接幣）`
-        : `15:30–16:00 均價 ${fmtUsdText(record.symbol, twapPrice)} > 目標價（預判未行權賺息）`,
+    label,
   };
 }
 
@@ -853,6 +938,287 @@ function resolveWickAwareStrike({ spot, targetDiscountFrac, sym, low7d, deepLine
   return ensureBuyLowStrike(candidate, spot, tick, sym);
 }
 
+export const TREND_REGIME_META = {
+  bear_breakdown: {
+    id: 'bear_breakdown',
+    label: '空頭破底加速',
+    shortLabel: '強偏空',
+    tone: 'negative',
+    trendDiscountMult: 1.2,
+    recommendedSide: 'wait_or_deep',
+    strategyHint: '嚴防插針續跌：若觸發熔斷則 0% 觀望，否則強制放大折扣 ×1.20 退守深防/極端深水',
+  },
+  bear_drift: {
+    id: 'bear_drift',
+    label: '弱勢陰跌偏空',
+    shortLabel: '偏空震盪',
+    tone: 'warning',
+    trendDiscountMult: 1.12,
+    recommendedSide: 'buy_low_defensive',
+    strategyHint: '反彈無力易慢跌：買低折扣拓寬 ×1.12，拉大安全墊並減少近防曝險',
+  },
+  range_neutral: {
+    id: 'range_neutral',
+    label: '區間箱體震盪',
+    shortLabel: '中性箱體',
+    tone: 'info',
+    trendDiscountMult: 1.0,
+    recommendedSide: 'dual_range_harvest',
+    strategyHint: '雙幣最佳收息環境：維持動態 40/60 分層收息，靜待明日 16:00 TWAP 結算',
+  },
+  bull_rebound: {
+    id: 'bull_rebound',
+    label: '反彈修復偏多',
+    shortLabel: '偏多結構',
+    tone: 'positive',
+    trendDiscountMult: 1.0,
+    recommendedSide: 'buy_low_or_sell_high',
+    strategyHint: '買低未行權賺息勝率高；若現價站上均價安全線，建議同步評估 Sell-High 高賣收息',
+  },
+};
+
+const STRUCTURE_4H_LABELS = {
+  hh_hl: 'HH+HL 多頭階梯',
+  lh_ll: 'LH+LL 空頭階梯',
+  compression: '收斂三角蓄勢',
+  expansion: '寬幅震盪掃盤',
+  mixed: '區間拉鋸',
+  unknown: '結構資料載入中',
+};
+
+/**
+ * Automated Daily 16:00 CST → Next 16:00 CST Trend Classifier for BTC & ETH.
+ * Combines 4H swing structure & EMA trend, 1H/since-16:00 CST cycle momentum,
+ * 24H/7D range positioning, live perpetual funding/L-S sentiment, and macro/knife risk.
+ */
+export function evaluateCycle16hTrend({
+  sym = 'BTC',
+  spot = 0,
+  change24h = 0,
+  signal = {},
+  slot = null,
+  macroStatus = null,
+  fundingRatePct = null,
+  longShortRatio = null,
+  knifeStatus = null,
+  btcTrend = null,
+} = {}) {
+  const s = String(sym || 'BTC').toUpperCase();
+  const safeSpot = Math.max(0, Number(spot) || Number(signal?.spot) || 0);
+  const resolvedSlot = slot || getDailySettlementSlot(Date.now());
+  const chg24 = Number.isFinite(Number(change24h)) ? Number(change24h) : 0;
+
+  // 1. 4H Trend & Swing Structure [-35, +35]
+  let score4h = 0;
+  const ema4hSpread = Number(signal?.ema4h?.spreadPct);
+  const ema4hSlope = Number(signal?.ema4h?.slopePct);
+  const rsi4h = Number(signal?.rsi4h);
+  const structure4h = signal?.structure4h || 'unknown';
+  if (Number.isFinite(ema4hSpread)) score4h += clamp(ema4hSpread * 6, -15, 15);
+  if (Number.isFinite(ema4hSlope)) score4h += clamp(ema4hSlope * 8, -8, 8);
+  if (structure4h === 'hh_hl') score4h += 8;
+  else if (structure4h === 'lh_ll') score4h -= 8;
+  if (Number.isFinite(rsi4h)) score4h += clamp((rsi4h - 50) * 0.25, -4, 4);
+  score4h = round2(clamp(score4h, -35, 35));
+
+  // 2. 1H Momentum & Since-16:00 CST Cycle Drift [-25, +25]
+  let score1h = 0;
+  const ema1hSpread = Number(signal?.ema1h?.spreadPct);
+  const since16hReturnPct = signal?.cycle16h?.since16hReturnPct;
+  const prevCycleReturnPct = signal?.cycle16h?.prevCycleReturnPct;
+  const since16hPosition = signal?.cycle16h?.since16hPosition;
+  const change1hPct = signal?.change1hPct;
+  const rsi1h = Number(signal?.rsi1h);
+  if (Number.isFinite(ema1hSpread)) score1h += clamp(ema1hSpread * 6, -10, 10);
+  if (Number.isFinite(since16hReturnPct)) {
+    const returnPart = clamp(since16hReturnPct * 2.5, -8, 8);
+    // Right after 16:00 CST rollover when since16hReturnPct is near zero, softly blend prior 16:00->16:00 cycle carry
+    const carryPart =
+      Math.abs(since16hReturnPct) < 0.2 && Number.isFinite(prevCycleReturnPct)
+        ? clamp(prevCycleReturnPct * 0.6, -2.5, 2.5)
+        : 0;
+    score1h += clamp(returnPart + carryPart, -8, 8);
+  }
+  if (Number.isFinite(since16hPosition)) {
+    score1h += clamp((since16hPosition - 0.5) * 4, -2, 2);
+  }
+  if (Number.isFinite(change1hPct)) score1h += clamp(change1hPct * 2.5, -4, 4);
+  if (Number.isFinite(rsi1h)) score1h += clamp((rsi1h - 50) * 0.15, -3, 3);
+  score1h = round2(clamp(score1h, -25, 25));
+
+  // 3. 24H / 7D Range & Position [-20, +20]
+  let scoreRange = 0;
+  scoreRange += clamp(chg24 * 2.2, -12, 12);
+  if (Number.isFinite(signal?.position24h)) {
+    scoreRange += clamp((signal.position24h - 0.5) * 10, -5, 5);
+  }
+  if (Number.isFinite(signal?.rangePosition7d)) {
+    scoreRange += clamp((signal.rangePosition7d - 0.5) * 6, -3, 3);
+  }
+  scoreRange = round2(clamp(scoreRange, -20, 20));
+
+  // 4. Derivatives Sentiment [-10, +10]
+  let scoreDeriv = 0;
+  const fr = fundingRatePct === null || fundingRatePct === undefined || fundingRatePct === '' ? NaN : Number(fundingRatePct);
+  const lsr = longShortRatio === null || longShortRatio === undefined || longShortRatio === '' ? NaN : Number(longShortRatio);
+  if (Number.isFinite(fr)) {
+    if (fr <= -0.015) scoreDeriv += 7;
+    else if (fr < 0) scoreDeriv += 4;
+    else if (fr >= 0.03) scoreDeriv -= 8;
+    else if (fr >= 0.015) scoreDeriv -= 3;
+  }
+  if (Number.isFinite(lsr) && lsr > 0) {
+    if (lsr >= 2.2) scoreDeriv -= 2;
+    else if (lsr <= 0.85) scoreDeriv += 2;
+  }
+  scoreDeriv = round2(clamp(scoreDeriv, -10, 10));
+
+  // 5. Risk & Contagion Penalty [-25, 0]
+  let scoreRisk = 0;
+  if (knifeStatus?.triggered) scoreRisk -= 20;
+  if (macroStatus?.currentRoundTier1) scoreRisk -= 10;
+  else if (macroStatus?.currentRoundTier2 || macroStatus?.nextRoundWarning) scoreRisk -= 4;
+  if (s === 'ETH' && btcTrend && btcTrend.regimeId === 'bear_breakdown') {
+    scoreRisk -= 10;
+  }
+  scoreRisk = round2(clamp(scoreRisk, -25, 0));
+
+  const trendScore = Math.round(clamp(score4h + score1h + scoreRange + scoreDeriv + scoreRisk, -100, 100));
+
+  let regimeId = 'range_neutral';
+  if (knifeStatus?.triggered || trendScore <= -38) {
+    regimeId = 'bear_breakdown';
+  } else if (trendScore <= -14) {
+    regimeId = 'bear_drift';
+  } else if (trendScore >= 18) {
+    regimeId = 'bull_rebound';
+  }
+
+  const meta = TREND_REGIME_META[regimeId] || TREND_REGIME_META.range_neutral;
+
+  const sigmaEff = Number(signal?.sigmaEffPct) > 0 ? Number(signal.sigmaEffPct) : s === 'ETH' ? 4.2 : 3.0;
+  const sigma1dFrac = Math.max(0.01, (sigmaEff * 0.85) / 100);
+  const sqrtTau = Math.sqrt(clamp(resolvedSlot?.tauDays || 1, 0.5, 1.75));
+  const driftFrac = clamp((trendScore / 100) * 0.45 * sigma1dFrac * sqrtTau, -0.04, 0.04);
+
+  const expectedMidPrice = safeSpot > 0 ? roundPrice(s, safeSpot * (1 + driftFrac)) : 0;
+  const bandLow = safeSpot > 0 ? roundPrice(s, safeSpot * (1 + driftFrac - sigma1dFrac * sqrtTau)) : 0;
+  const bandHigh = safeSpot > 0 ? roundPrice(s, safeSpot * (1 + driftFrac + sigma1dFrac * sqrtTau)) : 0;
+  const expectedBiasPct = round2(driftFrac * 100);
+
+  const signalQuality = signal?.signalQuality || 'fallback';
+  const baseConf = signalQuality === 'full_klines' ? 68 : signalQuality === 'ticker_only' ? 46 : 32;
+  const sign4h = Math.sign(score4h);
+  const sign1h = Math.sign(score1h);
+  const signRange = Math.sign(scoreRange);
+  const alignedCount =
+    sign4h !== 0 && sign4h === sign1h && sign1h === signRange
+      ? 14
+      : sign4h !== 0 && sign1h !== 0 && sign4h !== sign1h
+      ? -10
+      : 4;
+  const confidencePct = Math.round(clamp(baseConf + alignedCount + Math.abs(trendScore) * 0.12, 25, 92));
+
+  const factors = [];
+  if (Number.isFinite(since16hReturnPct)) {
+    factors.push(`自 16:00 CST 起 ${since16hReturnPct >= 0 ? '+' : ''}${since16hReturnPct.toFixed(2)}%`);
+  }
+  if (structure4h !== 'unknown') {
+    const ema4hTxt = Number.isFinite(ema4hSpread)
+      ? ` · EMA9/21 ${ema4hSpread >= 0 ? '+' : ''}${ema4hSpread.toFixed(2)}%`
+      : '';
+    factors.push(`4H ${STRUCTURE_4H_LABELS[structure4h] || structure4h}${ema4hTxt}`);
+  } else {
+    factors.push(`24H 漲跌 ${chg24 >= 0 ? '+' : ''}${chg24.toFixed(2)}%`);
+  }
+  if (Number.isFinite(signal?.position24h)) {
+    factors.push(`24H 區間位置 ${(signal.position24h * 100).toFixed(0)}%`);
+  }
+  if (Number.isFinite(fr)) {
+    factors.push(`永續費率 ${fr >= 0 ? '+' : ''}${fr.toFixed(4)}%`);
+  }
+  if (knifeStatus?.triggered) {
+    factors.push('急跌接飛刀熔斷生效中');
+  } else if (macroStatus?.currentRoundTier1) {
+    factors.push(`本輪跨 Tier-1「${macroStatus.currentRoundTier1.title}」`);
+  } else if (macroStatus?.currentRoundTier2) {
+    factors.push(`本輪跨 Tier-2「${macroStatus.currentRoundTier2.title}」`);
+  }
+
+  const outlookText =
+    safeSpot > 0
+      ? `預判至明日 16:00 CST 趨勢為「${meta.label}」（信心 ${confidencePct}%），預期波動落點 ${fmtUsdText(s, bandLow)} – ${fmtUsdText(s, bandHigh)}`
+      : `預判至明日 16:00 CST 趨勢為「${meta.label}」`;
+
+  return {
+    symbol: s,
+    regimeId,
+    label: meta.label,
+    shortLabel: meta.shortLabel,
+    tone: meta.tone,
+    trendScore,
+    confidencePct,
+    trendDiscountMult: meta.trendDiscountMult,
+    recommendedSide: meta.recommendedSide,
+    strategyHint: meta.strategyHint,
+    outlookText,
+    dataQuality: signalQuality,
+    anchor16hPrice: signal?.cycle16h?.anchor16hPrice ?? null,
+    since16hReturnPct: since16hReturnPct ?? null,
+    prevCycleReturnPct: signal?.cycle16h?.prevCycleReturnPct ?? null,
+    structure4h,
+    structure4hLabel: STRUCTURE_4H_LABELS[structure4h] || STRUCTURE_4H_LABELS.unknown,
+    ema1hSpreadPct: Number.isFinite(ema1hSpread) ? ema1hSpread : null,
+    ema4hSpreadPct: Number.isFinite(ema4hSpread) ? ema4hSpread : null,
+    rsi1h: Number.isFinite(rsi1h) ? rsi1h : null,
+    rsi4h: Number.isFinite(rsi4h) ? rsi4h : null,
+    fundingRatePct: Number.isFinite(fr) ? fr : null,
+    longShortRatio: Number.isFinite(lsr) ? lsr : null,
+    expectedRange16h: {
+      bandLow,
+      expectedMidPrice,
+      bandHigh,
+      expectedBiasPct,
+      sigma1dPct: round2(sigma1dFrac * 100),
+    },
+    components: {
+      score4h,
+      score1h,
+      scoreRange,
+      scoreDeriv,
+      scoreRisk,
+    },
+    factors: factors.slice(0, 4),
+  };
+}
+
+function summarizeMarketTrend16h(btcTrend, ethTrend) {
+  const avgScore = Math.round(((btcTrend?.trendScore || 0) * 0.6) + ((ethTrend?.trendScore || 0) * 0.4));
+  let regimeId = 'range_neutral';
+  if (btcTrend?.regimeId === 'bear_breakdown' || avgScore <= -38) {
+    regimeId = 'bear_breakdown';
+  } else if (avgScore <= -14) {
+    regimeId = 'bear_drift';
+  } else if (avgScore >= 18) {
+    regimeId = 'bull_rebound';
+  }
+  const meta = TREND_REGIME_META[regimeId] || TREND_REGIME_META.range_neutral;
+  const confidencePct = Math.round(
+    clamp(((btcTrend?.confidencePct || 50) + (ethTrend?.confidencePct || 50)) / 2, 25, 92)
+  );
+  return {
+    regimeId,
+    label: meta.label,
+    shortLabel: meta.shortLabel,
+    tone: meta.tone,
+    trendScore: avgScore,
+    confidencePct,
+    recommendedSide: meta.recommendedSide,
+    strategyHint: meta.strategyHint,
+    summaryText: `BTC ${btcTrend?.shortLabel || '中性'} (${(btcTrend?.trendScore ?? 0) >= 0 ? '+' : ''}${btcTrend?.trendScore ?? 0}) / ETH ${ethTrend?.shortLabel || '中性'} (${(ethTrend?.trendScore ?? 0) >= 0 ? '+' : ''}${ethTrend?.trendScore ?? 0}) ➔ 未來 24H（16:00→16:00）整體偏「${meta.label}」`,
+  };
+}
+
 /**
  * Precision 1-Day Dual Investment Decision Engine (BTC & ETH ONLY).
  */
@@ -864,6 +1230,7 @@ export function computeDailyDualDecision({
   ethUseDeepWater = false,
   customAprs = {},
   marketSignals = {},
+  derivatives = {},
   openRecords = [],
   allRecords = [],
   allowTier1DeepOverride = false,
@@ -897,11 +1264,11 @@ export function computeDailyDualDecision({
     BTC:
       marketSignals?.BTC && Number.isFinite(Number(marketSignals.BTC.sigmaEffPct))
         ? marketSignals.BTC
-        : computeDualMarketSignals({}, prices?.BTC || { price: btcSpot, change24h: btcChange24h }, 'BTC'),
+        : computeDualMarketSignals({}, prices?.BTC || { price: btcSpot, change24h: btcChange24h }, 'BTC', { nowMs: safeNow }),
     ETH:
       marketSignals?.ETH && Number.isFinite(Number(marketSignals.ETH.sigmaEffPct))
         ? marketSignals.ETH
-        : computeDualMarketSignals({}, prices?.ETH || { price: ethSpot, change24h: ethChange24h }, 'ETH'),
+        : computeDualMarketSignals({}, prices?.ETH || { price: ethSpot, change24h: ethChange24h }, 'ETH', { nowMs: safeNow }),
   };
 
   const mergedAllRecords = Array.isArray(allRecords) && allRecords.length > 0 ? allRecords : openRecords;
@@ -986,6 +1353,32 @@ export function computeDailyDualDecision({
     }),
   };
 
+  const btcTrend16h = evaluateCycle16hTrend({
+    sym: 'BTC',
+    spot: btcSpot,
+    change24h: btcChange24h,
+    signal: resolvedSignals.BTC,
+    slot,
+    macroStatus,
+    fundingRatePct: derivatives?.BTC?.fundingRatePct ?? derivatives?.fundingBySym?.BTC ?? null,
+    longShortRatio: derivatives?.BTC?.longShortRatio ?? null,
+    knifeStatus: knifeBySym.BTC,
+  });
+  const ethTrend16h = evaluateCycle16hTrend({
+    sym: 'ETH',
+    spot: ethSpot,
+    change24h: ethChange24h,
+    signal: resolvedSignals.ETH,
+    slot,
+    macroStatus,
+    fundingRatePct: derivatives?.ETH?.fundingRatePct ?? derivatives?.fundingBySym?.ETH ?? null,
+    longShortRatio: derivatives?.ETH?.longShortRatio ?? null,
+    knifeStatus: knifeBySym.ETH,
+    btcTrend: btcTrend16h,
+  });
+  const trendBySym = { BTC: btcTrend16h, ETH: ethTrend16h };
+  const marketTrend16h = summarizeMarketTrend16h(btcTrend16h, ethTrend16h);
+
   let regimeId;
   let regimeLabel;
   let regimeBadge;
@@ -1056,8 +1449,9 @@ export function computeDailyDualDecision({
     const effectiveKNear = currentTier1 ? 1.05 : kNear;
     const effectiveKFar = currentTier1 ? 1.6 : kFar;
     const cooldownBoost = postExercise[sym].inCooldown48h ? 1.25 : 1;
-    const dNear = clamp(effectiveKNear * cooldownBoost * sigmaFrac * sqrtTau, dMin, dMax);
-    const dFar = clamp(Math.max(effectiveKFar * cooldownBoost * sigmaFrac * sqrtTau, dNear + 0.012), dMin, dMax);
+    const trendMult = trendBySym[sym]?.trendDiscountMult || 1;
+    const dNear = clamp(effectiveKNear * cooldownBoost * trendMult * sigmaFrac * sqrtTau, dMin, dMax);
+    const dFar = clamp(Math.max(effectiveKFar * cooldownBoost * trendMult * sigmaFrac * sqrtTau, dNear + 0.012), dMin, dMax);
 
     const dynamicNearStrike = resolveWickAwareStrike({
       spot,
@@ -1231,9 +1625,101 @@ export function computeDailyDualDecision({
     const knife = knifeBySym[sym];
     const postEx = postExercise[sym];
     const shGuard = sellHighGuards[sym];
+    const trend16h = trendBySym[sym];
     const tick = getTickSize(sym);
     const rawApr = Number(customAprs?.[sym]);
     const aprPct = Number.isFinite(rawApr) && rawApr >= 0 ? rawApr : DEFAULT_REFERENCE_APR;
+    const rawSellApr = Number(customAprs?.sellHigh?.[sym]);
+    const sellHighAprPct = Number.isFinite(rawSellApr) && rawSellApr >= 0 ? rawSellApr : aprPct;
+
+    const heldQty = Math.max(0, Number(portfolio?.positions?.[sym]?.held || 0));
+    const lockedSellHighQty = Math.max(0, Number(openSummary.openSellHighQtyBySym?.[sym] || 0));
+    const availableSellHighQty = Math.max(0, Number((heldQty - lockedSellHighQty).toFixed(8)));
+    const buildSellHighLeg = (role, label, strikeRaw, qtyRaw) => {
+      const strike = ensureSellHighStrike(strikeRaw, spot, tick, sym);
+      const qty = Math.max(0, Number(qtyRaw.toFixed(sym === 'BTC' ? 5 : 4)));
+      const notionalUsd = round2(qty * strike);
+      const fairMeta = computeSellHighMinFairApr({
+        spot,
+        strikePrice: strike,
+        sigmaEffPct: sig.sigmaEffPct,
+        tauDays: slot.tauDays,
+      });
+      const rate1d = (sellHighAprPct / 100) * (TENOR_DAYS / DAYS_PER_YEAR);
+      const estInterestCoin = Number((qty * rate1d).toFixed(8));
+      const estInterestUsd = round2(estInterestCoin * strike);
+      const aprEvaluation = evaluateAprEdge({
+        aprPct: sellHighAprPct,
+        principalUsd: notionalUsd,
+        minFairAprPct: fairMeta.minFairAprPct,
+        tenorDays: TENOR_DAYS,
+      });
+      return {
+        role,
+        label,
+        strikePrice: strike,
+        premiumPct: spot > 0 ? round2(((strike - spot) / spot) * 100) : 0,
+        coinQty: qty,
+        notionalUsd,
+        minFairAprPct: fairMeta.minFairAprPct,
+        impliedExerciseProbPct: fairMeta.impliedExerciseProbPct,
+        estInterestCoin,
+        estInterestUsd,
+        aprEvaluation,
+      };
+    };
+    const canExecuteSellHigh = Boolean(
+      shGuard.isUnlocked && availableSellHighQty > 0 && !currentTier1 && spot > 0
+    );
+    const shSigmaFrac = (sig.sigmaEffPct || (sym === 'ETH' ? 4.2 : 3.0)) / 100;
+    const shSqrtTau = Math.sqrt(slot.tauDays);
+    const shCallMult = trend16h?.regimeId === 'bull_rebound' ? 1.15 : 0.95;
+    const shNearFrac = clamp(Math.max(0.03, 0.9 * shCallMult * shSigmaFrac * shSqrtTau), 0.025, 0.12);
+    const shFarFrac = clamp(Math.max(0.06, 1.45 * shCallMult * shSigmaFrac * shSqrtTau, shNearFrac + 0.02), 0.05, 0.18);
+    const dynShNearStrike =
+      spot > 0
+        ? Math.max(
+            shGuard.minSellHighStrike || 0,
+            shGuard.suggestedNearStrike || 0,
+            ensureSellHighStrike(spot * (1 + shNearFrac), spot, tick, sym)
+          )
+        : 0;
+    const dynShFarStrike =
+      spot > 0
+        ? Math.max(
+            dynShNearStrike + tick,
+            shGuard.suggestedFarStrike || 0,
+            ensureSellHighStrike(spot * (1 + shFarFrac), spot, tick, sym)
+          )
+        : 0;
+    const sellHighPlan = {
+      isUnlocked: shGuard.isUnlocked,
+      canExecute: canExecuteSellHigh,
+      heldQty,
+      lockedSellHighQty,
+      availableSellHighQty,
+      suggestedAprPct: sellHighAprPct,
+      costFloorPrice: shGuard.costFloorPrice,
+      minSellHighStrike: shGuard.minSellHighStrike,
+      near:
+        spot > 0
+          ? buildSellHighLeg(
+              'sh_near',
+              '波段收息高賣 (25% 可賣倉)',
+              dynShNearStrike || spot * 1.03,
+              availableSellHighQty * 0.25
+            )
+          : null,
+      far:
+        spot > 0
+          ? buildSellHighLeg(
+              'sh_far',
+              '深漲止盈高賣 (25% 可賣倉)',
+              dynShFarStrike || spot * 1.06,
+              availableSellHighQty * 0.25
+            )
+          : null,
+    };
 
     const belowMinimum = budgetUsd > 0 && budgetUsd < MIN_ORDER_USD;
     const effectiveBudget = belowMinimum ? 0 : budgetUsd;
@@ -1359,7 +1845,9 @@ export function computeDailyDualDecision({
       knifeStatus: knife,
       inCooldown48h: postEx.inCooldown48h,
       hoursRemainingCooldown: postEx.hoursRemainingCooldown,
+      trend16h,
       sellHighGuard: shGuard,
+      sellHighPlan,
       referenceStrikes,
       tranches,
     };
@@ -1487,6 +1975,7 @@ export function computeDailyDualDecision({
     ethUseDeepWater: Boolean(ethUseDeepWater && ethStrikes.canSwitchEthDeep),
     canSwitchEthToDeepWater: ethStrikes.canSwitchEthDeep,
     ethSupportStrike: ethStrikes.ethSupportStrike,
+    marketTrend16h,
     reasonText,
     coins: {
       BTC: btcDecision,
@@ -1503,6 +1992,7 @@ export function createDefaultCoinConfig(sym) {
     tier: 'balanced',
     targetPrice: 0,
     aprPct: DEFAULT_REFERENCE_APR,
+    sellHighAprPct: DEFAULT_REFERENCE_APR,
     autoSyncToPortfolio: true,
   };
 }
@@ -1546,6 +2036,9 @@ function normalizeCoinConfig(raw, sym, isLegacySchema = false) {
   if (isLegacySchema && LEGACY_8H_DEFAULT_APRS.has(aprPct)) {
     aprPct = DEFAULT_REFERENCE_APR;
   }
+  const rawSellApr = Number(raw.sellHighAprPct);
+  const sellHighAprPct =
+    Number.isFinite(rawSellApr) && rawSellApr >= 0 ? rawSellApr : aprPct;
   return {
     enabled: raw.enabled !== false,
     principalMode: raw.principalMode === 'custom' ? 'custom' : 'pending',
@@ -1556,6 +2049,7 @@ function normalizeCoinConfig(raw, sym, isLegacySchema = false) {
     tier: validTiers.has(raw.tier) ? raw.tier : def.tier,
     targetPrice: Number.isFinite(targetPrice) && targetPrice > 0 ? targetPrice : 0,
     aprPct,
+    sellHighAprPct,
     autoSyncToPortfolio: raw.autoSyncToPortfolio !== false,
   };
 }
@@ -1631,10 +2125,20 @@ function normalizeDualInvestRecord(rec, isLegacySchema = false) {
   const side =
     rawSide === 'sell_high' ? 'sell_high' : rawSide === 'buy_low' ? 'buy_low' : '';
 
+  const rawCoinQty = Number(rec.coinQty);
+  const coinQty = Number.isFinite(rawCoinQty) && rawCoinQty > 0 ? rawCoinQty : 0;
+  const rawEarnedCoinQty = Number(rec.earnedCoinQty);
+  const earnedCoinQty = Number.isFinite(rawEarnedCoinQty) && rawEarnedCoinQty > 0 ? rawEarnedCoinQty : 0;
+  const rawProceedsUsd = Number(rec.proceedsUsd);
+  const proceedsUsd = Number.isFinite(rawProceedsUsd) && rawProceedsUsd > 0 ? round2(rawProceedsUsd) : 0;
+
   return {
     id: typeof rec.id === 'string' && rec.id ? rec.id : `di-${sym.toLowerCase()}-${Date.now()}`,
     symbol: sym,
     ...(side ? { side } : {}),
+    ...(coinQty > 0 ? { coinQty } : {}),
+    ...(earnedCoinQty > 0 ? { earnedCoinQty } : {}),
+    ...(proceedsUsd > 0 ? { proceedsUsd } : {}),
     trancheRole: typeof rec.trancheRole === 'string' ? rec.trancheRole : 'single',
     nodeLabel: nodeLabel || settlementTime,
     roundLabel: roundLabel || (isLegacy8h ? '8H 遷移' : '1 天期 (16:00 CST 結算)'),
@@ -1716,11 +2220,44 @@ export function settleDualInvestRecord(record, outcome, nowIso = new Date().toIS
   if (!record || record.outcome !== 'open') return record;
   if (outcome !== 'interest' && outcome !== 'exercised') return record;
 
+  const isSellHigh = String(record.side || '').trim().toLowerCase() === 'sell_high';
   const principalUsd = Number(record.principalUsd || 0);
   const tenorDays =
     Number.isFinite(Number(record.tenorDays)) && Number(record.tenorDays) > 0
       ? Number(record.tenorDays)
       : TENOR_DAYS;
+
+  if (isSellHigh) {
+    const coinQty =
+      Number(record.coinQty) > 0
+        ? Number(record.coinQty)
+        : Number(record.acquiredQty) > 0
+        ? Number(record.acquiredQty)
+        : record.targetPrice > 0
+        ? principalUsd / Number(record.targetPrice)
+        : 0;
+    const rate = (Number(record.aprPct || 0) / 100) * (tenorDays / DAYS_PER_YEAR);
+    const earnedCoinQty = coinQty * rate;
+    const targetPrice = Number(record.targetPrice || 0);
+    const earnedInterestUsd =
+      Number(record.earnedInterestUsd) > 0
+        ? Number(record.earnedInterestUsd)
+        : earnedCoinQty * targetPrice;
+    const proceedsUsd = outcome === 'exercised' ? (coinQty + earnedCoinQty) * targetPrice : 0;
+
+    return {
+      ...record,
+      outcome,
+      settledAt: nowIso,
+      coinQty: Number(coinQty.toFixed(8)),
+      earnedCoinQty: Number(earnedCoinQty.toFixed(8)),
+      earnedInterestUsd: Number(earnedInterestUsd.toFixed(6)),
+      acquiredQty: outcome === 'interest' ? Number(earnedCoinQty.toFixed(8)) : Number(coinQty.toFixed(8)),
+      effectiveEntryPrice: targetPrice,
+      ...(proceedsUsd > 0 ? { proceedsUsd: round2(proceedsUsd) } : {}),
+    };
+  }
+
   const fallbackInterest =
     principalUsd * (Number(record.aprPct || 0) / 100) * (tenorDays / DAYS_PER_YEAR);
   const storedInterest = Number(record.earnedInterestUsd);
@@ -1754,11 +2291,134 @@ export function applyDualSettlementToPortfolio(prevPortfolio, record, fallbackDa
   }
 
   const sym = String(record.symbol || '').toUpperCase();
+  const isSellHigh = String(record.side || '').trim().toLowerCase() === 'sell_high';
   const principalUsd = Number(record.principalUsd || 0);
   const interestUsd = Number(record.earnedInterestUsd || 0);
   const acqQty = Number(record.acquiredQty || 0);
   const effEntry = Number(record.effectiveEntryPrice || record.targetPrice || 0);
   const label = record.settlementTime || record.roundLabel || record.nodeLabel || '';
+
+  if (isSellHigh) {
+    const prevPos = prevPortfolio.positions?.[sym] || {
+      held: 0,
+      avgPrice: 0,
+      target: null,
+      note: '',
+    };
+    const prevHeld = Math.max(0, Number(prevPos.held || 0));
+    const prevAvg = Math.max(0, Number(prevPos.avgPrice || 0));
+    const resolvedDateKey = (
+      record.dateKey ||
+      fallbackDateKey ||
+      new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Taipei' })
+    ).replace(/\//g, '-');
+    const asOfStr = resolvedDateKey.replace(/-/g, '/');
+
+    if (record.outcome === 'interest') {
+      const bonusCoin = Number(record.earnedCoinQty || record.acquiredQty || 0);
+      if (bonusCoin <= 0) return prevPortfolio;
+      const nextHeld = Number((prevHeld + bonusCoin).toFixed(8));
+      const nextAvg = nextHeld > 0 ? (prevHeld * prevAvg) / nextHeld : prevAvg;
+      const historyItem = {
+        id: `dual-sh-int-${record.id}`,
+        dualInvestRecordId: record.id,
+        type: 'order-fill',
+        timestamp: new Date().toISOString(),
+        dateKey: resolvedDateKey,
+        exchange: 'binance',
+        totalCostUsd: 0,
+        prevCash: Number(prevPortfolio.binanceAvailableUsdt || 0),
+        items: [
+          {
+            symbol: sym,
+            qty: Number(bonusCoin.toFixed(8)),
+            price: 0,
+            cost: 0,
+            prevHeld,
+            prevAvgPrice: prevAvg,
+          },
+        ],
+        note: `每日 16:00 雙幣高賣未行權賺幣息：+${bonusCoin.toFixed(6)} ${sym} (${label})`,
+      };
+      return {
+        ...prevPortfolio,
+        asOf: asOfStr,
+        positions: {
+          ...(prevPortfolio.positions || {}),
+          [sym]: {
+            ...prevPos,
+            held: nextHeld,
+            avgPrice: Number(nextAvg.toFixed(4)),
+          },
+        },
+        tradeHistory: [
+          historyItem,
+          ...(Array.isArray(prevPortfolio.tradeHistory) ? prevPortfolio.tradeHistory : []),
+        ].slice(0, 1000),
+      };
+    }
+
+    if (record.outcome === 'exercised') {
+      const soldQty = Math.min(prevHeld, Number(record.coinQty || acqQty || 0));
+      const proceedsUsd = Number(
+        record.proceedsUsd ||
+          (Number(record.coinQty || acqQty || 0) + Number(record.earnedCoinQty || 0)) *
+            Number(record.targetPrice || 0)
+      );
+      if (proceedsUsd <= 0) return prevPortfolio;
+      const rawRem = prevHeld - soldQty;
+      const nextHeld = rawRem <= 1e-8 ? 0 : Number(rawRem.toFixed(8));
+      const nextAvg = nextHeld <= 1e-8 ? 0 : prevAvg;
+      const realizedPnlUsd = prevAvg > 0 && soldQty > 0 ? round2(proceedsUsd - soldQty * prevAvg) : 0;
+      const prevRealizedTotal = Number.isFinite(Number(prevPortfolio.realizedPnlTotal))
+        ? Number(prevPortfolio.realizedPnlTotal)
+        : 0;
+      const prevCash = Math.max(0, Number(prevPortfolio.binanceAvailableUsdt || 0));
+      const nextCash = round2(prevCash + proceedsUsd);
+      const historyItem = {
+        id: `dual-sh-sell-${record.id}`,
+        dualInvestRecordId: record.id,
+        type: 'sell',
+        timestamp: new Date().toISOString(),
+        dateKey: resolvedDateKey,
+        exchange: 'binance',
+        totalProceedsUsd: round2(proceedsUsd),
+        realizedPnlUsd,
+        items: [
+          {
+            symbol: sym,
+            qty: Number(soldQty.toFixed(8)),
+            price: Number(record.targetPrice || effEntry),
+            avgCostAtSell: prevAvg,
+            proceeds: round2(proceedsUsd),
+            realizedPnl: realizedPnlUsd,
+            prevHeld,
+            prevAvgPrice: prevAvg,
+          },
+        ],
+        note: `每日 16:00 雙幣高賣行權成交：賣出 ${soldQty.toFixed(6)} ${sym} 換回 $${proceedsUsd.toFixed(2)} U (${label})`,
+      };
+      return {
+        ...prevPortfolio,
+        asOf: asOfStr,
+        binanceAvailableUsdt: nextCash,
+        realizedPnlTotal: round2(prevRealizedTotal + realizedPnlUsd),
+        positions: {
+          ...(prevPortfolio.positions || {}),
+          [sym]: {
+            ...prevPos,
+            held: nextHeld,
+            avgPrice: nextAvg,
+          },
+        },
+        tradeHistory: [
+          historyItem,
+          ...(Array.isArray(prevPortfolio.tradeHistory) ? prevPortfolio.tradeHistory : []),
+        ].slice(0, 1000),
+      };
+    }
+    return prevPortfolio;
+  }
 
   if (record.outcome === 'interest') {
     if (interestUsd <= 0) return prevPortfolio;
@@ -2141,6 +2801,93 @@ export function buildBuyLowExecutionTicket({
     estInterest1d,
     acquiredQty,
     effectiveEntryPrice,
+    settlementLabel: settleText,
+    settlementDateKey,
+    clipboardText,
+  };
+}
+
+/**
+ * Pure helper validating and formatting a single-leg Sell-High execution ticket
+ * against live spot, cost-floor protection, and Binance tick/minimum invariants.
+ */
+export function buildSellHighExecutionTicket({
+  sym,
+  strikePrice,
+  coinQty,
+  aprPct = DEFAULT_REFERENCE_APR,
+  spot,
+  costFloorPrice = 0,
+  settlementLabel = '',
+  settlementDateKey = '',
+  trancheLabel = '波段高賣',
+  privacyMode = false,
+} = {}) {
+  const cleanSym = String(sym || '').trim().toUpperCase();
+  if (cleanSym !== 'BTC' && cleanSym !== 'ETH') {
+    return { ok: false, error: '雙幣投資僅支援 BTC 與 ETH' };
+  }
+  const liveSpot = Number(spot);
+  if (!Number.isFinite(liveSpot) || liveSpot <= 0) {
+    return { ok: false, error: '無有效現價，請等待行情連線後重試' };
+  }
+  const tick = getTickSize(cleanSym);
+  const rawStrike = Number(strikePrice);
+  if (!Number.isFinite(rawStrike) || rawStrike <= 0) {
+    return { ok: false, error: '請提供有效的高賣目標價' };
+  }
+  if (rawStrike <= liveSpot) {
+    return { ok: false, error: `${cleanSym} 高賣目標價必須嚴格高於即時現價` };
+  }
+  const alignedStrike = ensureSellHighStrike(rawStrike, liveSpot, tick, cleanSym);
+  if (!(alignedStrike > liveSpot)) {
+    return { ok: false, error: `${cleanSym} 高賣目標價必須嚴格高於即時現價` };
+  }
+  const minFloor = Number(costFloorPrice) > 0 ? ceilToTick(Number(costFloorPrice) * 1.005, tick) : 0;
+  if (minFloor > 0 && alignedStrike < minFloor) {
+    return { ok: false, error: `${cleanSym} 高賣價低於持倉成本安全地板 ($${minFloor.toLocaleString('en-US')})，嚴禁虧本賣飛` };
+  }
+
+  const cleanQty = Number(Number(coinQty).toFixed(8));
+  if (!Number.isFinite(cleanQty) || cleanQty <= 0) {
+    return { ok: false, error: `請輸入有效的 ${cleanSym} 投入顆數` };
+  }
+  const notionalUsd = round2(cleanQty * alignedStrike);
+  if (notionalUsd < MIN_ORDER_USD) {
+    return { ok: false, error: `高賣等值金額需達幣安最低門檻 $${MIN_ORDER_USD} U` };
+  }
+
+  const cleanApr =
+    Number.isFinite(Number(aprPct)) && Number(aprPct) >= 0 ? Number(aprPct) : DEFAULT_REFERENCE_APR;
+  const premiumPct = round2(((alignedStrike - liveSpot) / liveSpot) * 100);
+  const rate1d = (cleanApr / 100) * (TENOR_DAYS / DAYS_PER_YEAR);
+  const estInterestCoin = Number((cleanQty * rate1d).toFixed(8));
+  const estInterestUsd = Number((estInterestCoin * alignedStrike).toFixed(6));
+  const proceedsUsd = round2((cleanQty + estInterestCoin) * alignedStrike);
+
+  const strikeText =
+    cleanSym === 'BTC'
+      ? Math.round(alignedStrike).toLocaleString('en-US')
+      : alignedStrike.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
+  const settleText = settlementLabel || (settlementDateKey ? `${settlementDateKey} 16:00 CST` : '明日 16:00 CST');
+  const clipboardText = privacyMode
+    ? `[幣安雙幣 1D 高賣] ${cleanSym}/USDT (${trancheLabel}) | 目標價 $${strikeText} (+${premiumPct.toFixed(2)}%) | 數量 ••••• | APR ${cleanApr}% | 結算 ${settleText}`
+    : `[幣安雙幣 1D 高賣] ${cleanSym}/USDT (${trancheLabel}) | 目標價 $${strikeText} (+${premiumPct.toFixed(2)}%) | 數量 ${cleanQty.toFixed(cleanSym === 'BTC' ? 5 : 4)} ${cleanSym} (約 $${notionalUsd.toFixed(2)} U) | APR ${cleanApr}% | 結算 ${settleText}`;
+
+  return {
+    ok: true,
+    error: '',
+    symbol: cleanSym,
+    side: 'sell_high',
+    trancheLabel,
+    strikePrice: alignedStrike,
+    coinQty: cleanQty,
+    principalUsd: notionalUsd,
+    aprPct: cleanApr,
+    premiumPct,
+    estInterestCoin,
+    estInterestUsd,
+    proceedsUsd,
     settlementLabel: settleText,
     settlementDateKey,
     clipboardText,

@@ -534,15 +534,177 @@ function extractValidCandles(raw) {
       low: Number(c.low),
       close: Number(c.close),
       volume: toFiniteNumber(c.volume) || 0,
-    }));
+    }))
+    .sort((a, b) => a.ts - b.ts);
+}
+
+const TA_CST_OFFSET_MS = 8 * 3600 * 1000;
+
+function computeCycle16hAnchors(c1h, spot, nowMs) {
+  const safeNow = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const taipeiDate = new Date(safeNow + TA_CST_OFFSET_MS);
+  const y = taipeiDate.getUTCFullYear();
+  const m = taipeiDate.getUTCMonth();
+  const d = taipeiDate.getUTCDate();
+  const today16Ms = Date.UTC(y, m, d, 16, 0, 0, 0) - TA_CST_OFFSET_MS;
+  const yesterday16Ms = Date.UTC(y, m, d - 1, 16, 0, 0, 0) - TA_CST_OFFSET_MS;
+  const activeStartMs = safeNow < today16Ms ? yesterday16Ms : today16Ms;
+  const prevCycleStartMs = activeStartMs - 86400_000;
+
+  const empty = {
+    activeStartMs,
+    prevCycleStartMs,
+    anchor16hPrice: null,
+    prevAnchor16hPrice: null,
+    since16hReturnPct: null,
+    prevCycleReturnPct: null,
+    since16hHigh: null,
+    since16hLow: null,
+    since16hPosition: null,
+    anchorSource: 'unavailable',
+  };
+
+  if (!Array.isArray(c1h) || c1h.length === 0) return empty;
+  const firstTs = c1h[0].ts;
+  const lastTs = c1h[c1h.length - 1].ts;
+  if (!(firstTs > 0 && lastTs > 0)) return empty;
+
+  const findNearestBarPrice = (targetMs) => {
+    let best = null;
+    let bestDist = Infinity;
+    for (const bar of c1h) {
+      const dist = Math.abs(bar.ts - targetMs);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = bar;
+      }
+    }
+    if (!best || bestDist > 90 * 60 * 1000) return null;
+    if (best.ts < targetMs && targetMs - best.ts > 30 * 60 * 1000) {
+      return best.close > 0 ? best.close : best.open;
+    }
+    return best.open > 0 ? best.open : best.close;
+  };
+
+  const anchor16hPrice = findNearestBarPrice(activeStartMs);
+  const prevAnchor16hPrice = findNearestBarPrice(prevCycleStartMs);
+
+  let since16hHigh = null;
+  let since16hLow = null;
+  const windowBars = c1h.filter((b) => b.ts >= activeStartMs && b.ts <= safeNow + 3600_000);
+  if (anchor16hPrice !== null && (windowBars.length > 0 || (spot !== null && spot > 0))) {
+    let hi = windowBars.length > 0 ? -Infinity : anchor16hPrice;
+    let lo = windowBars.length > 0 ? Infinity : anchor16hPrice;
+    for (const b of windowBars) {
+      if (b.high > hi) hi = b.high;
+      if (b.low < lo) lo = b.low;
+    }
+    if (spot !== null && spot > 0) {
+      if (spot > hi) hi = spot;
+      if (spot < lo) lo = spot;
+    }
+    if (Number.isFinite(hi) && hi > 0) since16hHigh = hi;
+    if (Number.isFinite(lo) && lo > 0) since16hLow = lo;
+  }
+
+  const since16hReturnPct =
+    anchor16hPrice !== null && anchor16hPrice > 0 && spot !== null && spot > 0
+      ? ((spot - anchor16hPrice) / anchor16hPrice) * 100
+      : null;
+
+  const prevCycleReturnPct =
+    anchor16hPrice !== null &&
+    anchor16hPrice > 0 &&
+    prevAnchor16hPrice !== null &&
+    prevAnchor16hPrice > 0
+      ? ((anchor16hPrice - prevAnchor16hPrice) / prevAnchor16hPrice) * 100
+      : null;
+
+  const since16hPosition =
+    since16hHigh !== null &&
+    since16hLow !== null &&
+    since16hHigh > since16hLow &&
+    spot !== null &&
+    spot > 0
+      ? Math.max(0, Math.min(1, (spot - since16hLow) / (since16hHigh - since16hLow)))
+      : null;
+
+  return {
+    activeStartMs,
+    prevCycleStartMs,
+    anchor16hPrice: anchor16hPrice !== null ? roundPrice(anchor16hPrice) : null,
+    prevAnchor16hPrice: prevAnchor16hPrice !== null ? roundPrice(prevAnchor16hPrice) : null,
+    since16hReturnPct: since16hReturnPct !== null ? Number(since16hReturnPct.toFixed(3)) : null,
+    prevCycleReturnPct: prevCycleReturnPct !== null ? Number(prevCycleReturnPct.toFixed(3)) : null,
+    since16hHigh: since16hHigh !== null ? roundPrice(since16hHigh) : null,
+    since16hLow: since16hLow !== null ? roundPrice(since16hLow) : null,
+    since16hPosition: since16hPosition !== null ? Number(since16hPosition.toFixed(4)) : null,
+    anchorSource: anchor16hPrice !== null ? '1h_16h_cst' : 'unavailable',
+  };
+}
+
+function computeEmaSummary(candles) {
+  if (!Array.isArray(candles) || candles.length === 0) {
+    return { ema9: null, ema21: null, ema50: null, spreadPct: null, slopePct: null };
+  }
+  const closes = candles.map((c) => c.close);
+  const ema9Arr = calcEMA(closes, 9);
+  const ema21Arr = calcEMA(closes, 21);
+  const ema50Arr = calcEMA(closes, 50);
+  const ema9 = lastNonNull(ema9Arr);
+  const ema21 = lastNonNull(ema21Arr);
+  const ema50 = lastNonNull(ema50Arr);
+
+  const spreadPct =
+    ema9 !== null && ema21 !== null && ema21 > 0 ? ((ema9 - ema21) / ema21) * 100 : null;
+
+  let slopePct = null;
+  const lookback = 3;
+  if (ema21Arr.length > lookback) {
+    const cur = ema21Arr[ema21Arr.length - 1];
+    const prev = ema21Arr[ema21Arr.length - 1 - lookback];
+    if (cur !== null && prev !== null && prev > 0) {
+      slopePct = ((cur - prev) / prev) * 100;
+    }
+  }
+
+  return {
+    ema9: ema9 !== null ? roundPrice(ema9) : null,
+    ema21: ema21 !== null ? roundPrice(ema21) : null,
+    ema50: ema50 !== null ? roundPrice(ema50) : null,
+    spreadPct: spreadPct !== null ? Number(spreadPct.toFixed(3)) : null,
+    slopePct: slopePct !== null ? Number(slopePct.toFixed(3)) : null,
+  };
+}
+
+function classify4hSwingStructure(c4h) {
+  if (!Array.isArray(c4h) || c4h.length < 6) return 'unknown';
+  const windowSize = c4h.length >= 12 ? 6 : Math.floor(c4h.length / 2);
+  const prevBars = c4h.slice(-windowSize * 2, -windowSize);
+  const currBars = c4h.slice(-windowSize);
+  if (prevBars.length === 0 || currBars.length === 0) return 'unknown';
+
+  const prevHigh = Math.max(...prevBars.map((b) => b.high));
+  const prevLow = Math.min(...prevBars.map((b) => b.low));
+  const currHigh = Math.max(...currBars.map((b) => b.high));
+  const currLow = Math.min(...currBars.map((b) => b.low));
+
+  const hiEps = prevHigh * 0.0015;
+  const loEps = prevLow * 0.0015;
+
+  if (currHigh > prevHigh + hiEps && currLow > prevLow + loEps) return 'hh_hl';
+  if (currHigh < prevHigh - hiEps && currLow < prevLow - loEps) return 'lh_ll';
+  if (currHigh <= prevHigh + hiEps && currLow >= prevLow - loEps) return 'compression';
+  if (currHigh > prevHigh + hiEps && currLow < prevLow - loEps) return 'expansion';
+  return 'mixed';
 }
 
 /**
- * Computes real-time volatility, crash-velocity, and range-position signals
+ * Computes real-time volatility, crash-velocity, range-position, and 16:00→16:00 CST trend signals
  * for BTC/ETH Dual Investment without external third-party dependencies.
  * Gracefully degrades from 1H/4H/1D Klines -> 24H high/low ticker -> safe defaults.
  */
-export function computeDualMarketSignals(klinesByBar = {}, liveTicker = {}, symbol = 'BTC') {
+export function computeDualMarketSignals(klinesByBar = {}, liveTicker = {}, symbol = 'BTC', options = {}) {
   const sym = String(symbol || 'BTC').toUpperCase();
   const c1h = extractValidCandles(klinesByBar['1H'] || klinesByBar['1h']);
   const c4h = extractValidCandles(klinesByBar['4H'] || klinesByBar['4h']);
@@ -584,6 +746,15 @@ export function computeDualMarketSignals(klinesByBar = {}, liveTicker = {}, symb
     }
   }
 
+  let change4hPct = null;
+  if (c4h.length >= 2 && spot !== null && spot > 0) {
+    const prev4h = c4h[c4h.length - 2].close;
+    if (prev4h > 0) change4hPct = ((spot - prev4h) / prev4h) * 100;
+  } else if (c1h.length >= 5 && spot !== null && spot > 0) {
+    const prev4h = c1h[c1h.length - 5].close;
+    if (prev4h > 0) change4hPct = ((spot - prev4h) / prev4h) * 100;
+  }
+
   let drawdown4hAtr = null;
   if (c4h.length > 0 && atr4hAbs !== null && atr4hAbs > 0 && spot !== null && spot > 0) {
     const recentWindow = c4h.slice(-3);
@@ -597,20 +768,52 @@ export function computeDualMarketSignals(klinesByBar = {}, liveTicker = {}, symb
   }
 
   let low7d = null;
+  let high7d = null;
   const lowSource = c1d.length >= 7 ? c1d.slice(-7) : c4h.slice(-42);
   if (lowSource.length > 0) {
     let minL = Infinity;
+    let maxH = -Infinity;
     for (const bar of lowSource) {
       if (bar.low < minL) minL = bar.low;
+      if (bar.high > maxH) maxH = bar.high;
     }
     if (Number.isFinite(minL) && minL > 0) low7d = minL;
+    if (Number.isFinite(maxH) && maxH > 0) high7d = maxH;
   }
+  const rangePosition7d =
+    high7d !== null && low7d !== null && high7d > low7d && spot !== null && spot > 0
+      ? Math.max(0, Math.min(1, (spot - low7d) / (high7d - low7d)))
+      : null;
 
   const rsiSource = c1d.length > 14 ? c1d : c4h;
   const { latest: rsi14 } = calcRSI(
     rsiSource.map((b) => b.close),
     14
   );
+  const { latest: rsi1h } = calcRSI(
+    c1h.map((b) => b.close),
+    14
+  );
+  const { latest: rsi4h } = calcRSI(
+    c4h.map((b) => b.close),
+    14
+  );
+
+  const ema1h = computeEmaSummary(c1h);
+  const ema4h = computeEmaSummary(c4h);
+  const structure4h = classify4hSwingStructure(c4h);
+  const cycle16h = computeCycle16hAnchors(c1h, spot, options?.nowMs);
+
+  let volumeRatio1h = null;
+  if (c1h.length >= 10) {
+    const recentVolBars = c1h.slice(-21, -1);
+    const volSum = recentVolBars.reduce((acc, b) => acc + (b.volume || 0), 0);
+    const avgVol = recentVolBars.length > 0 ? volSum / recentVolBars.length : 0;
+    const latestVol = c1h[c1h.length - 1]?.volume || 0;
+    if (avgVol > 0 && latestVol > 0) {
+      volumeRatio1h = Number((latestVol / avgVol).toFixed(2));
+    }
+  }
 
   const high24h = toFiniteNumber(liveTicker?.high24h);
   const low24h = toFiniteNumber(liveTicker?.low24h);
@@ -648,11 +851,21 @@ export function computeDualMarketSignals(klinesByBar = {}, liveTicker = {}, symb
     atr4hPct: atr4hPct !== null ? Number(atr4hPct.toFixed(3)) : null,
     atr4hAbs: atr4hAbs !== null ? Number(atr4hAbs.toFixed(4)) : null,
     change1hPct: change1hPct !== null ? Number(change1hPct.toFixed(3)) : null,
+    change4hPct: change4hPct !== null ? Number(change4hPct.toFixed(3)) : null,
     drawdown4hAtr: drawdown4hAtr !== null ? Number(drawdown4hAtr.toFixed(3)) : null,
     range24hPct: range24hPct !== null ? Number(range24hPct.toFixed(3)) : null,
     position24h: position24h !== null ? Number(position24h.toFixed(4)) : null,
     low7d: low7d !== null ? roundPrice(low7d) : null,
+    high7d: high7d !== null ? roundPrice(high7d) : null,
+    rangePosition7d: rangePosition7d !== null ? Number(rangePosition7d.toFixed(4)) : null,
     rsi14: rsi14 !== null ? Number(rsi14.toFixed(2)) : null,
+    rsi1h: rsi1h !== null ? Number(rsi1h.toFixed(2)) : null,
+    rsi4h: rsi4h !== null ? Number(rsi4h.toFixed(2)) : null,
+    ema1h,
+    ema4h,
+    structure4h,
+    cycle16h,
+    volumeRatio1h,
     signalQuality,
   };
 }

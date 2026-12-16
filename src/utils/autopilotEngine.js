@@ -222,10 +222,11 @@ export function buildDailyAutopilotActions({
     });
     const activeCoins = ['BTC', 'ETH'].filter((sym) => {
       const c = autoDecision?.coins?.[sym];
-      return c && !c.isSkipped && Number(c.orderUsd || 0) >= 10;
+      return c && !c.isSkipped && Number(c.principalUsd ?? c.orderUsd ?? 0) >= 10;
     });
     if (activeCoins.length > 0) {
       const inGolden = slot.entryWindow?.id === 'golden' || slot.entryWindow?.id === 'cutoff_soon';
+      const trendLabel = autoDecision?.marketTrend16h?.shortLabel || '中性';
       const strikeSummary = activeCoins
         .map((sym) => `${sym} $${Number(autoDecision.coins[sym].strikePrice).toLocaleString('en-US')}`)
         .join(' / ');
@@ -237,8 +238,8 @@ export function buildDailyAutopilotActions({
           ? `16:00 雙幣黃金下單窗進行中（${slot.targetSettlementLabel}）`
           : `明日 16:00 CST 雙幣新輪次待檢視`,
         detail: privacyMode
-          ? `${activeCoins.join('/')} 系統已計算好安全折扣刻度與 40/60 分層金額`
-          : `系統建議：${strikeSummary}（點擊一鍵帶入）`,
+          ? `16:00→16:00 趨勢偏「${trendLabel}」｜${activeCoins.join('/')} 已算好安全折扣刻度與 40/60 分層`
+          : `16:00→16:00 趨勢「${trendLabel}」｜建議：${strikeSummary}（點擊一鍵帶入）`,
         actionLabel: '檢視建議點位',
         tab: 'overview',
         section: 'dual',
