@@ -57,6 +57,11 @@ import {
   readDualTwapCache,
   writeDualTwapCache,
 } from './utils/dualTwap';
+import {
+  broadcastForceRealtimeSync,
+  FORCE_REALTIME_SYNC_EVENT,
+  isPageVisible,
+} from './utils/realtimeBus';
 
 const TABS = [
   { id: 'overview', label: '總覽 × 掛單', icon: LayoutDashboard },
@@ -375,11 +380,22 @@ export default function App() {
   }, [syncSettledSeedRecords]);
 
   useEffect(() => {
-    if (currencyPrefs?.autoRate !== false) {
-      fetchLiveUsdTwdRate(false).then((next) => {
+    if (currencyPrefs?.autoRate === false) return undefined;
+    const refreshFx = (force = false) => {
+      fetchLiveUsdTwdRate(force).then((next) => {
         if (next) setCurrencyPrefs(next);
       });
-    }
+    };
+    refreshFx(false);
+    const fxTimer = setInterval(() => {
+      if (isPageVisible()) refreshFx(false);
+    }, 15 * 60 * 1000);
+    const onForceSync = () => refreshFx(true);
+    window.addEventListener(FORCE_REALTIME_SYNC_EVENT, onForceSync);
+    return () => {
+      clearInterval(fxTimer);
+      window.removeEventListener(FORCE_REALTIME_SYNC_EVENT, onForceSync);
+    };
   }, [currencyPrefs?.autoRate]);
 
   // Auto-pull/smart-sync on startup & when returning to mobile browser/PWA
@@ -740,7 +756,12 @@ export default function App() {
         }
       }
     };
+    const onOnline = () => {
+      fetchRestTickers();
+      broadcastForceRealtimeSync('online');
+    };
     document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('online', onOnline);
 
     // Initial REST snapshot for immediate 24h % accuracy + WebSocket 1s stream
     fetchRestTickers();
@@ -749,6 +770,7 @@ export default function App() {
     return () => {
       cancelled = true;
       document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('online', onOnline);
       cleanup();
     };
   }, [isPaused, reconnectTick, applyPriceUpdate, fetchRestTickers]);
@@ -759,6 +781,7 @@ export default function App() {
     nodeIndexRef.current = (nodeIndexRef.current + 1) % WS_NODES.length;
     setIsPaused(false);
     setReconnectTick((t) => t + 1);
+    broadcastForceRealtimeSync('manual-reconnect');
   };
 
   const handleResetCache = () => {
@@ -901,10 +924,15 @@ export default function App() {
         runAlphaAnnPoll(false);
       }
     };
+    const onForceSync = () => {
+      runAlphaAnnPoll(true);
+    };
     document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener(FORCE_REALTIME_SYNC_EVENT, onForceSync);
     return () => {
       clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener(FORCE_REALTIME_SYNC_EVENT, onForceSync);
     };
   }, [alertConfig?.alphaPollMinutes, alertConfig?.alphaAirdropEnabled, runAlphaAnnPoll]);
 
@@ -1134,10 +1162,15 @@ export default function App() {
         runDualInvestWindowCheck();
       }
     };
+    const onForceSync = () => {
+      runAlphaAnnPoll(true);
+    };
     document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener(FORCE_REALTIME_SYNC_EVENT, onForceSync);
     return () => {
       clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener(FORCE_REALTIME_SYNC_EVENT, onForceSync);
     };
   }, [runDualInvestWindowCheck]);
 

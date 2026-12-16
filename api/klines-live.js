@@ -201,7 +201,7 @@ async function handleDualMode(req, res, isForce) {
     Object.keys(coins.BTC).length > 0 || Object.keys(coins.ETH).length > 0;
   res.setHeader(
     'Cache-Control',
-    !ok || isForce ? 'no-store' : 'public, s-maxage=180, stale-while-revalidate=300'
+    !ok || isForce ? 'no-store' : 'public, s-maxage=30, stale-while-revalidate=60'
   );
   return res.status(200).json({
     ok,
@@ -368,7 +368,7 @@ export default async function handler(req, res) {
   const ok = Object.keys(coins).length > 0;
   res.setHeader(
     'Cache-Control',
-    !ok || isForce ? 'no-store' : 'public, s-maxage=300, stale-while-revalidate=600'
+    !ok || isForce ? 'no-store' : 'public, s-maxage=30, stale-while-revalidate=60'
   );
 
   return res.status(200).json({

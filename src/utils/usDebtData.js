@@ -4,7 +4,7 @@ export const US_DEBT_API_URL =
   'https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v2/accounting/od/debt_to_penny?fields=record_date,tot_pub_debt_out_amt&sort=-record_date&page[size]=2500';
 
 export const US10Y_HISTORY_CACHE_KEY = 'cws_us10y_history_cache';
-export const US10Y_HISTORY_TTL_MS = 12 * 60 * 60 * 1000;
+export const US10Y_HISTORY_TTL_MS = 5 * 60 * 1000;
 
 export const US_DEBT_RANGES = [
   { id: '1Y', label: '1Y', years: 1 },

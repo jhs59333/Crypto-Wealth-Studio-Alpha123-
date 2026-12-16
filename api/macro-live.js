@@ -632,7 +632,7 @@ export default async function handler(req, res) {
       const points = await fetchUs10yHistory();
       res.setHeader(
         'Cache-Control',
-        isForce || points.length === 0 ? 'no-store' : 's-maxage=21600, stale-while-revalidate=43200'
+        isForce || points.length === 0 ? 'no-store' : 'public, s-maxage=300, stale-while-revalidate=600'
       );
       return res.status(200).json({
         ok: points.length > 0,
@@ -670,7 +670,7 @@ export default async function handler(req, res) {
 
   res.setHeader(
     'Cache-Control',
-    isForce || sources.length === 0 ? 'no-store' : 's-maxage=1800, stale-while-revalidate=3600'
+    isForce || sources.length === 0 ? 'no-store' : 'public, s-maxage=60, stale-while-revalidate=120'
   );
 
   return res.status(200).json({

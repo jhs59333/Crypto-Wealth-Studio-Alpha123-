@@ -8,6 +8,11 @@ import {
 } from 'lucide-react';
 import { MACRO_ANCHORS } from '../data/marketSnapshot';
 import {
+  FORCE_REALTIME_SYNC_EVENT,
+  isPageVisible,
+  MACRO_LIVE_UPDATED_EVENT,
+} from '../utils/realtimeBus';
+import {
   US_DEBT_API_URL,
   US_DEBT_RANGES,
   alignYieldToDebtRows,
@@ -89,8 +94,12 @@ export default function UsDebtChart({ us10yAnchor = null }) {
   const [yieldPoints, setYieldPoints] = useState(() => readUs10yHistoryCache()?.points || []);
   const [yieldLoading, setYieldLoading] = useState(false);
   const [yieldSourceNote, setYieldSourceNote] = useState('');
+  const [macroRevision, setMacroRevision] = useState(0);
 
-  const latestUs10yScalar = useMemo(() => parseFallbackUs10y(us10yAnchor), [us10yAnchor]);
+  const latestUs10yScalar = useMemo(
+    () => parseFallbackUs10y(us10yAnchor),
+    [us10yAnchor, macroRevision]
+  );
 
   const loadDebtData = useCallback(async (force = false) => {
     const nowMs = Date.now();
@@ -152,19 +161,39 @@ export default function UsDebtChart({ us10yAnchor = null }) {
 
   useEffect(() => {
     loadDebtData(false);
+    const debtTimer = setInterval(() => {
+      if (isPageVisible()) {
+        loadDebtData(false);
+      }
+    }, 15 * 60 * 1000);
+    const onVisible = () => {
+      if (isPageVisible()) {
+        loadDebtData(false);
+      }
+    };
+    const onMacroUpdated = () => {
+      setMacroRevision((r) => r + 1);
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener(MACRO_LIVE_UPDATED_EVENT, onMacroUpdated);
+    return () => {
+      clearInterval(debtTimer);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener(MACRO_LIVE_UPDATED_EVENT, onMacroUpdated);
+    };
   }, [loadDebtData]);
 
-  const load10yHistory = useCallback(async () => {
+  const load10yHistory = useCallback(async (force = false) => {
     const nowMs = Date.now();
     const cached = readUs10yHistoryCache(nowMs);
-    if (cached?.isFresh && cached.points.length > 0) {
+    if (!force && cached?.isFresh && cached.points.length > 0) {
       setYieldPoints(cached.points);
       setYieldSourceNote('歷史走勢 (^TNX)');
       return;
     }
     setYieldLoading(true);
     try {
-      const res = await fetch('/api/macro-live?us10yHistory=1', {
+      const res = await fetch(`/api/macro-live?us10yHistory=1${force ? '&force=1' : ''}`, {
         cache: 'no-store',
         signal: AbortSignal.timeout(6500),
       });
@@ -202,10 +231,28 @@ export default function UsDebtChart({ us10yAnchor = null }) {
     if (next) {
       const cached = readUs10yHistoryCache(Date.now());
       if (yieldPoints.length === 0 || !cached?.isFresh || !yieldSourceNote) {
-        load10yHistory();
+        load10yHistory(false);
       }
     }
   };
+
+  useEffect(() => {
+    const onForceSync = () => {
+      loadDebtData(true);
+      if (show10y) load10yHistory(true);
+    };
+    window.addEventListener(FORCE_REALTIME_SYNC_EVENT, onForceSync);
+    if (!show10y) {
+      return () => window.removeEventListener(FORCE_REALTIME_SYNC_EVENT, onForceSync);
+    }
+    const yTimer = setInterval(() => {
+      if (isPageVisible()) load10yHistory(false);
+    }, 5 * 60 * 1000);
+    return () => {
+      clearInterval(yTimer);
+      window.removeEventListener(FORCE_REALTIME_SYNC_EVENT, onForceSync);
+    };
+  }, [show10y, loadDebtData, load10yHistory]);
 
   useEffect(() => {
     setHoverIdx(null);

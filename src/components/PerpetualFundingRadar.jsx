@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Flame, RefreshCw } from 'lucide-react';
 import { COINS_CONFIG } from '../data/marketSnapshot';
+import { FORCE_REALTIME_SYNC_EVENT } from '../utils/realtimeBus';
 import {
   BINANCE_MARK_PRICE_WS_URL,
   DERIV_ALL_AT_KEY,
@@ -355,8 +356,16 @@ function PerpetualFundingRadar({ syncTrigger = 0 }) {
         connectMarkPriceWs();
       }
     };
+    const onForceSync = () => {
+      syncRestSnapshot(true);
+      connectMarkPriceWs();
+    };
     document.addEventListener('visibilitychange', onVisible);
-    return () => document.removeEventListener('visibilitychange', onVisible);
+    window.addEventListener(FORCE_REALTIME_SYNC_EVENT, onForceSync);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener(FORCE_REALTIME_SYNC_EVENT, onForceSync);
+    };
   }, [syncRestSnapshot, connectMarkPriceWs]);
 
   const clockLabel = fmtClockWithSeconds(lastSyncMs);

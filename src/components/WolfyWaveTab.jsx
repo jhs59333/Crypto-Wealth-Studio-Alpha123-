@@ -15,6 +15,7 @@ import { COINS_CONFIG } from '../data/marketSnapshot';
 import { CLOUD_APPLIED_EVENT } from '../utils/gistSync';
 import { isLivePriceSource } from '../utils/dualInvestEngine';
 import { PORTFOLIO_UPDATED_EVENT, readPortfolioState } from '../utils/portfolioStore';
+import { FORCE_REALTIME_SYNC_EVENT, isPageVisible } from '../utils/realtimeBus';
 import {
   BLOCK_BUCKETS,
   BEAR_BLOCKS,
@@ -33,8 +34,8 @@ import {
 
 const WOLFY_CACHE_KEY = 'cws_v17_wolfy_wave_cache';
 const WOLFY_CACHE_VERSION = 2;
-const TIP_TTL_MS = 2 * 60 * 1000;
-const CANDLES_TTL_MS = 15 * 60 * 1000;
+const TIP_TTL_MS = 30 * 1000;
+const CANDLES_TTL_MS = 3 * 60 * 1000;
 
 const CHART_RANGES = [
   { id: 'all', label: '全歷史 (2011–2030)', minH: 105000, maxH: 1181250 },
@@ -453,9 +454,25 @@ export default function WolfyWaveTab({ prices, privacyMode }) {
   useEffect(() => {
     refreshLive(false);
     const pollId = setInterval(() => {
-      refreshLive(false);
-    }, 60 * 1000);
-    return () => clearInterval(pollId);
+      if (isPageVisible()) {
+        refreshLive(false);
+      }
+    }, 30 * 1000);
+    const onVisible = () => {
+      if (isPageVisible()) {
+        refreshLive(false);
+      }
+    };
+    const onForceSync = () => {
+      refreshLive(true);
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener(FORCE_REALTIME_SYNC_EVENT, onForceSync);
+    return () => {
+      clearInterval(pollId);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener(FORCE_REALTIME_SYNC_EVENT, onForceSync);
+    };
   }, [refreshLive]);
 
   // Live mempool.space WebSocket with capped exponential backoff; updates ONLY tip fields (preserves candlesFetchedMs)

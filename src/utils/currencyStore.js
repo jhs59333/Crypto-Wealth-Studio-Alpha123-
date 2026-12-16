@@ -2,7 +2,7 @@ export const CURRENCY_PREFS_KEY = 'cws_v17_currency_prefs';
 export const FX_CACHE_KEY = 'cws_v17_fx_cache';
 export const CURRENCY_UPDATED_EVENT = 'cws-currency-updated';
 
-const FX_TTL_MS = 6 * 60 * 60 * 1000;
+const FX_TTL_MS = 15 * 60 * 1000;
 
 export function createDefaultCurrencyPrefs() {
   return {

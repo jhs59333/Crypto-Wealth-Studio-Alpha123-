@@ -31,13 +31,19 @@ import {
 import EtfFlowChart from './EtfFlowChart';
 import PerpetualFundingRadar from './PerpetualFundingRadar';
 import UsDebtChart from './UsDebtChart';
+import {
+  broadcastMacroLiveUpdated,
+  FORCE_REALTIME_SYNC_EVENT,
+  isPageVisible,
+  mergeLivePriceIntoLatestCandle,
+} from '../utils/realtimeBus';
 
 const KLINES_CACHE_KEY = 'cws_v17_klines_cache_v2';
-const KLINES_TTL_MS = 5 * 60 * 1000;
-const MACRO_REFRESH_MS = 5 * 60 * 1000;
+const KLINES_TTL_MS = 60 * 1000;
+const MACRO_REFRESH_MS = 2 * 60 * 1000;
 const MACRO_CACHE_TIME_KEY = 'cws_v17_macro_live_at';
 const MACRO_CACHE_DATA_KEY = 'cws_v17_macro_live_cache';
-const MACRO_TTL_MS = 60 * 60 * 1000;
+const MACRO_TTL_MS = 2 * 60 * 1000;
 
 const FNG_ZH_MAP = {
   'Extreme Fear': '極度恐慌',
@@ -522,6 +528,7 @@ export default function MarketStructureTab({
       localStorage.setItem(MACRO_CACHE_TIME_KEY, String(nowMs));
       localStorage.setItem(MACRO_CACHE_DATA_KEY, JSON.stringify(payload));
       setMacroSyncMeta({ status: 'live-synced', timeLabel: fmtTimeClock(nowMs) });
+      broadcastMacroLiveUpdated(payload);
     } else {
       setLiveMacro((prev) => prev || null);
       setMacroSyncMeta((prev) =>
@@ -532,7 +539,7 @@ export default function MarketStructureTab({
     }
   }, []);
 
-  // Load klines for active bar + 1D matrix + 1W Bull Market Support Band
+  // Load klines for active bar + 1D matrix + 1W Bull Market Support Band, plus 1m live refresh
   useEffect(() => {
     fetchKlines(bar, false);
     if (bar !== '1D' && !klinesByBarRef.current['1D']) {
@@ -541,16 +548,40 @@ export default function MarketStructureTab({
     if (bar !== '1W' && !klinesByBarRef.current['1W']) {
       fetchKlines('1W', false);
     }
+    const klinesTimer = setInterval(() => {
+      if (isPageVisible()) {
+        fetchKlines(bar, false);
+      }
+    }, KLINES_TTL_MS);
+    return () => clearInterval(klinesTimer);
   }, [bar, fetchKlines]);
 
-  // Load live macro on mount and refresh periodically (derivatives 1s stream lives in PerpetualFundingRadar)
+  // Load live macro on mount, 2m auto-poll, visibility recovery & global force-sync
   useEffect(() => {
     fetchLiveMacro(false);
     const timer = setInterval(() => {
-      fetchLiveMacro(false);
+      if (isPageVisible()) {
+        fetchLiveMacro(false);
+      }
     }, MACRO_REFRESH_MS);
-    return () => clearInterval(timer);
-  }, [fetchLiveMacro]);
+    const onVisible = () => {
+      if (isPageVisible()) {
+        fetchKlines(bar, false);
+        fetchLiveMacro(false);
+      }
+    };
+    const onForceSync = () => {
+      fetchKlines(bar, true);
+      fetchLiveMacro(true);
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener(FORCE_REALTIME_SYNC_EVENT, onForceSync);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener(FORCE_REALTIME_SYNC_EVENT, onForceSync);
+    };
+  }, [bar, fetchKlines, fetchLiveMacro]);
 
   // Reset hover index when symbol or timeframe changes
   useEffect(() => {
@@ -561,15 +592,17 @@ export default function MarketStructureTab({
   const dailyDataset = klinesByBar['1D'];
   const weeklyDataset = klinesByBar['1W'];
 
+  const liveSpotPrice = Number(prices?.[selectedSymbol]?.price);
+
   const activeCandles = useMemo(() => {
     const raw = activeDataset?.coins?.[selectedSymbol]?.candles;
-    return normalizeCandleList(raw);
-  }, [activeDataset, selectedSymbol]);
+    return mergeLivePriceIntoLatestCandle(normalizeCandleList(raw), liveSpotPrice);
+  }, [activeDataset, selectedSymbol, liveSpotPrice]);
 
   const weeklyCandles = useMemo(() => {
     const raw = weeklyDataset?.coins?.[selectedSymbol]?.candles;
-    return normalizeCandleList(raw);
-  }, [weeklyDataset, selectedSymbol]);
+    return mergeLivePriceIntoLatestCandle(normalizeCandleList(raw), liveSpotPrice);
+  }, [weeklyDataset, selectedSymbol, liveSpotPrice]);
 
   const selectedLivePrice = useMemo(() => {
     const p = Number(prices?.[selectedSymbol]?.price);

@@ -34,6 +34,7 @@ import {
   isApplyingRemote,
   notifyLocalDataChanged,
 } from '../utils/gistSync';
+import { FORCE_REALTIME_SYNC_EVENT, isPageVisible } from '../utils/realtimeBus';
 import {
   PORTFOLIO_UPDATED_EVENT,
   applyDeepWaterOrderFill,
@@ -232,9 +233,9 @@ export default function OverviewTab({
     };
   }, []);
 
-  // Hourly auto-refresh (60m TTL) + Chinese-first keyless live news fetch
+  // Real-time auto-refresh (3m TTL) + Chinese-first keyless live news fetch
   const fetchLivePublicNews = async (force = false) => {
-    const NEWS_TTL_MS = 60 * 60 * 1000;
+    const NEWS_TTL_MS = 3 * 60 * 1000;
     const CACHE_TIME_KEY = 'cws_v17_news_fetched_at_zh_v2';
     const CACHE_DATA_KEY = 'cws_v17_live_news_cache_zh_v2';
     const nowMs = Date.now();
@@ -309,7 +310,7 @@ export default function OverviewTab({
             tickers: ['$BTC', '$ETH'],
             sentiment: '中性警戒',
             title: item.title,
-            transmission: '繁體中文 RSS 每小時自動抓取最新頭條；點擊標題可開啟原文。',
+            transmission: '繁體中文 RSS 每 3 分鐘自動抓取最新頭條；點擊標題可開啟原文。',
             url: sanitizeHttpUrl(item.link),
           }));
           sourcesLabel = '動區動趨';
@@ -332,9 +333,25 @@ export default function OverviewTab({
   useEffect(() => {
     fetchLivePublicNews(false);
     const timer = setInterval(() => {
-      fetchLivePublicNews(false);
-    }, 5 * 60 * 1000);
-    return () => clearInterval(timer);
+      if (isPageVisible()) {
+        fetchLivePublicNews(false);
+      }
+    }, 3 * 60 * 1000);
+    const onVisible = () => {
+      if (isPageVisible()) {
+        fetchLivePublicNews(false);
+      }
+    };
+    const onForceSync = () => {
+      fetchLivePublicNews(true);
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener(FORCE_REALTIME_SYNC_EVENT, onForceSync);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener(FORCE_REALTIME_SYNC_EVENT, onForceSync);
+    };
   }, []);
 
   const fallbackPrices = useMemo(() => {

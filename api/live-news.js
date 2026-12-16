@@ -205,7 +205,7 @@ export default async function handler(req, res) {
         tickers: detectTickers(zhTitle),
         sentiment: detectSentiment(zhTitle),
         title: zhTitle,
-        transmission: '每小時自動彙整繁體中文財經／加密快訊（英文來源已自動中文化）；點擊標題可開啟原文。',
+        transmission: '每 3 分鐘自動彙整繁體中文財經／加密快訊（英文來源已自動中文化）；點擊標題可開啟原文。',
         url: item.url,
       };
     })
@@ -213,7 +213,7 @@ export default async function handler(req, res) {
 
   res.setHeader(
     'Cache-Control',
-    isForce || translatedItems.length === 0 ? 'no-store' : 's-maxage=300, stale-while-revalidate=600'
+    isForce || translatedItems.length === 0 ? 'no-store' : 'public, s-maxage=60, stale-while-revalidate=120'
   );
 
   return res.status(200).json({

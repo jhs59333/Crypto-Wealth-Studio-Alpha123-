@@ -30,6 +30,7 @@ import { COINS_CONFIG, CORRIDOR_THRESHOLDS, RADAR_EVENTS } from '../data/marketS
 import { formatMoney } from '../utils/currencyStore';
 import { CLOUD_APPLIED_EVENT, isApplyingRemote, notifyLocalDataChanged } from '../utils/gistSync';
 import { computeDualMarketSignals } from '../utils/taMetrics';
+import { FORCE_REALTIME_SYNC_EVENT, isPageVisible } from '../utils/realtimeBus';
 import {
   fetchSettlementTwapPrice,
   readDualTwapCache,
@@ -84,7 +85,7 @@ export {
 
 const DUAL_KLINES_CACHE_KEY = 'cws_v17_dual_klines_cache';
 const DERIVATIVES_CACHE_KEY = 'cws_v17_derivatives_cache';
-const DUAL_KLINES_TTL_MS = 3 * 60 * 1000;
+const DUAL_KLINES_TTL_MS = 60 * 1000;
 
 function csvCell(val) {
   const s = String(val ?? '');
@@ -317,10 +318,26 @@ export default function DualInvestmentPanel({
       if (active) setKlinesLoading(false);
     };
     refreshKlines(false);
-    const id = setInterval(() => refreshKlines(false), DUAL_KLINES_TTL_MS);
+    const id = setInterval(() => {
+      if (isPageVisible()) {
+        refreshKlines(false);
+      }
+    }, DUAL_KLINES_TTL_MS);
+    const onVisible = () => {
+      if (isPageVisible()) {
+        refreshKlines(false);
+      }
+    };
+    const onForceSync = () => {
+      refreshKlines(true);
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener(FORCE_REALTIME_SYNC_EVENT, onForceSync);
     return () => {
       active = false;
       clearInterval(id);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener(FORCE_REALTIME_SYNC_EVENT, onForceSync);
     };
   }, [hasNowOverride]);
 
