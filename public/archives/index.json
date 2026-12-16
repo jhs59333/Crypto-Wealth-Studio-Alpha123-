@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-15T01:05:00.000Z",
+  "updatedAt": "2026-12-16T01:05:00.000Z",
   "inlineDates": [
     "2026-11-29",
     "2026-11-28",
@@ -10,6 +10,11 @@
     "2026-11"
   ],
   "dates": [
+    {
+      "date": "2026-12-16",
+      "month": "2026-12",
+      "headline": "核心 PPI +0.4% 引爆美股續挫、BTC 失守 $45K 爆倉 $646M 與 ETH 逼近 $1,360，今夜迎零售銷售與超級央行前哨"
+    },
     {
       "date": "2026-12-15",
       "month": "2026-12",
@@ -236,6 +241,17 @@
       "hawkDims": 3,
       "doveDims": 1,
       "neutralDims": 2
+    },
+    {
+      "date": "2026-12-16",
+      "month": "2026-12",
+      "headline": "核心 PPI +0.4% 引爆美股續挫、BTC 失守 $45K 爆倉 $646M 與 ETH 逼近 $1,360，今夜迎零售銷售與超級央行前哨",
+      "doveConf": 44,
+      "hawkConf": 89,
+      "neutralConf": 91,
+      "hawkDims": 4,
+      "doveDims": 1,
+      "neutralDims": 1
     }
   ]
 }
