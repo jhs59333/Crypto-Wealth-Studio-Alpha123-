@@ -214,7 +214,7 @@ const KNOWN_TICKER_PATTERNS = [
   { regex: /\bSOL\b|solana/i, ticker: 'SOL' },
   { regex: /\bONDO\b/i, ticker: 'ONDO' },
   { regex: /\bHBAR\b|hedera/i, ticker: 'HBAR' },
-  { regex: /\bLINK\b|chainlink/i, ticker: 'LINK' },
+  { regex: /\bLINK\b|[Cc][Hh][Aa][Ii][Nn][Ll][Ii][Nn][Kk]/, ticker: 'LINK' },
   { regex: /\bADA\b|cardano/i, ticker: 'ADA' },
   { regex: /\bXRP\b|ripple/i, ticker: 'XRP' },
   { regex: /\bBNB\b|binance alpha|幣安/i, ticker: 'BNB' },
@@ -330,6 +330,183 @@ export function classifyBuzzText(text) {
     narrativeIds: narrativeIds.slice(0, 3),
     sentiment,
     tickers: tickers.length > 0 ? tickers : ['CRYPTO'],
+  };
+}
+
+const PORTFOLIO_SIX_COINS = new Set(['BTC', 'ETH', 'ADA', 'ONDO', 'HBAR', 'LINK']);
+
+/**
+ * Extract up to 4 deduplicated high-signal quantitative metrics (USD amounts, coin sizes, leverage, %).
+ */
+export function extractBuzzMetrics(text) {
+  const raw = String(text || '');
+  if (!raw) return [];
+  const patterns = [
+    /\$[0-9,]+(?:\.[0-9]+)?\s*(?:[BMKT]\b|萬|億|兆)?/gi,
+    /[0-9,]+(?:\.[0-9]+)?\s*(?:萬美元|億美元|兆美元|百萬美元|億台幣|萬元)/g,
+    /[0-9,]+(?:\.[0-9]+)?\s*(?:[萬億MKB])?\s*(?:枚|顆)?\s*\$?(?:BTC|ETH|SOL|USDT|USDC|TRUMP|XRP|ADA|ONDO|HBAR|LINK|BNB|TAO)\b/gi,
+    /[+-]?[0-9]+(?:\.[0-9]+)?%/g,
+    /\b[0-9]{1,3}x\b/gi,
+  ];
+  const seen = new Set();
+  const out = [];
+  for (const re of patterns) {
+    const matches = raw.match(re) || [];
+    for (const m of matches) {
+      const clean = m.replace(/\s+/g, ' ').trim();
+      if (!clean) continue;
+      const dedupeKey = clean.toLowerCase().replace(/[\s,$]/g, '');
+      if (!dedupeKey || seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      out.push(clean);
+      if (out.length >= 4) return out;
+    }
+  }
+  return out;
+}
+
+function normCompareText(s) {
+  return String(s || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\u4e00-\u9fff]+/g, '');
+}
+
+/**
+ * Produce structured, non-predictive key takeaways & 6-coin portfolio context for direct in-card reading.
+ */
+export function analyzeBuzzDiscussion(item = {}) {
+  const title = String(item.title || item.originalTitle || '').trim();
+  const originalTitle = String(item.originalTitle || '').trim();
+  const rawExcerpt = String(item.excerpt || '').replace(/\s+/g, ' ').trim();
+  const topReplies = Array.isArray(item.topReplies)
+    ? item.topReplies.map((r) => String(r || '').trim()).filter(Boolean).slice(0, 3)
+    : [];
+  const source = String(item.source || '').trim();
+  const sentiment = String(item.sentiment || '觀點交鋒').trim();
+  const tickers = Array.isArray(item.tickers) ? item.tickers : [];
+  const combinedForClassification = `${title} ${originalTitle} ${rawExcerpt}`;
+
+  // Classify event type ordered by specificity
+  let eventType = 'narrative_focus';
+  let eventLabel = '賽道焦點';
+  if (/巨鯨|大戶|whale|liquidat|爆倉|清算|dumping|存入|轉入|充值|falconx|bitgo|hyperliquid|做空|做多|多头|空头|多頭|空頭|爆虧|浮盈|浮虧|割肉/i.test(combinedForClassification)) {
+    eventType = 'whale_flow';
+    eventLabel = '巨鯨／籌碼異動';
+  } else if (/\betf\b|netflow|淨流出|淨流入|净流出|净流入|inflow|outflow|blackrock|ibit/i.test(combinedForClassification)) {
+    eventType = 'etf_flow';
+    eventLabel = 'ETF 資金流';
+  } else if (/upbit|bithumb|listing|delist|上新|下架|新幣|launchpool|alpha/i.test(combinedForClassification)) {
+    eventType = 'exchange_event';
+    eventLabel = '交易所上下幣';
+  } else if (/hack|exploit|quantum|elliptic|量子|破解|漏洞|被盜|被駭|攻擊|攻击/i.test(combinedForClassification)) {
+    eventType = 'security_risk';
+    eventLabel = '安全／技術風險';
+  } else if (/\bsec\b|\bcftc\b|\bfed\b|\bfomc\b|\bcpi\b|tax|charter|bank|牌照|牌照|監管|监管|稅|税|法案|聯準會|央行/i.test(combinedForClassification)) {
+    eventType = 'policy_macro';
+    eventLabel = '監管／總經政策';
+  } else if (
+    source === 'PTT 數位貨幣板' ||
+    source === 'V2EX 幣圈' ||
+    /求助|怎麼看|接刀|避雷|定投|如何买|怎么办/i.test(combinedForClassification)
+  ) {
+    eventType = 'retail_chat';
+    eventLabel = '散戶真實體感';
+  } else if (
+    source === 'EthResearch' ||
+    source === 'Ethereum Magicians' ||
+    source === 'Aave 治理' ||
+    /\bupgrade\b|\beip\b|\brollup\b|\bstaking\b|升級|治理提案/i.test(combinedForClassification)
+  ) {
+    eventType = 'protocol_dev';
+    eventLabel = '協議研發／治理';
+  }
+
+  // Strip duplicate title prefix from excerpt
+  let remainingExcerpt = rawExcerpt;
+  const titleNorm = normCompareText(title);
+  if (remainingExcerpt && titleNorm.length >= 12) {
+    const leadSlice = remainingExcerpt.slice(0, Math.min(remainingExcerpt.length, title.length + 18));
+    if (normCompareText(leadSlice).startsWith(titleNorm.slice(0, Math.min(24, titleNorm.length)))) {
+      const idx = remainingExcerpt.indexOf('。');
+      const idxPipe = remainingExcerpt.indexOf('|');
+      const idxDot = remainingExcerpt.indexOf('. ');
+      const cutCandidates = [idx, idxPipe, idxDot].filter((n) => n > 8 && n <= title.length + 28);
+      if (cutCandidates.length > 0) {
+        remainingExcerpt = remainingExcerpt.slice(Math.min(...cutCandidates) + 1).trim();
+      } else if (remainingExcerpt.length > title.length + 8) {
+        remainingExcerpt = remainingExcerpt.slice(title.length).trim();
+      } else {
+        remainingExcerpt = '';
+      }
+    }
+  }
+  remainingExcerpt = remainingExcerpt.replace(/^[\s|•·\-—:.。]+|[\s|•·\-—]+$/g, '').trim();
+
+  const rawSentences = remainingExcerpt
+    .split(/(?<=[。！？!?])\s+|\s*\|\s*|\n+/)
+    .map((s) => s.replace(/^[\s•·\-—|]+|[\s|]+$/g, '').trim())
+    .filter((s) => normCompareText(s).length >= 6 && s.length >= 8);
+
+  const uniqueSentences = [];
+  const seenSent = new Set();
+  for (const s of rawSentences) {
+    const n = normCompareText(s);
+    if (!n || n === titleNorm || titleNorm.includes(n) || seenSent.has(n)) continue;
+    seenSent.add(n);
+    uniqueSentences.push(s);
+  }
+
+  const metrics = extractBuzzMetrics(combinedForClassification);
+  const linkedPortfolio = tickers.filter((tk) => PORTFOLIO_SIX_COINS.has(tk));
+
+  let summary = '';
+  if (uniqueSentences.length > 0) {
+    summary = uniqueSentences[0].slice(0, 150);
+  } else if (normCompareText(remainingExcerpt).length >= 10 && normCompareText(remainingExcerpt) !== titleNorm) {
+    summary = remainingExcerpt.slice(0, 150);
+  } else {
+    const tickerLabel = tickers.filter((t) => t !== 'CRYPTO').slice(0, 3).map((t) => `$${t}`).join(' / ') || '加密市場';
+    const metricHint = metrics.length > 0 ? `，關鍵數據涵蓋 ${metrics.slice(0, 2).join('、')}` : '';
+    summary = `來源（${source || '社群匯整'}）聚焦 ${tickerLabel} 之「${eventLabel}」討論（目前傾向：${sentiment}）${metricHint}。`;
+  }
+
+  const keyPoints = uniqueSentences
+    .slice(uniqueSentences[0] === summary ? 1 : 0, 4)
+    .map((s) => (s.length > 85 ? `${s.slice(0, 84)}…` : s));
+
+  const heldTag = linkedPortfolio.length > 0 ? `直接涉及底倉 ${linkedPortfolio.join(' / ')}：` : '';
+  let impactNote = '';
+  if (eventType === 'whale_flow') {
+    impactNote = `${heldTag}大戶轉帳／爆倉易引發短線插針波動；不追單，依 16:00 雙幣接飛刀熔斷與深水限價單紀律執行。`;
+  } else if (eventType === 'etf_flow') {
+    impactNote = `${heldTag}機構 ETF 淨流量牽動中期籌碼節奏；維持 6 幣固定定投與預留深水掛單，不隨單日流出入改倉。`;
+  } else if (eventType === 'exchange_event') {
+    impactNote = linkedPortfolio.length > 0
+      ? `${heldTag}交易所上下幣影響流動性與短線波動，觀察現貨深度即可，不碰合約槓桿。`
+      : '僅作為場內風險偏好與 Alpha 上新熱度參考，嚴守 6 幣零槓桿範圍不追買雜幣。';
+  } else if (eventType === 'security_risk') {
+    impactNote = `${heldTag}安全／技術風險消息易放大恐慌插針；確認現貨資產存放安全，嚴禁恐慌割肉或高槓桿抄底。`;
+  } else if (eventType === 'policy_macro') {
+    impactNote = `${heldTag}監管與總經政策若與本輪行事曆重疊，留意 16:00 雙幣 Tier-1／Tier-2 鎖倉警戒狀態。`;
+  } else if (eventType === 'retail_chat') {
+    impactNote = `${heldTag}反映華語／台港散戶真實情緒溫度與痛點，作為逆向恐慌觀察指標而不依情緒下單。`;
+  } else if (eventType === 'protocol_dev') {
+    impactNote = `${heldTag}偏中長期底層升級與治理共識，對當日 16:00 結算無直接衝擊。`;
+  } else {
+    impactNote = linkedPortfolio.length > 0
+      ? `${heldTag}持續追蹤賽道資金延續性，並對照雙帳戶配置缺口評估定投分配。`
+      : '屬跨賽道輿情觀察訊號，維持 6 幣零槓桿與雙線定投紀律即可。';
+  }
+
+  return {
+    eventLabel,
+    summary,
+    keyPoints,
+    metrics,
+    topReplies,
+    linkedPortfolio,
+    impactNote,
+    hasFullExcerpt: Boolean(remainingExcerpt),
   };
 }
 
@@ -579,7 +756,11 @@ export function rankCryptoBuzz({
     if (url) seenUrls.add(url);
     if (titleKey) seenTitles.add(titleKey);
 
-    const cls = classifyBuzzText(`${title} ${originalTitle}`);
+    const excerpt = String(raw.excerpt || '').trim();
+    const topReplies = Array.isArray(raw.topReplies)
+      ? raw.topReplies.map((r) => String(r || '').trim()).filter(Boolean).slice(0, 3)
+      : [];
+    const cls = classifyBuzzText(`${title} ${originalTitle} ${excerpt.slice(0, 180)}`);
     const publishedTs = Number(raw.publishedTs);
     const ageHours = Number.isFinite(publishedTs)
       ? Math.max(0.1, (nowMs - publishedTs) / 3600_000)
@@ -611,12 +792,27 @@ export function rankCryptoBuzz({
       communityBoost + engagementBoost + recencyBoost + trendingCoinHit + narrativeBoost
     );
 
+    const analysis = analyzeBuzzDiscussion({
+      title,
+      originalTitle,
+      excerpt,
+      topReplies,
+      source: srcName,
+      sourceType: raw.sourceType || 'global_media',
+      narrativeIds: cls.narrativeIds,
+      sentiment: cls.sentiment,
+      tickers: cls.tickers,
+    });
+
     cleanDiscussions.push({
       id: raw.id || `buzz-${cleanDiscussions.length}`,
       source: srcName,
       sourceType: raw.sourceType || 'global_media',
       title,
       originalTitle,
+      excerpt,
+      topReplies,
+      analysis,
       url,
       publishedTs: Number.isFinite(publishedTs) ? publishedTs : nowMs,
       publishedAt: raw.publishedAt || '',

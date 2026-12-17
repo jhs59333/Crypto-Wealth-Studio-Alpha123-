@@ -5,9 +5,11 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { createServer as createViteServer } from 'vite';
 
 import {
+  analyzeBuzzDiscussion,
   BUZZ_CACHE_KEY,
   classifyBuzzText,
   computeFallbackSectorStatsFromBinanceTickers,
+  extractBuzzMetrics,
   isCryptoRelevant,
   rankCryptoBuzz,
   readCryptoBuzzCache,
@@ -15,6 +17,7 @@ import {
 } from '../src/utils/cryptoBuzzEngine.js';
 import {
   collectCryptoBuzz,
+  parsePttArticleHtml,
   parsePttDigiCurrencyHtml,
   parseTelegramChannelHtml,
 } from '../api/crypto-buzz.js';
@@ -198,6 +201,21 @@ test('4. collectCryptoBuzz handles mocked multi-source fetch (Binance Square, HN
         }),
       };
     }
+    if (s.includes('M.1765940000.A.123.html')) {
+      return {
+        ok: true,
+        text: async () => `
+          <div id="main-content">
+            <div class="article-metaline"><span class="article-meta-tag">作者</span><span class="article-meta-value">satoshi_tw</span></div>
+            <div class="article-metaline-right"><span class="article-meta-tag">看板</span><span class="article-meta-value">DigiCurrency</span></div>
+            昨晚美股開盤後 BTC 一度跌破支撐，大家是繼續定期定額還是等深水限價單？
+            <span class="f2">※ 發信站: 批踢踢實業坊(ptt.cc)</span>
+          </div>
+          <div class="push"><span class="f1 hl push-tag">推 </span><span class="f3 hl push-userid">hodl1</span><span class="f3 push-content">: 定投不停扣，跌深才接</span></div>
+          <div class="push"><span class="f1 hl push-tag">推 </span><span class="f3 hl push-userid">hodl2</span><span class="f3 push-content">: 別開槓桿就能活過熊市</span></div>
+        `,
+      };
+    }
     if (s.includes('ptt.cc/bbs/DigiCurrency')) {
       return {
         ok: true,
@@ -224,6 +242,7 @@ test('4. collectCryptoBuzz handles mocked multi-source fetch (Binance Square, HN
           {
             id: 991234,
             title: '手里有闲钱现在定投 BTC 还是 ETH？',
+            content: '每月固定投入 $500 美元，目前 BTC 占比已达 60%，考虑是否补齐 ETH 仓位。',
             url: 'https://www.v2ex.com/t/991234',
             replies: 18,
             last_touched: Math.floor(Date.now() / 1000) - 240,
@@ -332,7 +351,7 @@ test('4. collectCryptoBuzz handles mocked multi-source fetch (Binance Square, HN
       return {
         ok: true,
         text: async () =>
-          `<rss><channel><item><title>AI Agents 算力板塊全面領漲</title><link>https://www.blocktempo.com/ai</link><pubDate>${new Date().toUTCString()}</pubDate></item><item><title>字節跳動發布 Seedance 2.6，支援原生 4K、API 即將發布</title><link>https://www.blocktempo.com/seedance</link><pubDate>${new Date().toUTCString()}</pubDate></item></channel></rss>`,
+          `<rss><channel><item><title>AI Agents 算力板塊全面領漲</title><description><![CDATA[去中心化算力與 AI Agent 協議單日成交量放大 35%，帶動 TAO 等代幣資金回流。〈 AI Agents 算力板塊全面領漲 〉這篇文章最早發佈於動區BlockTempo]]></description><link>https://www.blocktempo.com/ai</link><pubDate>${new Date().toUTCString()}</pubDate></item><item><title>字節跳動發布 Seedance 2.6，支援原生 4K、API 即將發布</title><link>https://www.blocktempo.com/seedance</link><pubDate>${new Date().toUTCString()}</pubDate></item></channel></rss>`,
       };
     }
     return { ok: false, status: 503, text: async () => '' };
@@ -371,6 +390,8 @@ test('4. collectCryptoBuzz handles mocked multi-source fetch (Binance Square, HN
   assert.ok(tgLookPost);
   assert.equal(tgLookPost.sourceType, 'community');
   assert.equal(tgLookPost.viewsBadge, '12.4K');
+  assert.ok(tgLookPost.analysis?.summary);
+  assert.ok(tgLookPost.analysis?.metrics?.includes('$92.88M'));
 
   const tgBwePost = result.discussions.find((d) => d.source === 'TG · 方程式新聞');
   assert.ok(tgBwePost);
@@ -387,12 +408,21 @@ test('4. collectCryptoBuzz handles mocked multi-source fetch (Binance Square, HN
   assert.equal(pttPost.author, 'satoshi_tw');
   assert.equal(pttPost.pushBadge, '爆');
   assert.equal(pttPost.upvotes, 100);
+  assert.ok(pttPost.excerpt.includes('定期定額'));
+  assert.equal(pttPost.analysis?.topReplies?.length, 2);
 
   const v2exPost = result.discussions.find((d) => d.source === 'V2EX 幣圈');
   assert.ok(v2exPost);
   assert.equal(v2exPost.sourceType, 'community');
   assert.equal(v2exPost.author, 'v2ex_hodler');
   assert.equal(v2exPost.comments, 18);
+  assert.ok(v2exPost.excerpt.includes('$500'));
+  assert.ok(v2exPost.analysis?.summary.includes('$500'));
+
+  const blockTempoPost = result.discussions.find((d) => d.source === '動區動趨');
+  assert.ok(blockTempoPost);
+  assert.ok(blockTempoPost.excerpt.includes('35%'));
+  assert.equal(blockTempoPost.excerpt.includes('這篇文章最早發佈於'), false);
 
   const ethResPost = result.discussions.find((d) => d.source === 'EthResearch');
   assert.ok(ethResPost);
@@ -449,6 +479,8 @@ test('5. Vite SSR renders CryptoBuzzTab & App with 幣圈熱點 nav and zero NaN
             source: 'PTT 數位貨幣板',
             sourceType: 'community',
             title: '[閒聊] BTC 大跌大家開始接刀了嗎',
+            excerpt: '目前只用現貨低接，不碰任何高倍槓桿，等深水掛單觸發。',
+            topReplies: ['等 $41,600 再加碼！', '這次槓桿清算超快'],
             url: 'https://www.ptt.cc/bbs/DigiCurrency/M.1765940000.A.999.html',
             publishedTs: Date.now() - 300_000,
             publishedAt: '12/16 19:15',
@@ -462,6 +494,7 @@ test('5. Vite SSR renders CryptoBuzzTab & App with 幣圈熱點 nav and zero NaN
             source: 'TG · WatcherGuru',
             sourceType: 'community',
             title: 'Whales accumulate BTC dips as elliptic quantum debate surges',
+            excerpt: 'Large wallets moved 2,163 BTC ($92.88M) into exchanges while open interest shifted -3.5% intraday.',
             url: 'https://t.me/WatcherGuru/16830',
             publishedTs: Date.now() - 120_000,
             publishedAt: '12/16 19:18',
@@ -505,6 +538,12 @@ test('5. Vite SSR renders CryptoBuzzTab & App with 幣圈熱點 nav and zero NaN
     assert.ok(cachedHtml.includes('55.9K 瀏覽'));
     assert.ok(cachedHtml.includes('@MrTaxes'));
     assert.ok(cachedHtml.includes('推 爆'));
+    assert.ok(cachedHtml.includes('重點分析'));
+    assert.ok(cachedHtml.includes('盤面脈絡：'));
+    assert.ok(cachedHtml.includes('2,163 BTC'));
+    assert.ok(cachedHtml.includes('$92.88M'));
+    assert.ok(cachedHtml.includes('-3.5%'));
+    assert.ok(cachedHtml.includes('鄉民熱評'));
     assert.ok(cachedHtml.includes('RWA 實體資產代幣化'));
     assert.ok(cachedHtml.includes('RWA 賽道資金回流：ONDO 與 LINK 成為討論焦點'));
     assert.ok(cachedHtml.includes('今日飆升細分賽道'));
@@ -607,4 +646,51 @@ test('7. parseTelegramChannelHtml decodes entities, strips boilerplate, parses v
   assert.equal(posts[0].reachLabel, '642K');
   assert.equal(isCryptoRelevant(posts[0].title, 'community', 'TG · WatcherGuru'), true);
   assert.equal(isCryptoRelevant(posts[1].title, 'community', 'TG · WatcherGuru'), false);
+});
+
+test('8. extractBuzzMetrics, analyzeBuzzDiscussion, and parsePttArticleHtml generate full in-card insights', () => {
+  const metrics = extractBuzzMetrics('巨鯨存入 2,163 BTC（$92.88M）並開立 20x 多單，波動 -3.5%');
+  assert.ok(metrics.includes('$92.88M'));
+  assert.ok(metrics.includes('2,163 BTC'));
+  assert.ok(metrics.includes('-3.5%'));
+  assert.ok(metrics.includes('20x'));
+
+  const btcWhaleAnalysis = analyzeBuzzDiscussion({
+    title: '巨鯨向幣安存入大量 BTC',
+    excerpt: '巨鯨向幣安存入大量 BTC。地址在過去 9 小時轉入 2,163 BTC（$92.88M），短線拋壓受到市場關注！',
+    source: 'TG · Lookonchain',
+    sentiment: '警覺偏空',
+    tickers: ['BTC'],
+  });
+  assert.equal(btcWhaleAnalysis.eventLabel, '巨鯨／籌碼異動');
+  assert.deepEqual(btcWhaleAnalysis.linkedPortfolio, ['BTC']);
+  assert.equal(btcWhaleAnalysis.summary.startsWith('巨鯨向幣安存入大量 BTC'), false);
+  assert.ok(btcWhaleAnalysis.summary.includes('2,163 BTC'));
+  assert.ok(btcWhaleAnalysis.impactNote.includes('直接涉及底倉 BTC'));
+
+  const listingAnalysis = analyzeBuzzDiscussion({
+    title: 'Upbit 上新 COOKIE 韓元交易對',
+    excerpt: '',
+    source: 'TG · 方程式新聞',
+    sentiment: '熱議偏多',
+    tickers: ['CRYPTO'],
+  });
+  assert.equal(listingAnalysis.eventLabel, '交易所上下幣');
+  assert.deepEqual(listingAnalysis.linkedPortfolio, []);
+  assert.ok(listingAnalysis.impactNote.includes('嚴守 6 幣零槓桿範圍'));
+
+  const pttHtml = `
+    <div id="main-content">
+      <div class="article-metaline"><span class="article-meta-tag">作者</span><span class="article-meta-value">tester</span></div>
+      <div class="article-metaline-right"><span class="article-meta-tag">看板</span><span class="article-meta-value">DigiCurrency</span></div>
+      近期回撤已經觸及我的深水接針區，堅持零槓桿分批買進。\n--
+      <span class="f2">※ 發信站: 批踢踢實業坊(ptt.cc)</span>
+    </div>
+    <div class="push"><span class="f1 hl push-tag">推 </span><span class="f3 push-content">: 同意，現貨抱緊最重要</span></div>
+    <div class="push"><span class="f1 hl push-tag">推 </span><span class="f3 push-content">: 不開合約睡得安穩</span></div>
+  `;
+  const parsedPttPost = parsePttArticleHtml(pttHtml);
+  assert.ok(parsedPttPost.excerpt.includes('深水接針區'));
+  assert.equal(parsedPttPost.excerpt.includes('作者'), false);
+  assert.equal(parsedPttPost.topReplies.length, 2);
 });

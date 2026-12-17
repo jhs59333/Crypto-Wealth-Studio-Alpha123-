@@ -1,5 +1,5 @@
 import { decodeEntities, sanitizeHttpUrl } from './live-news.js';
-import { BUZZ_BINANCE_LEADERS, rankCryptoBuzz } from '../src/utils/cryptoBuzzEngine.js';
+import { analyzeBuzzDiscussion, BUZZ_BINANCE_LEADERS, rankCryptoBuzz } from '../src/utils/cryptoBuzzEngine.js';
 
 const RSS_FEEDS = [
   { name: 'PANews', sourceType: 'zh_media', url: 'https://www.panewslab.com/rss.xml', maxCount: 6 },
@@ -34,6 +34,31 @@ function formatTaipeiTime(ts) {
   });
 }
 
+function cleanExcerptText(raw, maxLen = 460) {
+  const spaced = String(raw || '')
+    .replace(/<br\s*\/?>/gi, ' | ')
+    .replace(/<\/p>/gi, ' ');
+  return decodeEntities(spaced)
+    .replace(/🔴\s*Source:.*$/i, '')
+    .replace(/🔗\s*Source:.*$/i, '')
+    .replace(/\(Auto match[^)]*\)/gi, '')
+    .replace(/https?:\/\/\S+/gi, '')
+    .replace(/^🔍\s*链上侦探\s*\|\s*/, '')
+    .replace(/〈[^〉]+〉這篇文章最早發佈於.*$/u, '')
+    .replace(/The post .*? appeared first on.*$/i, '')
+    .replace(/BlockBeats\s*消息，.*$/i, '')
+    .replace(/深潮\s*TechFlow\s*消息，.*$/i, '')
+    .replace(/传送门\s*👉.*$/u, '')
+    .replace(/—\s*link(\s*\|\s*AI\s*comment)?/gi, '')
+    .replace(/\|\s*AI\s*comment/gi, '')
+    .replace(/\[\.\.\.\]|\[…\]|\[&#8230;\]/g, '')
+    .replace(/(\s*\|\s*)+/g, ' | ')
+    .replace(/^[\s|]+|[\s|]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
 function parseRssFeed(xml, sourceName, sourceType, maxCount = 6) {
   const items = [];
   const blocks = String(xml || '').match(/<item[\s>][\s\S]*?<\/item>/gi) || [];
@@ -42,6 +67,8 @@ function parseRssFeed(xml, sourceName, sourceType, maxCount = 6) {
     const title = extractTag(b, 'title');
     const url = sanitizeHttpUrl(extractTag(b, 'link'));
     const pubDate = extractTag(b, 'pubDate');
+    const rawDesc = extractTag(b, 'description') || extractTag(b, 'content:encoded');
+    const excerpt = cleanExcerptText(rawDesc, 420);
     if (!title) continue;
     const parsedTs = pubDate ? Date.parse(pubDate) : Date.now();
     const publishedTs = Number.isFinite(parsedTs) ? parsedTs : Date.now();
@@ -51,6 +78,7 @@ function parseRssFeed(xml, sourceName, sourceType, maxCount = 6) {
       sourceType,
       title,
       originalTitle: title,
+      excerpt,
       url,
       publishedTs,
       publishedAt: formatTaipeiTime(publishedTs),
@@ -65,12 +93,12 @@ function hasChinese(text) {
   return /[\u4e00-\u9fff]/.test(String(text || ''));
 }
 
-async function translateHeadlineZhTw(fetchImpl, text) {
+async function translateTextZhTw(fetchImpl, text) {
   const raw = String(text || '').trim();
   if (!raw || hasChinese(raw)) return raw;
   try {
     const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=zh-TW&dt=t&q=${encodeURIComponent(raw)}`;
-    const res = await fetchImpl(url, { signal: AbortSignal.timeout(2200) });
+    const res = await fetchImpl(url, { signal: AbortSignal.timeout(2400) });
     if (!res.ok) return raw;
     const json = await res.json();
     const translated = Array.isArray(json?.[0])
@@ -80,6 +108,27 @@ async function translateHeadlineZhTw(fetchImpl, text) {
   } catch {
     return raw;
   }
+}
+
+async function translateTitleAndExcerptZhTw(fetchImpl, title, excerpt = '') {
+  const rawTitle = String(title || '').trim();
+  const rawExcerpt = String(excerpt || '').trim().slice(0, 260);
+  if (!rawExcerpt || rawExcerpt === rawTitle) {
+    return { title: await translateTextZhTw(fetchImpl, rawTitle), excerpt: rawExcerpt };
+  }
+  const combined = `${rawTitle}\n---\n${rawExcerpt}`;
+  const translated = await translateTextZhTw(fetchImpl, combined);
+  const parts = translated.split(/\n?\s*---\s*\n?/);
+  if (parts.length >= 2) {
+    return {
+      title: parts[0].trim() || rawTitle,
+      excerpt: parts.slice(1).join(' ').trim() || rawExcerpt,
+    };
+  }
+  return {
+    title: translated || rawTitle,
+    excerpt: rawExcerpt,
+  };
 }
 
 function stripHtmlTags(raw) {
@@ -148,6 +197,35 @@ export function parsePttDigiCurrencyHtml(html, nowMs = Date.now()) {
   return { posts: posts.reverse(), prevPageHref };
 }
 
+/**
+ * Parse single PTT DigiCurrency article HTML to extract main OP text & top push replies.
+ */
+export function parsePttArticleHtml(html) {
+  const rawHtml = String(html || '');
+  const mainMatch =
+    rawHtml.match(/id="main-content"[^>]*>([\s\S]*?)<span class="f2">※ 發信站/i) ||
+    rawHtml.match(/id="main-content"[^>]*>([\s\S]*?)<div class="push">/i);
+  let excerpt = '';
+  if (mainMatch) {
+    const withoutMeta = mainMatch[1]
+      .replace(/<div class="article-metaline(?:-right)?">[\s\S]*?<\/div>/gi, ' ')
+      .replace(/※ 引述[^\n<]*/g, ' ')
+      .replace(/--\s*$/g, ' ');
+    excerpt = cleanExcerptText(withoutMeta, 420);
+  }
+
+  const topReplies = [];
+  const pushMatches = rawHtml.matchAll(/<span class="f3 push-content">:\s*([\s\S]*?)<\/span>/gi);
+  for (const m of pushMatches) {
+    const reply = cleanExcerptText(m[1], 110);
+    if (reply.length >= 4 && !topReplies.includes(reply)) {
+      topReplies.push(reply);
+      if (topReplies.length >= 3) break;
+    }
+  }
+  return { excerpt, topReplies };
+}
+
 function parseV2exTopics(items, { maxCount = 6, nowMs = Date.now() } = {}) {
   const list = Array.isArray(items) ? items : [];
   const posts = [];
@@ -160,12 +238,14 @@ function parseV2exTopics(items, { maxCount = 6, nowMs = Date.now() } = {}) {
     const url = sanitizeHttpUrl(item.url || `https://www.v2ex.com/t/${item.id}`);
     const comments = Math.max(0, Number(item.replies || 0));
     const author = String(item.member?.username || '').trim();
+    const excerpt = cleanExcerptText(item.content || '', 420);
     posts.push({
       id: `v2ex-${item.id}`,
       source: 'V2EX 幣圈',
       sourceType: 'community',
       title,
       originalTitle: title,
+      excerpt,
       url,
       publishedTs,
       publishedAt: formatTaipeiTime(publishedTs),
@@ -197,12 +277,14 @@ function parseDiscourseTopics(json, { baseUrl, sourceName, idPrefix, maxCount = 
     const author = opPoster?.user_id ? String(usersById.get(opPoster.user_id) || '') : '';
     const upvotes = Math.max(0, Number(topic.like_count || 0));
     const comments = Math.max(0, Number(topic.posts_count || 1) - 1);
+    const excerpt = cleanExcerptText(topic.excerpt || '', 420);
     posts.push({
       id: `${idPrefix}-${topic.id}`,
       source: sourceName,
       sourceType: 'community',
       title,
       originalTitle: title,
+      excerpt,
       url,
       publishedTs,
       publishedAt: formatTaipeiTime(publishedTs),
@@ -254,21 +336,15 @@ export function parseTelegramChannelHtml(
     const textMatch = block.match(/tgme_widget_message_text[^"]*"[^>]*>([\s\S]*?)<\/div>/i);
     if (!textMatch) continue;
 
-    const rawText = decodeEntities(textMatch[1].replace(/<br\s*\/?>/gi, ' '));
-    const cleaned = rawText
-      .replace(/🔴\s*Source:.*$/i, '')
-      .replace(/🔗\s*Source:.*$/i, '')
-      .replace(/\(Auto match[^)]*\)/gi, '')
-      .replace(/https?:\/\/\S+/gi, '')
-      .replace(/^🔍\s*链上侦探\s*\|\s*/, '')
-      .replace(/BlockBeats\s*消息，.*$/i, '')
-      .replace(/深潮\s*TechFlow\s*消息，.*$/i, '')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 165);
+    const excerpt = cleanExcerptText(textMatch[1], 480);
+    if (excerpt.length < 12) continue;
+    if (/(Channel created|邀請碼|返佣|返傭|註冊連結|廣告合作)/i.test(excerpt)) continue;
 
-    if (cleaned.length < 12) continue;
-    if (/(Channel created|邀請碼|返佣|返傭|註冊連結|廣告合作)/i.test(cleaned)) continue;
+    const firstClause = excerpt.split(/\s*\|\s*|(?<=[。！？!?])\s+/)[0]?.trim() || '';
+    const title =
+      firstClause.length >= 16 && firstClause.length <= 125
+        ? firstClause
+        : excerpt.slice(0, 120);
 
     const viewsMatch = block.match(/<span class="tgme_widget_message_views">([^<]+)<\/span>/i);
     const viewsBadge = viewsMatch ? viewsMatch[1].trim() : '';
@@ -282,8 +358,9 @@ export function parseTelegramChannelHtml(
       id: `tg-${dataPost ? dataPost.replace('/', '-') : `${handle}-${posts.length}`}`,
       source: sourceName || `TG · ${handle}`,
       sourceType: 'community',
-      title: cleaned,
-      originalTitle: cleaned,
+      title,
+      originalTitle: title,
+      excerpt,
       url,
       publishedTs,
       publishedAt: formatTaipeiTime(publishedTs),
@@ -507,12 +584,14 @@ export async function collectCryptoBuzz({ fetchImpl = fetch, translate = true, n
       const publishedTs =
         rawTs > 1e12 ? rawTs : rawTs > 1e8 ? rawTs * 1000 : nowMs;
       const postUrl = sanitizeHttpUrl(post.webLink || post.shareLink || '');
+      const excerpt = cleanExcerptText(post.aiSummary || post.subTitle || '', 420);
       discussions.push({
         id: `square-${post.id || added}`,
         source: 'Binance 快訊',
         sourceType: 'global_media',
         title: rawTitle,
         originalTitle: rawTitle,
+        excerpt,
         url: postUrl,
         publishedTs,
         publishedAt: formatTaipeiTime(publishedTs),
@@ -565,7 +644,7 @@ export async function collectCryptoBuzz({ fetchImpl = fetch, translate = true, n
     }
   });
 
-  // First pass rank to pick the hottest English posts for zh-TW translation
+  // First pass rank to pick top discussions for PTT body enrichment & zh-TW translation
   const rankedInitial = rankCryptoBuzz({
     discussions,
     cgTrendingCoins,
@@ -575,18 +654,46 @@ export async function collectCryptoBuzz({ fetchImpl = fetch, translate = true, n
     nowMs,
   });
 
+  // Enrich top 4 PTT DigiCurrency posts with real OP body & top push comments
+  const pttTargets = rankedInitial.discussions
+    .filter((d) => d.source === 'PTT 數位貨幣板' && d.url && !d.excerpt)
+    .slice(0, 4);
+  if (pttTargets.length > 0) {
+    const pttBodies = await Promise.allSettled(
+      pttTargets.map((item) =>
+        fetchImpl(item.url, { ...reqOpts, signal: AbortSignal.timeout(2200) }).then((r) =>
+          r.ok ? r.text() : ''
+        )
+      )
+    );
+    pttBodies.forEach((res, idx) => {
+      if (res.status !== 'fulfilled' || !res.value) return;
+      const item = pttTargets[idx];
+      const parsedBody = parsePttArticleHtml(res.value);
+      if (parsedBody.excerpt || parsedBody.topReplies.length > 0) {
+        item.excerpt = parsedBody.excerpt;
+        item.topReplies = parsedBody.topReplies;
+        item.analysis = analyzeBuzzDiscussion(item);
+      }
+    });
+  }
+
   if (translate && rankedInitial.discussions.length > 0) {
     const targets = rankedInitial.discussions
       .filter((d) => !hasChinese(d.title))
       .slice(0, 10);
     if (targets.length > 0) {
       const translatedList = await Promise.all(
-        targets.map((item) => translateHeadlineZhTw(fetchImpl, item.originalTitle))
+        targets.map((item) =>
+          translateTitleAndExcerptZhTw(fetchImpl, item.originalTitle, item.excerpt)
+        )
       );
       targets.forEach((item, idx) => {
-        if (translatedList[idx]) {
-          item.title = translatedList[idx];
-        }
+        const tr = translatedList[idx];
+        if (!tr) return;
+        if (tr.title) item.title = tr.title;
+        if (tr.excerpt) item.excerpt = tr.excerpt;
+        item.analysis = analyzeBuzzDiscussion(item);
       });
     }
   }

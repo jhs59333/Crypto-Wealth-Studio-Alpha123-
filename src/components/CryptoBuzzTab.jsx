@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  analyzeBuzzDiscussion,
   BUZZ_CACHE_TTL_MS,
   BUZZ_NARRATIVES,
   rankCryptoBuzz,
@@ -70,6 +71,11 @@ export default function CryptoBuzzTab() {
   const [sourceFilter, setSourceFilter] = useState('all');
   const [keywordFilter, setKeywordFilter] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
+  const [expandedCardIds, setExpandedCardIds] = useState({});
+
+  const toggleExpandCard = useCallback((id) => {
+    setExpandedCardIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  }, []);
 
   const dataRef = useRef(data);
   dataRef.current = data;
@@ -754,6 +760,11 @@ export default function CryptoBuzzTab() {
               {filteredDiscussions.map((item) => {
                 const sentCls = SENTIMENT_BADGE[item.sentiment] || SENTIMENT_BADGE['觀點交鋒'];
                 const primaryNar = narrativeMetaById[item.narrativeIds?.[0]]?.shortName || '綜合熱議';
+                const analysis = item.analysis || analyzeBuzzDiscussion(item);
+                const isExpanded = Boolean(expandedCardIds[item.id]);
+                const canExpandExcerpt = Boolean(
+                  item.excerpt && item.excerpt.length > (analysis.summary || '').length + 25
+                );
                 return (
                   <div key={item.id} className="cws-card rounded-2xl p-4 flex flex-col justify-between gap-2.5">
                     <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
@@ -808,6 +819,101 @@ export default function CryptoBuzzTab() {
                           {item.originalTitle}
                         </div>
                       )}
+                    </div>
+
+                    <div
+                      className="rounded-xl p-2.5 space-y-2 text-xs"
+                      style={{
+                        backgroundColor: 'var(--bg-elevated)',
+                        border: '1px solid var(--border-subtle)',
+                      }}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-bold" style={{ color: 'var(--accent)' }}>
+                            重點分析
+                          </span>
+                          <span
+                            className="px-1.5 py-0.5 rounded font-semibold"
+                            style={{ backgroundColor: 'var(--bg-card)', color: 'var(--text-secondary)' }}
+                          >
+                            {analysis.eventLabel}
+                          </span>
+                          {analysis.linkedPortfolio?.length > 0 && (
+                            <span className="px-1.5 py-0.5 rounded font-semibold cws-badge-pos">
+                              關聯底倉：{analysis.linkedPortfolio.join(' / ')}
+                            </span>
+                          )}
+                        </div>
+                        {canExpandExcerpt && (
+                          <button
+                            type="button"
+                            onClick={() => toggleExpandCard(item.id)}
+                            className="font-semibold hover:underline"
+                            style={{ color: 'var(--accent)' }}
+                          >
+                            {isExpanded ? '收合原文摘要' : '展開完整摘要'}
+                          </button>
+                        )}
+                      </div>
+
+                      <p className="leading-relaxed" style={{ color: 'var(--text-primary)' }}>
+                        {isExpanded ? item.excerpt : analysis.summary}
+                      </p>
+
+                      {!isExpanded && analysis.keyPoints?.length > 0 && (
+                        <ul className="space-y-1 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                          {analysis.keyPoints.map((kp, idx) => (
+                            <li key={idx} className="flex items-start gap-1.5">
+                              <span style={{ color: 'var(--accent)' }}>•</span>
+                              <span>{kp}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+
+                      {analysis.metrics?.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1">
+                          {analysis.metrics.map((m, idx) => (
+                            <span
+                              key={`${m}-${idx}`}
+                              className="font-num px-1.5 py-0.5 rounded text-[11px] font-semibold"
+                              style={{ backgroundColor: 'var(--bg-card)', color: 'var(--text-primary)' }}
+                            >
+                              {m}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      {analysis.topReplies?.length > 0 && (
+                        <div
+                          className="rounded-lg p-2 space-y-1 text-[11px]"
+                          style={{ backgroundColor: 'var(--bg-card)', color: 'var(--text-secondary)' }}
+                        >
+                          <div className="font-semibold" style={{ color: 'var(--text-muted)' }}>
+                            鄉民熱評
+                          </div>
+                          {analysis.topReplies.map((rep, idx) => (
+                            <div key={idx} className="leading-snug">
+                              └ {rep}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      <div
+                        className="pt-1.5 text-[11px] leading-snug"
+                        style={{
+                          borderTop: '1px solid var(--border-subtle)',
+                          color: 'var(--text-muted)',
+                        }}
+                      >
+                        <span className="font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                          盤面脈絡：
+                        </span>
+                        {analysis.impactNote}
+                      </div>
                     </div>
 
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px]">
