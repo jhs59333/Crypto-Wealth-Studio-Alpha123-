@@ -2,15 +2,17 @@ import { decodeEntities, sanitizeHttpUrl } from './live-news.js';
 import { BUZZ_BINANCE_LEADERS, rankCryptoBuzz } from '../src/utils/cryptoBuzzEngine.js';
 
 const RSS_FEEDS = [
+  { name: 'PANews', sourceType: 'zh_media', url: 'https://www.panewslab.com/rss.xml', maxCount: 6 },
   { name: '動區動趨', sourceType: 'zh_media', url: 'https://www.blocktempo.com/feed/', maxCount: 6 },
   { name: '鏈新聞', sourceType: 'zh_media', url: 'https://abmedia.io/feed', maxCount: 6 },
+  { name: 'Decrypt', sourceType: 'global_media', url: 'https://decrypt.co/feed', maxCount: 6 },
   { name: 'Cointelegraph', sourceType: 'global_media', url: 'https://cointelegraph.com/rss', maxCount: 6 },
   { name: 'CoinDesk', sourceType: 'global_media', url: 'https://www.coindesk.com/arc/outboundfeeds/rss/', maxCount: 6 },
   {
     name: 'Google 財經加密',
     sourceType: 'zh_media',
     url: 'https://news.google.com/rss/search?q=%E5%8A%A0%E5%AF%86%E8%B2%A8%E5%B9%A3+OR+RWA+OR+AI%E5%B9%A3+OR+DeFi+OR+%E8%BF%B7%E5%9B%A0%E5%B9%A3&hl=zh-TW&gl=TW&ceid=TW:zh-Hant',
-    maxCount: 6,
+    maxCount: 5,
   },
 ];
 
@@ -68,7 +70,7 @@ async function translateHeadlineZhTw(fetchImpl, text) {
   if (!raw || hasChinese(raw)) return raw;
   try {
     const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=zh-TW&dt=t&q=${encodeURIComponent(raw)}`;
-    const res = await fetchImpl(url, { signal: AbortSignal.timeout(3500) });
+    const res = await fetchImpl(url, { signal: AbortSignal.timeout(2200) });
     if (!res.ok) return raw;
     const json = await res.json();
     const translated = Array.isArray(json?.[0])
@@ -83,8 +85,9 @@ async function translateHeadlineZhTw(fetchImpl, text) {
 export async function collectCryptoBuzz({ fetchImpl = fetch, translate = true, nowMs = Date.now() } = {}) {
   const reqOpts = {
     headers: {
-      'User-Agent': 'CryptoWealthStudio/17.0 (+https://vercel.app)',
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36',
       Accept: 'application/json, application/rss+xml, application/xml, text/xml;q=0.9',
+      'Accept-Language': 'zh-TW,zh;q=0.9,en;q=0.8',
     },
     signal: AbortSignal.timeout(5500),
   };
@@ -94,13 +97,17 @@ export async function collectCryptoBuzz({ fetchImpl = fetch, translate = true, n
   const binanceTickerUrl = `https://data-api.binance.vision/api/v3/ticker/24hr?symbols=${encodeURIComponent(
     JSON.stringify(BUZZ_BINANCE_LEADERS)
   )}`;
-  const redditUrl = 'https://www.reddit.com/r/CryptoCurrency/hot.json?limit=16';
+  const binanceSquareUrl =
+    'https://www.binance.com/bapi/composite/v4/friendly/pgc/feed/news/list?pageIndex=1&pageSize=12&strategy=6&tagId=0&featured=false';
+  const hnCryptoUrl =
+    'https://hn.algolia.com/api/v1/search_by_date?query=bitcoin+OR+ethereum+OR+crypto+OR+defi+OR+solana&tags=story&hitsPerPage=8';
 
-  const [cgTrendRes, cgCatRes, binanceRes, redditRes, ...rssResults] = await Promise.allSettled([
+  const [cgTrendRes, cgCatRes, binanceRes, squareRes, hnRes, ...rssResults] = await Promise.allSettled([
     fetchImpl(cgTrendingUrl, reqOpts).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`CG trending ${r.status}`)))),
     fetchImpl(cgCategoriesUrl, reqOpts).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`CG categories ${r.status}`)))),
     fetchImpl(binanceTickerUrl, reqOpts).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`Binance ${r.status}`)))),
-    fetchImpl(redditUrl, reqOpts).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`Reddit ${r.status}`)))),
+    fetchImpl(binanceSquareUrl, reqOpts).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`Square ${r.status}`)))),
+    fetchImpl(hnCryptoUrl, reqOpts).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HN ${r.status}`)))),
     ...RSS_FEEDS.map((f) =>
       fetchImpl(f.url, reqOpts).then((r) => (r.ok ? r.text() : Promise.reject(new Error(`${f.name} ${r.status}`))))
     ),
@@ -116,7 +123,9 @@ export async function collectCryptoBuzz({ fetchImpl = fetch, translate = true, n
     cgTrendRes.status === 'fulfilled' && Array.isArray(cgTrendRes.value?.categories)
       ? cgTrendRes.value.categories
       : [];
-  if (cgTrendingCoins.length > 0) activeSources.push('CoinGecko 熱搜');
+  if (cgTrendingCoins.length > 0 || cgTrendingCategories.length > 0) {
+    activeSources.push('CoinGecko 熱搜');
+  }
 
   const cgCategories =
     cgCatRes.status === 'fulfilled' && Array.isArray(cgCatRes.value)
@@ -132,30 +141,64 @@ export async function collectCryptoBuzz({ fetchImpl = fetch, translate = true, n
 
   const discussions = [];
 
-  if (redditRes.status === 'fulfilled') {
-    const children = redditRes.value?.data?.children || [];
+  // Community Source 1: Binance Square Live Feed
+  if (squareRes.status === 'fulfilled') {
+    const vos = Array.isArray(squareRes.value?.data?.vos) ? squareRes.value.data.vos : [];
     let added = 0;
-    for (const child of children) {
-      const p = child?.data;
-      if (!p || p.stickied || !p.title) continue;
-      const publishedTs = Number.isFinite(Number(p.created_utc)) ? Number(p.created_utc) * 1000 : nowMs;
-      const permalink = p.permalink ? `https://www.reddit.com${p.permalink}` : p.url;
+    for (const post of vos) {
+      if (!post) continue;
+      const rawTitle = decodeEntities(post.title || post.subTitle || '').slice(0, 160);
+      if (!rawTitle) continue;
+      const rawTs = Number(post.date || post.createTime || 0);
+      const publishedTs =
+        rawTs > 1e12 ? rawTs : rawTs > 1e8 ? rawTs * 1000 : nowMs;
+      const postUrl = sanitizeHttpUrl(post.webLink || post.shareLink || '');
       discussions.push({
-        id: `reddit-${p.id || added}`,
-        source: 'Reddit r/CryptoCurrency',
+        id: `square-${post.id || added}`,
+        source: 'Binance 廣場',
         sourceType: 'community',
-        title: decodeEntities(p.title),
-        originalTitle: decodeEntities(p.title),
-        url: sanitizeHttpUrl(permalink),
+        title: rawTitle,
+        originalTitle: rawTitle,
+        url: postUrl,
         publishedTs,
         publishedAt: formatTaipeiTime(publishedTs),
-        upvotes: Number(p.score || 0),
-        comments: Number(p.num_comments || 0),
+        upvotes: Number(post.likeCount || post.totalReactionCount || post.reactionCount || 0),
+        comments: Number(post.commentCount || post.replyCount || 0),
       });
       added += 1;
-      if (added >= 12) break;
+      if (added >= 10) break;
     }
-    if (added > 0) activeSources.push('Reddit 社群');
+    if (added > 0) activeSources.push('Binance 廣場');
+  }
+
+  // Community Source 2: Hacker News Web3 / Crypto Stories
+  if (hnRes.status === 'fulfilled') {
+    const hits = Array.isArray(hnRes.value?.hits) ? hnRes.value.hits : [];
+    let added = 0;
+    for (const hit of hits) {
+      const rawTitle = decodeEntities(hit?.title || '');
+      if (!rawTitle) continue;
+      const rawTs = Number(hit.created_at_i || 0);
+      const publishedTs = rawTs > 0 ? rawTs * 1000 : nowMs;
+      const url = sanitizeHttpUrl(
+        hit.url || (hit.objectID ? `https://news.ycombinator.com/item?id=${hit.objectID}` : '')
+      );
+      discussions.push({
+        id: `hn-${hit.objectID || added}`,
+        source: 'Hacker News Web3',
+        sourceType: 'community',
+        title: rawTitle,
+        originalTitle: rawTitle,
+        url,
+        publishedTs,
+        publishedAt: formatTaipeiTime(publishedTs),
+        upvotes: Number(hit.points || 0),
+        comments: Number(hit.num_comments || 0),
+      });
+      added += 1;
+      if (added >= 6) break;
+    }
+    if (added > 0) activeSources.push('HN 社群');
   }
 
   rssResults.forEach((res, idx) => {
@@ -181,7 +224,7 @@ export async function collectCryptoBuzz({ fetchImpl = fetch, translate = true, n
   if (translate && rankedInitial.discussions.length > 0) {
     const targets = rankedInitial.discussions
       .filter((d) => !hasChinese(d.title))
-      .slice(0, 10);
+      .slice(0, 8);
     if (targets.length > 0) {
       const translatedList = await Promise.all(
         targets.map((item) => translateHeadlineZhTw(fetchImpl, item.originalTitle))
@@ -197,6 +240,7 @@ export async function collectCryptoBuzz({ fetchImpl = fetch, translate = true, n
   const hasAnyLiveData =
     rankedInitial.discussions.length > 0 ||
     rankedInitial.trendingCoins.length > 0 ||
+    rankedInitial.breakoutCategories.length > 0 ||
     binanceTickers.length > 0;
 
   return {
@@ -212,6 +256,7 @@ export async function collectCryptoBuzz({ fetchImpl = fetch, translate = true, n
     updatedAtMs: nowMs,
     sources: Array.from(new Set(activeSources)),
     hotNarratives: rankedInitial.hotNarratives,
+    breakoutCategories: rankedInitial.breakoutCategories,
     trendingCoins: rankedInitial.trendingCoins,
     hotKeywords: rankedInitial.hotKeywords,
     discussions: rankedInitial.discussions,
@@ -235,6 +280,7 @@ export default async function handler(req, res) {
       updatedAtMs: Date.now(),
       sources: [],
       hotNarratives: [],
+      breakoutCategories: [],
       trendingCoins: [],
       hotKeywords: [],
       discussions: [],

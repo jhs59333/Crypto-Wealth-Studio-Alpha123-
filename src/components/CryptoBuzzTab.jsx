@@ -49,6 +49,15 @@ function fmtPct(val) {
   return `${n >= 0 ? '+' : ''}${n.toFixed(2)}%`;
 }
 
+function fmtCoinUsd(val) {
+  const n = Number(val);
+  if (!Number.isFinite(val) || !Number.isFinite(n) || val === null || n <= 0) return '';
+  if (n >= 1000) return `$${n.toLocaleString('en-US', { maximumFractionDigits: 0 })}`;
+  if (n >= 1) return `$${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  if (n >= 0.01) return `$${n.toFixed(4)}`;
+  return `$${n.toFixed(6)}`;
+}
+
 export default function CryptoBuzzTab() {
   const [data, setData] = useState(() => readCryptoBuzzCache());
   const [loading, setLoading] = useState(false);
@@ -65,6 +74,7 @@ export default function CryptoBuzzTab() {
   const dataRef = useRef(data);
   dataRef.current = data;
   const inflightRef = useRef(0);
+  const discussionsRef = useRef(null);
 
   const fetchBuzz = useCallback(async (force = false) => {
     const cached = readCryptoBuzzCache();
@@ -185,8 +195,51 @@ export default function CryptoBuzzTab() {
     });
   }, [activePayload.discussions, selectedNarrativeId, sourceFilter, keywordFilter, searchQuery]);
 
+  const scrollToDiscussions = () => {
+    if (typeof window === 'undefined') return;
+    setTimeout(() => {
+      discussionsRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+    }, 40);
+  };
+
   const handleToggleNarrative = (id) => {
-    setSelectedNarrativeId((prev) => (prev === id ? 'all' : id));
+    setSelectedNarrativeId((prev) => {
+      const next = prev === id ? 'all' : id;
+      if (next !== 'all') {
+        if (viewMode === 'narratives' || viewMode === 'trending') {
+          setViewMode('all');
+        }
+        scrollToDiscussions();
+      }
+      return next;
+    });
+  };
+
+  const handleToggleKeyword = (kw) => {
+    setKeywordFilter((prev) => {
+      const next = prev === kw ? '' : kw;
+      if (next) {
+        if (viewMode === 'narratives' || viewMode === 'trending') {
+          setViewMode('all');
+        }
+        scrollToDiscussions();
+      }
+      return next;
+    });
+  };
+
+  const handleClickBreakoutCategory = (cat) => {
+    if (cat?.matchedNarrativeId) {
+      setSelectedNarrativeId(cat.matchedNarrativeId);
+      setSearchQuery('');
+    } else if (cat?.name) {
+      setSearchQuery(cat.name);
+      setSelectedNarrativeId('all');
+    }
+    if (viewMode === 'narratives' || viewMode === 'trending') {
+      setViewMode('all');
+    }
+    scrollToDiscussions();
   };
 
   return (
@@ -213,7 +266,7 @@ export default function CryptoBuzzTab() {
               </span>
             </div>
             <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-              彙整 Reddit 加密社群熱議、CoinGecko 全球熱搜與賽道板塊動能、Binance 領頭幣及動區／鏈新聞／CoinDesk 焦點（純市場風向觀察，不改動 6 幣零槓桿倉位）。
+              彙整 Binance 廣場、Hacker News 社群熱議、CoinGecko 全球熱搜與飆升細分賽道、Binance 領頭幣及 PANews／動區／鏈新聞／Decrypt 焦點（純市場風向觀察，不改動 6 幣零槓桿倉位）。
             </p>
           </div>
 
@@ -265,6 +318,42 @@ export default function CryptoBuzzTab() {
         {errorMsg && (
           <div className="rounded-xl px-3.5 py-2 text-xs cws-badge-warn">
             {errorMsg}
+          </div>
+        )}
+
+        {(selectedNarrativeId !== 'all' || keywordFilter || searchQuery.trim()) && (
+          <div className="flex flex-wrap items-center gap-2 text-xs pt-1 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+            <span style={{ color: 'var(--text-muted)' }}>已套用篩選（{filteredDiscussions.length} 則討論）：</span>
+            {selectedNarrativeId !== 'all' && (
+              <button
+                type="button"
+                onClick={() => setSelectedNarrativeId('all')}
+                className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full font-semibold cws-badge-info"
+              >
+                <span>{narrativeMetaById[selectedNarrativeId]?.name || selectedNarrativeId}</span>
+                <X className="w-3 h-3" />
+              </button>
+            )}
+            {keywordFilter && (
+              <button
+                type="button"
+                onClick={() => setKeywordFilter('')}
+                className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full font-semibold cws-badge-pos"
+              >
+                <span>{keywordFilter}</span>
+                <X className="w-3 h-3" />
+              </button>
+            )}
+            {searchQuery.trim() && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full font-semibold cws-badge-neutral"
+              >
+                <span>搜尋：{searchQuery.trim()}</span>
+                <X className="w-3 h-3" />
+              </button>
+            )}
           </div>
         )}
       </section>
@@ -336,6 +425,38 @@ export default function CryptoBuzzTab() {
           })}
         </section>
       )}
+
+      {/* Breakout Sub-Sectors Strip (CoinGecko Trending Categories) */}
+      {(viewMode === 'all' || viewMode === 'narratives') &&
+        Array.isArray(activePayload.breakoutCategories) &&
+        activePayload.breakoutCategories.length > 0 && (
+          <section className="cws-bento px-5 py-3.5 flex flex-wrap items-center gap-2 text-xs">
+            <span className="inline-flex items-center gap-1.5 font-bold shrink-0" style={{ color: 'var(--accent)' }}>
+              <Sparkles className="w-3.5 h-3.5" />
+              今日飆升細分賽道：
+            </span>
+            {activePayload.breakoutCategories.map((cat) => (
+              <button
+                key={cat.id}
+                type="button"
+                onClick={() => handleClickBreakoutCategory(cat)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full font-medium border transition hover:opacity-90"
+                style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
+                title="點擊檢視相關討論"
+              >
+                <span>{cat.name}</span>
+                {cat.change24hPct !== null && (
+                  <span
+                    className="font-num font-bold"
+                    style={{ color: cat.change24hPct >= 0 ? 'var(--positive)' : 'var(--negative)' }}
+                  >
+                    {fmtPct(cat.change24hPct)}
+                  </span>
+                )}
+              </button>
+            ))}
+          </section>
+        )}
 
       {/* Zone 2: Popular Narratives Leaderboard + Hot Keywords */}
       {(viewMode === 'all' || viewMode === 'narratives') && (
@@ -461,9 +582,7 @@ export default function CryptoBuzzTab() {
                   <button
                     key={item.keyword}
                     type="button"
-                    onClick={() =>
-                      setKeywordFilter((prev) => (prev === item.keyword ? '' : item.keyword))
-                    }
+                    onClick={() => handleToggleKeyword(item.keyword)}
                     className="font-num px-2.5 py-1 rounded-full text-[11px] font-semibold border transition"
                     style={
                       isSelected
@@ -496,7 +615,8 @@ export default function CryptoBuzzTab() {
           {Array.isArray(activePayload.trendingCoins) && activePayload.trendingCoins.length > 0 ? (
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
               {activePayload.trendingCoins.map((coin, idx) => {
-                const narName = narrativeMetaById[coin.narrativeIds?.[0]]?.shortName || 'Macro';
+                const narName = narrativeMetaById[coin.narrativeIds?.[0]]?.shortName || '熱門新幣';
+                const priceLabel = fmtCoinUsd(coin.priceUsd);
                 return (
                   <div key={coin.id} className="cws-card rounded-2xl p-3.5 space-y-2 text-xs">
                     <div className="flex items-center justify-between gap-1">
@@ -511,7 +631,14 @@ export default function CryptoBuzzTab() {
                       </span>
                     </div>
                     <div>
-                      <div className="font-num font-bold text-sm truncate">{coin.symbol}</div>
+                      <div className="flex items-baseline justify-between gap-1">
+                        <span className="font-num font-bold text-sm truncate">{coin.symbol}</span>
+                        {priceLabel && (
+                          <span className="font-num text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                            {priceLabel}
+                          </span>
+                        )}
+                      </div>
                       <div className="text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
                         {coin.name}
                       </div>
@@ -550,7 +677,7 @@ export default function CryptoBuzzTab() {
 
       {/* Zone 4: Community & Media Discussions Feed */}
       {(viewMode === 'all' || viewMode === 'discussions') && (
-        <section className="cws-bento p-5 space-y-4">
+        <section ref={discussionsRef} className="cws-bento p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <MessageSquare className="w-4 h-4" style={{ color: 'var(--accent)' }} />
@@ -620,7 +747,7 @@ export default function CryptoBuzzTab() {
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
               {filteredDiscussions.map((item) => {
                 const sentCls = SENTIMENT_BADGE[item.sentiment] || SENTIMENT_BADGE['觀點交鋒'];
-                const primaryNar = narrativeMetaById[item.narrativeIds?.[0]]?.shortName || 'Macro';
+                const primaryNar = narrativeMetaById[item.narrativeIds?.[0]]?.shortName || '綜合熱議';
                 return (
                   <div key={item.id} className="cws-card rounded-2xl p-4 flex flex-col justify-between gap-2.5">
                     <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">

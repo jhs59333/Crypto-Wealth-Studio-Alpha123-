@@ -15,9 +15,10 @@ export const BUZZ_NARRATIVES = [
     description: '去中心化算力、AI Agent 框架與鏈上自主經濟',
     keywords: [
       'ai agent', 'agents', 'artificial intelligence', 'virtuals', 'tao', 'bittensor',
-      'render', 'fet', 'asi', 'near', 'icp', 'wld', 'gpu', 'compute', 'ai代理', '算力', '人工智能', '人工智慧',
+      'render', 'fet', 'asi', 'near', 'icp', 'wld', 'vvv', 'venice', 'ai compute',
+      'ai代理', '算力', '去中心化ai', 'ai幣',
     ],
-    cgMatchers: ['artificial intelligence', 'ai agent', 'depin'],
+    cgMatchers: ['artificial intelligence', 'ai agent'],
     binanceLeaders: ['TAOUSDT', 'NEARUSDT', 'FETUSDT', 'RENDERUSDT', 'WLDUSDT'],
     linkedPortfolio: [],
   },
@@ -40,8 +41,8 @@ export const BUZZ_NARRATIVES = [
     shortName: 'Meme',
     description: '高週轉社群共識、Pump/Launchpad 熱潮與迷因龍頭輪動',
     keywords: [
-      'meme', 'memecoin', 'doge', 'pepe', 'shib', 'wif', 'bonk', 'floki', 'pump.fun',
-      'pengu', 'trump', 'popcat', 'fartcoin', '迷因', '土狗', '迷因幣',
+      'meme', 'memecoin', 'doge', 'dogecoin', 'pepe', 'shib', 'wif', 'bonk', 'floki',
+      'pump.fun', 'launchpad', 'pengu', 'popcat', 'fartcoin', '迷因', '土狗', '迷因幣',
     ],
     cgMatchers: ['meme'],
     binanceLeaders: ['DOGEUSDT', 'PEPEUSDT', 'WIFUSDT', 'BONKUSDT'],
@@ -53,8 +54,9 @@ export const BUZZ_NARRATIVES = [
     shortName: 'BTC × ETF',
     description: '比特幣機構 ETF 資金流、主權儲備、BTCFi 與微策略加倉動態',
     keywords: [
-      'bitcoin', 'btc', 'etf', 'ibit', 'fbtc', 'saylor', 'microstrategy', 'strategy',
-      'btcfi', 'runes', 'ordinals', 'babylon', 'halving', '比特幣', '減半', '現貨etf', '微策略', 'reserve',
+      'bitcoin', 'btc', 'etf', 'ibit', 'fbtc', 'saylor', 'microstrategy', 'strategy', 'strc',
+      'btcfi', 'runes', 'ordinals', 'babylon', 'halving', 'binance alpha', 'alpha spotlight',
+      '比特幣', '減半', '現貨etf', '微策略', 'reserve',
     ],
     cgMatchers: ['bitcoin ecosystem', 'brc-20', 'bitcoin layer'],
     binanceLeaders: ['BTCUSDT', 'STXUSDT'],
@@ -67,7 +69,7 @@ export const BUZZ_NARRATIVES = [
     description: 'ETH、SOL、SUI、ADA 與新世代高性能單片／模組化公鏈對決',
     keywords: [
       'ethereum', 'eth', 'solana', 'sol', 'sui', 'cardano', 'ada', 'avax', 'ton', 'apt', 'sei',
-      'monad', 'berachain', 'hyperliquid', 'hype', 'layer 1', 'layer-1', 'l1', '以太坊', '以太幣', '公鏈',
+      'monad', 'berachain', 'layer 1', 'layer-1', 'l1', '以太坊', '以太幣', '公鏈',
     ],
     cgMatchers: ['layer 1', 'smart contract platform'],
     binanceLeaders: ['ETHUSDT', 'SOLUSDT', 'SUIUSDT', 'ADAUSDT', 'AVAXUSDT'],
@@ -80,8 +82,8 @@ export const BUZZ_NARRATIVES = [
     description: '鏈上永續合約 DEX、收益協議、Restaking 與回購飛輪',
     keywords: [
       'defi', 'dex', 'perp', 'perpetual', 'aave', 'uniswap', 'uni', 'ena', 'ethena',
-      'pendle', 'eigen', 'lido', 'hyperliquid', 'aster', 'gmx', 'yield', 'tvl', 'restaking',
-      '去中心化金融', '永續合約', '再質押', '鎖倉',
+      'pendle', 'eigen', 'lido', 'hyperliquid', 'hype', 'lighter', 'lit', 'aster', 'gmx',
+      'yield', 'tvl', 'restaking', '去中心化金融', '永續合約', '再質押', '鎖倉',
     ],
     cgMatchers: ['decentralized finance', 'defi', 'derivatives', 'restaking'],
     binanceLeaders: ['AAVEUSDT', 'UNIUSDT', 'ENAUSDT', 'PENDLEUSDT'],
@@ -91,10 +93,10 @@ export const BUZZ_NARRATIVES = [
     id: 'stablecoin_payfi',
     name: '穩定幣 × PayFi',
     shortName: 'Stable / PayFi',
-    description: 'USDT/USDC 擴張、合規穩定幣立法、RWA 支付與跨境結算',
+    description: 'USDT/USDC/FRAX 擴張、合規穩定幣立法、RWA 支付與跨境結算',
     keywords: [
-      'stablecoin', 'usdt', 'usdc', 'usde', 'pyusd', 'rlusd', 'circle', 'tether', 'payfi',
-      'payment', 'xrp', 'xlm', 'circle ipo', '穩定幣', '跨境支付', '法幣',
+      'stablecoin', 'usdt', 'usdc', 'usde', 'frax', 'fxs', 'pyusd', 'rlusd', 'circle', 'tether',
+      'payfi', 'payment', 'xrp', 'ripple', 'xlm', 'circle ipo', '穩定幣', '跨境支付', '法幣',
     ],
     cgMatchers: ['stablecoins', 'payments'],
     binanceLeaders: ['XRPUSDT', 'XLMUSDT', 'ENAUSDT'],
@@ -119,7 +121,7 @@ export const BUZZ_NARRATIVES = [
     shortName: 'DePIN',
     description: '去中心化網路、無線熱點、儲存與硬體感測激勵網路',
     keywords: [
-      'depin', 'helium', 'hnt', 'filecoin', 'fil', 'arweave', 'ar', 'iotx', 'grass', 'render',
+      'depin', 'helium', 'hnt', 'filecoin', 'fil', 'arweave', 'ar', 'iotx', 'grass',
       '實體基礎設施', '去中心化儲存', '節點挖礦',
     ],
     cgMatchers: ['depin', 'storage', 'iot'],
@@ -132,8 +134,9 @@ export const BUZZ_NARRATIVES = [
     shortName: 'Macro / Policy',
     description: 'Fed 利率、SEC/CFTC 監管法案、主權基金與全球流動性轉向',
     keywords: [
-      'fed', 'fomc', 'cpi', 'sec', 'cftc', 'trump', 'tariff', 'rate cut', 'boj', 'liquidity',
-      'treasury', 'regulation', 'genius act', 'bill', '降息', '聯準會', '監管', '法案', '總經', '流動性', '日本央行',
+      'fed', 'fomc', 'cpi', 'pce', 'sec', 'cftc', 'rate cut', 'boj', 'liquidity', 'monetary',
+      'regulation', 'genius act', 'crypto bill', 'clarity act', 'strategic reserve',
+      '降息', '升息', '聯準會', '監管', '法案', '流動性', '日本央行', '美債殖利率',
     ],
     cgMatchers: ['made in usa', 'governance'],
     binanceLeaders: ['BTCUSDT', 'ETHUSDT', 'XRPUSDT'],
@@ -145,12 +148,65 @@ export const BUZZ_BINANCE_LEADERS = Array.from(
   new Set(BUZZ_NARRATIVES.flatMap((n) => n.binanceLeaders))
 );
 
-const STOP_KEYWORDS = new Set([
-  'the', 'and', 'for', 'with', 'that', 'this', 'from', 'into', 'over', 'after', 'before',
-  'about', 'your', 'just', 'will', 'what', 'when', 'why', 'how', 'crypto', 'market', 'markets',
-  'price', 'coin', 'coins', 'token', 'tokens', 'news', 'today', '2026', '2025', 'usd', 'usdt',
-  'says', 'said', 'could', 'would', 'should', 'still', 'more', 'most', 'than', 'amid', 'new',
-]);
+const CRYPTO_RELEVANCE_RE =
+  /\b(btc|bitcoin|eth|ethereum|sol|solana|xrp|ada|doge|pepe|ondo|hbar|link|bnb|sui|avax|arb|op|strk|zk|tao|aave|ena|hype|frax|vvv|crypto|cryptocurrency|blockchain|web3|defi|nft|rwa|depin|etf|stablecoin|usdt|usdc|altcoin|memecoin|binance|coinbase|okx|bybit|bitget|kraken|polymarket|hyperliquid|microstrategy|saylor|tether|circle|blackrock|sec|cftc|fed|fomc|cpi|token|airdrop|staking|restaking|rollup|layer\s?[12]|wallet|onchain|on-chain|dex|cex|halving|perp|perpetual)\b|比特幣|以太幣|以太坊|加密貨幣|加密|幣圈|區塊鏈|虛擬貨幣|穩定幣|代幣|空投|交易所|幣安|歐易|鏈上|永續合約|合約|減半|挖礦|算力|質押|迷因幣|實體資產|現貨etf|微策略|聯準會|美債/i;
+
+const KEYWORD_ALIASES = {
+  BITCOIN: '$BTC',
+  BTC: '$BTC',
+  ETHEREUM: '$ETH',
+  ETH: '$ETH',
+  SOLANA: '$SOL',
+  SOL: '$SOL',
+  CARDANO: '$ADA',
+  ADA: '$ADA',
+  CHAINLINK: '$LINK',
+  LINK: '$LINK',
+  HEDERA: '$HBAR',
+  HBAR: '$HBAR',
+  ONDO: '$ONDO',
+  RIPPLE: '$XRP',
+  XRP: '$XRP',
+  BINANCE: '$BNB',
+  BNB: '$BNB',
+  DOGECOIN: '$DOGE',
+  DOGE: '$DOGE',
+  PEPE: '$PEPE',
+  BITTENSOR: '$TAO',
+  TAO: '$TAO',
+  HYPERLIQUID: '$HYPE',
+  HYPE: '$HYPE',
+  ARBITRUM: '$ARB',
+  ARB: '$ARB',
+  STARKNET: '$STRK',
+  STRK: '$STRK',
+  ZKSYNC: '$ZK',
+  ZK: '$ZK',
+  ETHENA: '$ENA',
+  ENA: '$ENA',
+  AAVE: '$AAVE',
+  SUI: '$SUI',
+  NEAR: '$NEAR',
+  FRAX: '$FRAX',
+  FXS: '$FRAX',
+  VVV: '$VVV',
+  LIT: '$LIT',
+  STRATEGY: 'Strategy(MSTR)',
+  STRC: 'Strategy(MSTR)',
+  MICROSTRATEGY: 'Strategy(MSTR)',
+  STABLECOIN: '穩定幣',
+  STABLECOINS: '穩定幣',
+  ETF: '現貨ETF',
+  RWA: 'RWA',
+  DEFI: 'DeFi',
+  DEPIN: 'DePIN',
+  MEME: 'Meme',
+  MEMECOIN: 'Meme',
+  PERP: '永續合約',
+  PERPETUAL: '永續合約',
+  ROLLUP: 'Layer 2',
+  AIRDROP: '空投',
+};
 
 const KNOWN_TICKER_PATTERNS = [
   { regex: /\bBTC\b|比特幣|bitcoin/i, ticker: 'BTC' },
@@ -163,13 +219,17 @@ const KNOWN_TICKER_PATTERNS = [
   { regex: /\bXRP\b|ripple/i, ticker: 'XRP' },
   { regex: /\bBNB\b|binance alpha|幣安/i, ticker: 'BNB' },
   { regex: /\bSUI\b/i, ticker: 'SUI' },
-  { regex: /\bDOGE\b/i, ticker: 'DOGE' },
+  { regex: /\bDOGE\b|dogecoin/i, ticker: 'DOGE' },
   { regex: /\bPEPE\b/i, ticker: 'PEPE' },
   { regex: /\bTAO\b|bittensor/i, ticker: 'TAO' },
   { regex: /\bAAVE\b/i, ticker: 'AAVE' },
   { regex: /\bENA\b|ethena/i, ticker: 'ENA' },
   { regex: /\bARB\b|arbitrum/i, ticker: 'ARB' },
   { regex: /\bHYPE\b|hyperliquid/i, ticker: 'HYPE' },
+  { regex: /\bFRAX\b|\bFXS\b/i, ticker: 'FRAX' },
+  { regex: /\bVVV\b|venice/i, ticker: 'VVV' },
+  { regex: /\bSTRK\b|starknet/i, ticker: 'STRK' },
+  { regex: /\bNEAR\b/i, ticker: 'NEAR' },
 ];
 
 function escapeRegExp(str) {
@@ -187,7 +247,20 @@ function matchKeyword(haystackLower, kw) {
 }
 
 /**
+ * Filter out non-crypto Web2 tech / gaming / pure politics headlines from general RSS feeds.
+ */
+export function isCryptoRelevant(text, sourceType = 'global_media') {
+  const raw = String(text || '').trim();
+  if (!raw) return false;
+  if (CRYPTO_RELEVANCE_RE.test(raw)) return true;
+  // Pure crypto native media already targets Web3, unless clearly off-topic; zh_media covers Web2 AI too so require match.
+  if (sourceType === 'zh_media' || sourceType === 'community') return false;
+  return false;
+}
+
+/**
  * Classify a discussion or news title into matched narratives, sentiment, and tickers.
+ * Unmatched items intentionally return narrativeIds: [] so macro_policy is not polluted.
  */
 export function classifyBuzzText(text) {
   const raw = String(text || '').trim();
@@ -199,15 +272,12 @@ export function classifyBuzzText(text) {
       narrativeIds.push(n.id);
     }
   }
-  if (narrativeIds.length === 0) {
-    narrativeIds.push('macro_policy');
-  }
 
   let sentiment = '觀點交鋒';
   const bullishRe =
-    /surge|rally|soar|breakout|inflow|approve|adoption|bull|ath|pump|gain|launch|partnership|飆|大漲|突破|流入|利多|看漲|回暖|反彈|通過|創新高|採用/i;
+    /surge|rally|soar|breakout|inflow|approve|adoption|bull|ath|pump|gain|launch|partnership|飆|大漲|突破|流入|利多|看漲|回暖|反彈|通過|創新高|採用|上線/i;
   const bearishRe =
-    /crash|plunge|hack|exploit|drain|outflow|liquidat|fear|drop|dump|ban|lawsuit|collapse|secues|暴跌|重挫|駭客|流出|清算|恐慌|下跌|警告|風險|崩/i;
+    /crash|plunge|hack|exploit|drain|outflow|liquidat|fear|drop|dump|ban|lawsuit|collapse|慘賠|暴跌|重挫|駭客|流出|清算|恐慌|下跌|警告|風險|崩/i;
   const isBull = bullishRe.test(raw);
   const isBear = bearishRe.test(raw);
   if (isBull && !isBear) sentiment = '熱議偏多';
@@ -269,7 +339,8 @@ export function computeFallbackSectorStatsFromBinanceTickers(tickers) {
 }
 
 /**
- * Map CoinGecko categories & trending categories onto curated CWS narratives.
+ * Map CoinGecko categories & trending categories onto curated CWS narratives
+ * using market-cap weighted 24h returns (avoiding dust sub-category skew).
  */
 export function mapCoinGeckoCategoriesToNarratives(cgCategories = [], cgTrendingCategories = []) {
   const list = Array.isArray(cgCategories) ? cgCategories : [];
@@ -281,20 +352,39 @@ export function mapCoinGeckoCategoriesToNarratives(cgCategories = [], cgTrending
 
   const out = {};
   for (const n of BUZZ_NARRATIVES) {
-    const matched = list.filter((cat) => {
+    const allMatched = list.filter((cat) => {
       const nameLower = String(cat?.name || cat?.id || '').toLowerCase();
       return n.cgMatchers.some((m) => nameLower.includes(m));
     });
+    const sizableMatched = allMatched.filter((c) => Number(c?.market_cap || 0) >= 50_000_000);
+    const matched = sizableMatched.length > 0 ? sizableMatched : allMatched;
+
     const isCgTrending = n.cgMatchers.some((m) =>
       Array.from(trendingNames).some((tn) => tn.includes(m))
     );
 
     if (matched.length > 0) {
-      const validChg = matched
-        .map((c) => Number(c.market_cap_change_24h))
-        .filter((v) => Number.isFinite(v));
+      let weightedSum = 0;
+      let weightTotal = 0;
+      let fallbackSum = 0;
+      let fallbackCount = 0;
+      for (const c of matched) {
+        const chg = Number(c.market_cap_change_24h);
+        const cap = Number(c.market_cap);
+        if (!Number.isFinite(chg)) continue;
+        fallbackSum += chg;
+        fallbackCount += 1;
+        if (Number.isFinite(cap) && cap > 0) {
+          weightedSum += chg * cap;
+          weightTotal += cap;
+        }
+      }
       const avgChange24h =
-        validChg.length > 0 ? validChg.reduce((s, v) => s + v, 0) / validChg.length : null;
+        weightTotal > 0
+          ? weightedSum / weightTotal
+          : fallbackCount > 0
+          ? fallbackSum / fallbackCount
+          : null;
       const marketCapUsd = matched.reduce(
         (s, c) => s + (Number.isFinite(Number(c.market_cap)) ? Number(c.market_cap) : 0),
         0
@@ -323,41 +413,70 @@ export function mapCoinGeckoCategoriesToNarratives(cgCategories = [], cgTrending
   return out;
 }
 
+function normalizeBreakoutCategories(cgTrendingCategories = []) {
+  if (!Array.isArray(cgTrendingCategories)) return [];
+  return cgTrendingCategories
+    .slice(0, 6)
+    .map((c, idx) => {
+      const name = String(c?.name || '').trim();
+      if (!name) return null;
+      const chg1h = Number(c?.market_cap_1h_change);
+      const chg24h = Number(c?.data?.market_cap_change_percentage_24h?.usd);
+      const cls = classifyBuzzText(name);
+      return {
+        id: String(c?.slug || c?.id || `cg-cat-${idx}`),
+        name,
+        change1hPct: Number.isFinite(chg1h) ? Number(chg1h.toFixed(2)) : null,
+        change24hPct: Number.isFinite(chg24h) ? Number(chg24h.toFixed(2)) : null,
+        matchedNarrativeId: cls.narrativeIds[0] || null,
+      };
+    })
+    .filter(Boolean);
+}
+
+function canonicalizeKeyword(rawWord) {
+  const cleaned = String(rawWord || '').trim().replace(/^\$+/, '');
+  if (!cleaned) return null;
+  const upper = cleaned.toUpperCase();
+  if (KEYWORD_ALIASES[upper]) return KEYWORD_ALIASES[upper];
+  if (/[\u4e00-\u9fff]/.test(cleaned)) return cleaned;
+  return null;
+}
+
 function extractHotKeywords(discussions = [], trendingCoins = []) {
   const counts = new Map();
-  const bump = (token, weight = 1) => {
-    const k = String(token || '').trim();
-    if (!k || k.length < 2) return;
-    counts.set(k, (counts.get(k) || 0) + weight);
+  const bump = (canonical, weight = 1) => {
+    if (!canonical) return;
+    counts.set(canonical, (counts.get(canonical) || 0) + weight);
   };
 
   for (const c of trendingCoins) {
-    if (c?.symbol) bump(`$${String(c.symbol).toUpperCase()}`, 3);
+    if (c?.symbol) {
+      bump(canonicalizeKeyword(c.symbol) || `$${String(c.symbol).toUpperCase()}`, 3);
+    }
   }
+
   for (const d of discussions) {
     for (const tk of d.tickers || []) {
-      if (tk && tk !== 'CRYPTO') bump(`$${tk}`, 2);
+      if (tk && tk !== 'CRYPTO') {
+        bump(canonicalizeKeyword(tk) || `$${tk}`, 2);
+      }
     }
     const text = `${d.originalTitle || ''} ${d.title || ''}`;
-    const enWords = text.match(/\b[A-Za-z][A-Za-z0-9.-]{2,14}\b/g) || [];
-    for (const w of enWords) {
-      const low = w.toLowerCase();
-      if (STOP_KEYWORDS.has(low)) continue;
-      if (/^[A-Z]{2,6}$/.test(w)) {
-        bump(w, 2);
-      } else {
-        for (const n of BUZZ_NARRATIVES) {
-          if (n.keywords.some((kw) => kw.toLowerCase() === low)) {
-            bump(w.toUpperCase(), 2);
-            break;
-          }
-        }
+    const enTokens = text.match(/\b[A-Za-z][A-Za-z0-9.-]{1,15}\b/g) || [];
+    const seenPerDoc = new Set();
+    for (const tok of enTokens) {
+      const canonical = canonicalizeKeyword(tok);
+      if (canonical && !seenPerDoc.has(canonical)) {
+        seenPerDoc.add(canonical);
+        bump(canonical, 1.5);
       }
     }
     for (const n of BUZZ_NARRATIVES) {
       for (const kw of n.keywords) {
-        if (/[\u4e00-\u9fff]/.test(kw) && text.includes(kw)) {
-          bump(kw, 2);
+        if (/[\u4e00-\u9fff]/.test(kw) && text.includes(kw) && !seenPerDoc.has(kw)) {
+          seenPerDoc.add(kw);
+          bump(kw, 1.5);
         }
       }
     }
@@ -366,12 +485,12 @@ function extractHotKeywords(discussions = [], trendingCoins = []) {
   return Array.from(counts.entries())
     .sort((a, b) => b[1] - a[1])
     .slice(0, 12)
-    .map(([keyword, score]) => ({ keyword, score }));
+    .map(([keyword, score]) => ({ keyword, score: Math.round(score) }));
 }
 
 /**
- * Normalize & rank all Crypto Buzz signals into structured narratives, trending coins,
- * hot keywords, and deduplicated community + media discussions.
+ * Normalize & rank all Crypto Buzz signals into structured narratives, breakout sub-sectors,
+ * trending coins, clean hot keywords, and deduplicated crypto-relevant discussions.
  */
 export function rankCryptoBuzz({
   discussions = [],
@@ -381,58 +500,7 @@ export function rankCryptoBuzz({
   binanceTickers = [],
   nowMs = Date.now(),
 } = {}) {
-  const seenUrls = new Set();
-  const seenTitles = new Set();
-  const cleanDiscussions = [];
-
-  for (const raw of discussions) {
-    if (!raw) continue;
-    const title = String(raw.title || raw.originalTitle || '').trim();
-    const originalTitle = String(raw.originalTitle || title).trim();
-    if (!title) continue;
-    const url = String(raw.url || '').trim();
-    const titleKey = originalTitle.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]+/g, '').slice(0, 48);
-    if (url && seenUrls.has(url)) continue;
-    if (titleKey && seenTitles.has(titleKey)) continue;
-    if (url) seenUrls.add(url);
-    if (titleKey) seenTitles.add(titleKey);
-
-    const cls = classifyBuzzText(`${title} ${originalTitle}`);
-    const publishedTs = Number(raw.publishedTs);
-    const ageHours = Number.isFinite(publishedTs)
-      ? Math.max(0.1, (nowMs - publishedTs) / 3600_000)
-      : 12;
-    const score = Math.max(0, Number(raw.upvotes || raw.score || 0));
-    const comments = Math.max(0, Number(raw.comments || 0));
-    const communityBoost = raw.sourceType === 'community' ? 14 : raw.sourceType === 'zh_media' ? 8 : 5;
-    const engagementBoost = Math.min(45, Math.sqrt(score + comments * 2) * 3);
-    const recencyBoost = Math.max(0, 35 - ageHours * 1.4);
-    const hotScore = Math.round(communityBoost + engagementBoost + recencyBoost);
-
-    cleanDiscussions.push({
-      id: raw.id || `buzz-${cleanDiscussions.length}`,
-      source: raw.source || 'Crypto Feed',
-      sourceType: raw.sourceType || 'global_media',
-      title,
-      originalTitle,
-      url,
-      publishedTs: Number.isFinite(publishedTs) ? publishedTs : nowMs,
-      publishedAt: raw.publishedAt || '',
-      upvotes: score,
-      comments,
-      hotScore,
-      narrativeIds: cls.narrativeIds,
-      sentiment: cls.sentiment,
-      tickers: cls.tickers,
-    });
-  }
-
-  cleanDiscussions.sort((a, b) => {
-    if (b.hotScore !== a.hotScore) return b.hotScore - a.hotScore;
-    return b.publishedTs - a.publishedTs;
-  });
-
-  // Normalize Trending Coins from CoinGecko (graceful when empty)
+  // Normalize Trending Coins from CoinGecko first so discussions can boost resonant coins
   const normalizedCoins = (Array.isArray(cgTrendingCoins) ? cgTrendingCoins : [])
     .slice(0, 12)
     .map((entry, idx) => {
@@ -457,8 +525,67 @@ export function rankCryptoBuzz({
     })
     .filter((c) => c.symbol);
 
+  const trendingSymbolSet = new Set(normalizedCoins.map((c) => c.symbol));
+  const seenUrls = new Set();
+  const seenTitles = new Set();
+  const cleanDiscussions = [];
+
+  for (const raw of discussions) {
+    if (!raw) continue;
+    const title = String(raw.title || raw.originalTitle || '').trim();
+    const originalTitle = String(raw.originalTitle || title).trim();
+    if (!title) continue;
+    if (!isCryptoRelevant(`${title} ${originalTitle}`, raw.sourceType || 'global_media')) continue;
+
+    const url = String(raw.url || '').trim();
+    const titleKey = originalTitle.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]+/g, '').slice(0, 48);
+    if (url && seenUrls.has(url)) continue;
+    if (titleKey && seenTitles.has(titleKey)) continue;
+    if (url) seenUrls.add(url);
+    if (titleKey) seenTitles.add(titleKey);
+
+    const cls = classifyBuzzText(`${title} ${originalTitle}`);
+    const publishedTs = Number(raw.publishedTs);
+    const ageHours = Number.isFinite(publishedTs)
+      ? Math.max(0.1, (nowMs - publishedTs) / 3600_000)
+      : 12;
+    const score = Math.max(0, Number(raw.upvotes || raw.score || 0));
+    const comments = Math.max(0, Number(raw.comments || 0));
+    const communityBoost = raw.sourceType === 'community' ? 14 : raw.sourceType === 'zh_media' ? 8 : 5;
+    const engagementBoost = Math.min(40, Math.sqrt(score + comments * 2) * 3);
+    const recencyBoost = Math.max(0, 32 - ageHours * 1.4);
+    const trendingCoinHit = cls.tickers.some((tk) => trendingSymbolSet.has(tk)) ? 12 : 0;
+    const narrativeBoost = cls.narrativeIds.length > 0 ? 6 : 0;
+    const hotScore = Math.round(
+      communityBoost + engagementBoost + recencyBoost + trendingCoinHit + narrativeBoost
+    );
+
+    cleanDiscussions.push({
+      id: raw.id || `buzz-${cleanDiscussions.length}`,
+      source: raw.source || 'Crypto Feed',
+      sourceType: raw.sourceType || 'global_media',
+      title,
+      originalTitle,
+      url,
+      publishedTs: Number.isFinite(publishedTs) ? publishedTs : nowMs,
+      publishedAt: raw.publishedAt || '',
+      upvotes: score,
+      comments,
+      hotScore,
+      narrativeIds: cls.narrativeIds,
+      sentiment: cls.sentiment,
+      tickers: cls.tickers,
+    });
+  }
+
+  cleanDiscussions.sort((a, b) => {
+    if (b.hotScore !== a.hotScore) return b.hotScore - a.hotScore;
+    return b.publishedTs - a.publishedTs;
+  });
+
   const cgStats = mapCoinGeckoCategoriesToNarratives(cgCategories, cgTrendingCategories);
   const bnStats = computeFallbackSectorStatsFromBinanceTickers(binanceTickers);
+  const breakoutCategories = normalizeBreakoutCategories(cgTrendingCategories);
 
   const hotNarratives = BUZZ_NARRATIVES.map((n) => {
     const matchedPosts = cleanDiscussions.filter((d) => d.narrativeIds.includes(n.id));
@@ -481,12 +608,12 @@ export function rankCryptoBuzz({
       (s, p) => s + Math.min(200, p.upvotes + p.comments * 2),
       0
     );
-    const mentionScore = matchedPosts.length * 14 + Math.min(24, engagementSum * 0.12);
-    const coinTrendScore = matchedCoins.length * 12 + (cg?.isCgTrending ? 16 : 0);
+    const mentionScore = matchedPosts.length * 10 + Math.min(22, engagementSum * 0.12);
+    const coinTrendScore = matchedCoins.length * 11 + (cg?.isCgTrending ? 14 : 0);
     const momentumScore =
-      change24hPct !== null ? Math.max(-8, Math.min(24, change24hPct * 2.5 + 8)) : 6;
-    const rawBuzz = mentionScore + coinTrendScore + momentumScore;
-    const buzzScore = Math.max(8, Math.min(100, Math.round(rawBuzz)));
+      change24hPct !== null ? Math.max(-6, Math.min(22, change24hPct * 2.5 + 8)) : 5;
+    const rawBuzz = Math.max(4, mentionScore + coinTrendScore + momentumScore);
+    const buzzScore = Math.max(8, Math.min(99, Math.round(100 * (1 - Math.exp(-rawBuzz / 62)))));
 
     const bullCount = matchedPosts.filter((p) => p.sentiment === '熱議偏多').length;
     const bearCount = matchedPosts.filter((p) => p.sentiment === '警覺偏空').length;
@@ -534,6 +661,7 @@ export function rankCryptoBuzz({
 
   return {
     hotNarratives,
+    breakoutCategories,
     trendingCoins: normalizedCoins.slice(0, 10),
     hotKeywords,
     discussions: cleanDiscussions.slice(0, 36),

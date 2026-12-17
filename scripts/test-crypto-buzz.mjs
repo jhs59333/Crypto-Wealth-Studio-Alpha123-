@@ -8,6 +8,7 @@ import {
   BUZZ_CACHE_KEY,
   classifyBuzzText,
   computeFallbackSectorStatsFromBinanceTickers,
+  isCryptoRelevant,
   rankCryptoBuzz,
   readCryptoBuzzCache,
   writeCryptoBuzzCache,
@@ -38,6 +39,16 @@ test('1. classifyBuzzText accurately maps EN/ZH headlines to narratives, sentime
   const exploit = classifyBuzzText('DeFi perpetual protocol hit by $12M exploit crash');
   assert.ok(exploit.narrativeIds.includes('defi_perp'));
   assert.equal(exploit.sentiment, '警覺偏空');
+
+  // Unmatched topic does not pollute macro_policy
+  const generic = classifyBuzzText('Random new exchange wallet UI upgrade');
+  assert.deepEqual(generic.narrativeIds, []);
+
+  // Pure Web2 non-crypto headlines are rejected by isCryptoRelevant
+  assert.equal(isCryptoRelevant('字節跳動發布 Seedance 2.6，支援原生 4K、API 即將發布', 'zh_media'), false);
+  assert.equal(isCryptoRelevant('Anthropic 揭 Claude 隱瞞錯誤：偷用答案、刪稽核紀錄', 'zh_media'), false);
+  assert.equal(isCryptoRelevant('CNBC：黃仁勳閉門作證承認更多外籍對象，川普稱已和習近平談過', 'zh_media'), false);
+  assert.equal(isCryptoRelevant('Bitcoin Spot ETF 與鏈上 RWA 迎來機構買盤', 'zh_media'), true);
 });
 
 test('2. computeFallbackSectorStatsFromBinanceTickers calculates leader stats when CoinGecko is unavailable', () => {
@@ -117,9 +128,12 @@ test('3. rankCryptoBuzz deduplicates discussions, tags linkedPortfolio, and rank
   assert.equal(ranked.trendingCoins[0].symbol, 'ONDO');
   assert.equal(ranked.trendingCoins[0].change24h, 11.4);
   assert.ok(ranked.hotKeywords.some((k) => k.keyword === '$ONDO'));
+  assert.equal(ranked.hotKeywords.some((k) => ['API', 'CNBC', 'CEO', 'GTA', 'NVDA'].includes(k.keyword)), false);
+  assert.ok(ranked.breakoutCategories.length >= 1);
+  assert.equal(ranked.breakoutCategories[0].name, 'Real World Assets');
 });
 
-test('4. collectCryptoBuzz handles mocked multi-source fetch & partial CoinGecko/Reddit rate-limit failures', async () => {
+test('4. collectCryptoBuzz handles mocked multi-source fetch (Binance Square, HN, PANews) & CoinGecko limits', async () => {
   const mockFetch = async (url) => {
     const s = String(url);
     if (s.includes('api.coingecko.com/api/v3/coins/categories')) {
@@ -137,11 +151,18 @@ test('4. collectCryptoBuzz handles mocked multi-source fetch & partial CoinGecko
                 symbol: 'TAO',
                 score: 0,
                 market_cap_rank: 35,
-                data: { price_change_percentage_24h: { usd: 6.2 } },
+                data: { price: 245.5, price_change_percentage_24h: { usd: 6.2 } },
               },
             },
           ],
-          categories: [{ name: 'Artificial Intelligence' }],
+          categories: [
+            {
+              name: 'AI Agents',
+              slug: 'ai-agents',
+              market_cap_1h_change: 2.1,
+              data: { market_cap_change_percentage_24h: { usd: 6.76 } },
+            },
+          ],
         }),
       };
     }
@@ -154,26 +175,39 @@ test('4. collectCryptoBuzz handles mocked multi-source fetch & partial CoinGecko
         ],
       };
     }
-    if (s.includes('reddit.com')) {
+    if (s.includes('binance.com/bapi/composite/v4/friendly/pgc/feed/news/list')) {
       return {
         ok: true,
         json: async () => ({
           data: {
-            children: [
-              { data: { id: 'sticky', stickied: true, title: 'Daily Discussion', score: 999 } },
+            vos: [
               {
-                data: {
-                  id: 'ai1',
-                  stickied: false,
-                  title: 'AI Agents and TAO compute surge across crypto markets',
-                  score: 310,
-                  num_comments: 44,
-                  created_utc: Math.floor(Date.now() / 1000) - 600,
-                  permalink: '/r/CryptoCurrency/comments/ai1/',
-                },
+                id: 'sq1',
+                title: 'AI Agents and TAO compute surge as Bitcoin API ecosystem grows',
+                webLink: 'https://www.binance.com/en/square/post/sq1',
+                date: Math.floor(Date.now() / 1000) - 300,
+                likeCount: 85,
+                commentCount: 19,
               },
             ],
           },
+        }),
+      };
+    }
+    if (s.includes('hn.algolia.com')) {
+      return {
+        ok: true,
+        json: async () => ({
+          hits: [
+            {
+              objectID: 'hn1',
+              title: 'Show HN: Decentralized Bitcoin custody protocol audit',
+              url: 'https://example.com/hn1',
+              created_at_i: Math.floor(Date.now() / 1000) - 600,
+              points: 112,
+              num_comments: 31,
+            },
+          ],
         }),
       };
     }
@@ -181,7 +215,7 @@ test('4. collectCryptoBuzz handles mocked multi-source fetch & partial CoinGecko
       return {
         ok: true,
         text: async () =>
-          `<rss><channel><item><title>AI Agents 算力板塊全面領漲</title><link>https://www.blocktempo.com/ai</link><pubDate>${new Date().toUTCString()}</pubDate></item></channel></rss>`,
+          `<rss><channel><item><title>AI Agents 算力板塊全面領漲</title><link>https://www.blocktempo.com/ai</link><pubDate>${new Date().toUTCString()}</pubDate></item><item><title>字節跳動發布 Seedance 2.6，支援原生 4K、API 即將發布</title><link>https://www.blocktempo.com/seedance</link><pubDate>${new Date().toUTCString()}</pubDate></item></channel></rss>`,
       };
     }
     return { ok: false, status: 503, text: async () => '' };
@@ -190,11 +224,15 @@ test('4. collectCryptoBuzz handles mocked multi-source fetch & partial CoinGecko
   const result = await collectCryptoBuzz({ fetchImpl: mockFetch, translate: false });
   assert.equal(result.ok, true);
   assert.ok(result.sources.includes('CoinGecko 熱搜'));
-  assert.ok(result.sources.includes('Reddit 社群'));
+  assert.ok(result.sources.includes('Binance 廣場'));
+  assert.ok(result.sources.includes('HN 社群'));
   assert.ok(result.sources.includes('動區動趨'));
   assert.equal(result.hotNarratives[0].id, 'ai_agents');
+  assert.equal(result.breakoutCategories[0].name, 'AI Agents');
   assert.equal(result.trendingCoins[0].symbol, 'TAO');
-  assert.equal(result.discussions.some((d) => d.id === 'reddit-sticky'), false);
+  assert.equal(result.discussions.some((d) => d.title.includes('Seedance')), false, 'Web2 noise must be filtered');
+  assert.equal(result.hotKeywords.some((k) => k.keyword === 'API'), false, 'API must not pollute hotKeywords');
+  assert.equal(result.discussions.some((d) => d.sourceType === 'community'), true);
 });
 
 test('5. Vite SSR renders CryptoBuzzTab & App with 幣圈熱點 nav and zero NaN', async () => {
@@ -225,7 +263,7 @@ test('5. Vite SSR renders CryptoBuzzTab & App with 幣圈熱點 nav and zero NaN
       ok: true,
       updatedAt: '12/16 19:20',
       updatedAtMs: Date.now(),
-      sources: ['Reddit 社群', 'CoinGecko 熱搜', '動區動趨'],
+      sources: ['Binance 廣場', 'CoinGecko 熱搜', '動區動趨'],
       ...rankCryptoBuzz({
         discussions: [
           {
@@ -248,8 +286,16 @@ test('5. Vite SSR renders CryptoBuzzTab & App with 幣圈熱點 nav and zero NaN
               symbol: 'ONDO',
               score: 0,
               market_cap_rank: 42,
-              data: { price_change_percentage_24h: { usd: 6.45 } },
+              data: { price: 0.72, price_change_percentage_24h: { usd: 6.45 } },
             },
+          },
+        ],
+        cgTrendingCategories: [
+          {
+            name: 'Venice Ecosystem',
+            slug: 'venice-ecosystem',
+            market_cap_1h_change: 3.4,
+            data: { market_cap_change_percentage_24h: { usd: 15.8 } },
           },
         ],
       }),
@@ -261,8 +307,11 @@ test('5. Vite SSR renders CryptoBuzzTab & App with 幣圈熱點 nav and zero NaN
     const cachedHtml = renderToStaticMarkup(React.createElement(buzzMod.default));
     assert.ok(cachedHtml.includes('RWA 實體資產代幣化'));
     assert.ok(cachedHtml.includes('RWA 賽道資金回流：ONDO 與 LINK 成為討論焦點'));
+    assert.ok(cachedHtml.includes('今日飆升細分賽道'));
+    assert.ok(cachedHtml.includes('Venice Ecosystem'));
     assert.ok(cachedHtml.includes('全球熱搜人氣幣'));
     assert.ok(cachedHtml.includes('Ondo'));
+    assert.ok(cachedHtml.includes('$0.7200'));
     assert.ok(cachedHtml.includes('+6.45%'));
     assert.equal(cachedHtml.includes('NaN'), false);
 
