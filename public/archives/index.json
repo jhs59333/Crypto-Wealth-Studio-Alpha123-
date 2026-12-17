@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-16T01:05:00.000Z",
+  "updatedAt": "2026-12-17T01:05:00.000Z",
   "inlineDates": [
     "2026-11-29",
     "2026-11-28",
@@ -10,6 +10,11 @@
     "2026-11"
   ],
   "dates": [
+    {
+      "date": "2026-12-17",
+      "month": "2026-12",
+      "headline": "DXY 衝上 106.57 創年內新高與 US 10Y 彈升 4.90%，美股反彈但幣市脫鉤下探 BTC $43.8K / ETH $1,365，今夜迎 BoE/ECB 決議"
+    },
     {
       "date": "2026-12-16",
       "month": "2026-12",
@@ -252,6 +257,17 @@
       "hawkDims": 4,
       "doveDims": 1,
       "neutralDims": 1
+    },
+    {
+      "date": "2026-12-17",
+      "month": "2026-12",
+      "headline": "DXY 衝上 106.57 創年內新高與 US 10Y 彈升 4.90%，美股反彈但幣市脫鉤下探 BTC $43.8K / ETH $1,365，今夜迎 BoE/ECB 決議",
+      "doveConf": 42,
+      "hawkConf": 90,
+      "neutralConf": 92,
+      "hawkDims": 4,
+      "doveDims": 0,
+      "neutralDims": 2
     }
   ]
 }
