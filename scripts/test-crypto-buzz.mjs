@@ -13,7 +13,7 @@ import {
   readCryptoBuzzCache,
   writeCryptoBuzzCache,
 } from '../src/utils/cryptoBuzzEngine.js';
-import { collectCryptoBuzz } from '../api/crypto-buzz.js';
+import { collectCryptoBuzz, parsePttDigiCurrencyHtml } from '../api/crypto-buzz.js';
 
 function createMemStorage() {
   const map = new Map();
@@ -194,6 +194,70 @@ test('4. collectCryptoBuzz handles mocked multi-source fetch (Binance Square, HN
         }),
       };
     }
+    if (s.includes('ptt.cc/bbs/DigiCurrency')) {
+      return {
+        ok: true,
+        text: async () => `
+          <a class="btn wide" href="/bbs/DigiCurrency/index1999.html">‹ 上頁</a>
+          <div class="r-ent">
+            <div class="nrec"><span class="hl f1">爆</span></div>
+            <div class="title"><a href="/bbs/DigiCurrency/M.1765940000.A.123.html">[閒聊] BTC 跌破支撐大家怎麼看？</a></div>
+            <div class="meta"><div class="author">satoshi_tw</div></div>
+          </div>
+          <div class="r-list-sep"></div>
+          <div class="r-ent">
+            <div class="nrec"></div>
+            <div class="title"><a href="/bbs/DigiCurrency/M.1700000000.A.001.html">[公告] 版規 2026</a></div>
+            <div class="meta"><div class="author">mod</div></div>
+          </div>
+        `,
+      };
+    }
+    if (s.includes('v2ex.com/api/topics/show.json')) {
+      return {
+        ok: true,
+        json: async () => [
+          {
+            id: 991234,
+            title: '手里有闲钱现在定投 BTC 还是 ETH？',
+            url: 'https://www.v2ex.com/t/991234',
+            replies: 18,
+            last_touched: Math.floor(Date.now() / 1000) - 240,
+            member: { username: 'v2ex_hodler' },
+          },
+          {
+            id: 991235,
+            title: '招募 Web3 前端工程師',
+            url: 'https://www.v2ex.com/t/991235',
+            replies: 2,
+            last_touched: Math.floor(Date.now() / 1000) - 120,
+            member: { username: 'hr_recruiter' },
+          },
+        ],
+      };
+    }
+    if (s.includes('ethresear.ch/top.json')) {
+      return {
+        ok: true,
+        json: async () => ({
+          users: [{ id: 11, username: 'vitalik' }],
+          topic_list: {
+            topics: [
+              {
+                id: 21001,
+                title: 'FOCIL censorship resistance and Blob fee market',
+                slug: 'focil-blob-fee',
+                pinned: false,
+                like_count: 42,
+                posts_count: 15,
+                bumped_at: new Date(Date.now() - 1800_000).toISOString(),
+                posters: [{ user_id: 11 }],
+              },
+            ],
+          },
+        }),
+      };
+    }
     if (s.includes('hn.algolia.com')) {
       return {
         ok: true,
@@ -224,15 +288,42 @@ test('4. collectCryptoBuzz handles mocked multi-source fetch (Binance Square, HN
   const result = await collectCryptoBuzz({ fetchImpl: mockFetch, translate: false });
   assert.equal(result.ok, true);
   assert.ok(result.sources.includes('CoinGecko 熱搜'));
-  assert.ok(result.sources.includes('Binance 廣場'));
+  assert.ok(result.sources.includes('Binance 快訊'));
+  assert.ok(result.sources.includes('PTT 數位貨幣板'));
+  assert.ok(result.sources.includes('V2EX 幣圈'));
+  assert.ok(result.sources.includes('EthResearch'));
   assert.ok(result.sources.includes('HN 社群'));
   assert.ok(result.sources.includes('動區動趨'));
   assert.equal(result.hotNarratives[0].id, 'ai_agents');
   assert.equal(result.breakoutCategories[0].name, 'AI Agents');
   assert.equal(result.trendingCoins[0].symbol, 'TAO');
   assert.equal(result.discussions.some((d) => d.title.includes('Seedance')), false, 'Web2 noise must be filtered');
+  assert.equal(result.discussions.some((d) => d.title.includes('招募 Web3')), false, 'Recruiting spam must be filtered');
+  assert.equal(result.discussions.some((d) => d.title.includes('[公告]')), false, 'Pinned PTT announcements must be stripped');
   assert.equal(result.hotKeywords.some((k) => k.keyword === 'API'), false, 'API must not pollute hotKeywords');
-  assert.equal(result.discussions.some((d) => d.sourceType === 'community'), true);
+
+  const binancePost = result.discussions.find((d) => d.source === 'Binance 快訊');
+  assert.ok(binancePost);
+  assert.equal(binancePost.sourceType, 'global_media', 'Official Binance digest must not occupy community stream');
+
+  const pttPost = result.discussions.find((d) => d.source === 'PTT 數位貨幣板');
+  assert.ok(pttPost);
+  assert.equal(pttPost.sourceType, 'community');
+  assert.equal(pttPost.author, 'satoshi_tw');
+  assert.equal(pttPost.pushBadge, '爆');
+  assert.equal(pttPost.upvotes, 100);
+
+  const v2exPost = result.discussions.find((d) => d.source === 'V2EX 幣圈');
+  assert.ok(v2exPost);
+  assert.equal(v2exPost.sourceType, 'community');
+  assert.equal(v2exPost.author, 'v2ex_hodler');
+  assert.equal(v2exPost.comments, 18);
+
+  const ethResPost = result.discussions.find((d) => d.source === 'EthResearch');
+  assert.ok(ethResPost);
+  assert.equal(ethResPost.sourceType, 'community');
+  assert.equal(ethResPost.author, 'vitalik');
+  assert.equal(ethResPost.comments, 14);
 });
 
 test('5. Vite SSR renders CryptoBuzzTab & App with 幣圈熱點 nav and zero NaN', async () => {
@@ -277,6 +368,19 @@ test('5. Vite SSR renders CryptoBuzzTab & App with 幣圈熱點 nav and zero NaN
             upvotes: 120,
             comments: 25,
           },
+          {
+            id: 'ptt-demo',
+            source: 'PTT 數位貨幣板',
+            sourceType: 'community',
+            title: '[閒聊] BTC 大跌大家開始接刀了嗎',
+            url: 'https://www.ptt.cc/bbs/DigiCurrency/M.1765940000.A.999.html',
+            publishedTs: Date.now() - 300_000,
+            publishedAt: '12/16 19:15',
+            author: 'MrTaxes',
+            pushBadge: '爆',
+            upvotes: 100,
+            comments: 0,
+          },
         ],
         cgTrendingCoins: [
           {
@@ -305,6 +409,9 @@ test('5. Vite SSR renders CryptoBuzzTab & App with 幣圈熱點 nav and zero NaN
     assert.equal(BUZZ_CACHE_KEY, 'cws_v17_crypto_buzz_cache');
 
     const cachedHtml = renderToStaticMarkup(React.createElement(buzzMod.default));
+    assert.ok(cachedHtml.includes('真人社群熱議'));
+    assert.ok(cachedHtml.includes('@MrTaxes'));
+    assert.ok(cachedHtml.includes('推 爆'));
     assert.ok(cachedHtml.includes('RWA 實體資產代幣化'));
     assert.ok(cachedHtml.includes('RWA 賽道資金回流：ONDO 與 LINK 成為討論焦點'));
     assert.ok(cachedHtml.includes('今日飆升細分賽道'));
@@ -327,4 +434,50 @@ test('5. Vite SSR renders CryptoBuzzTab & App with 幣圈熱點 nav and zero NaN
     }
     await vite.close();
   }
+});
+
+test('6. parsePttDigiCurrencyHtml handles push badges, X3, sep, deleted rows, and prevPageHref', () => {
+  const sampleHtml = `
+    <div class="btn-group btn-group-paging">
+      <a class="btn wide" href="/bbs/DigiCurrency/index2200.html">‹ 上頁</a>
+    </div>
+    <div class="r-ent">
+      <div class="nrec"><span class="hl f2">12</span></div>
+      <div class="title"><a href="/bbs/DigiCurrency/M.1765940000.A.111.html">[閒聊] 川普發幣引發討論</a></div>
+      <div class="meta"><div class="author">MrTaxes</div></div>
+    </div>
+    <div class="r-ent">
+      <div class="nrec"><span class="hl f0">X3</span></div>
+      <div class="title"><a href="/bbs/DigiCurrency/M.1765941000.A.222.html">[心得] 又被插針爆倉了</a></div>
+      <div class="meta"><div class="author">reckless_user</div></div>
+    </div>
+    <div class="r-ent">
+      <div class="nrec"></div>
+      <div class="title">(本文已被刪除) [spammer]</div>
+      <div class="meta"><div class="author">-</div></div>
+    </div>
+    <div class="r-ent">
+      <div class="nrec"><span class="hl f1">爆</span></div>
+      <div class="title"><a href="/bbs/DigiCurrency/M.1765942000.A.333.html">[閒聊] 加密貨幣閒聊區</a></div>
+      <div class="meta"><div class="author">myWaWa</div></div>
+    </div>
+    <div class="r-list-sep"></div>
+    <div class="r-ent">
+      <div class="nrec"><span class="hl f2">50</span></div>
+      <div class="title"><a href="/bbs/DigiCurrency/M.1700000000.A.999.html">[公告] 板規</a></div>
+      <div class="meta"><div class="author">mod</div></div>
+    </div>
+  `;
+  const parsed = parsePttDigiCurrencyHtml(sampleHtml);
+  assert.equal(parsed.prevPageHref, '/bbs/DigiCurrency/index2200.html');
+  assert.equal(parsed.posts.length, 3);
+  assert.equal(parsed.posts[0].pushBadge, '爆');
+  assert.equal(parsed.posts[0].upvotes, 100);
+  assert.equal(parsed.posts[0].publishedTs, 1765942000 * 1000);
+  assert.equal(parsed.posts[1].pushBadge, 'X3');
+  assert.equal(parsed.posts[1].upvotes, 0);
+  assert.equal(parsed.posts[2].author, 'MrTaxes');
+  assert.equal(parsed.posts[2].upvotes, 12);
+  assert.equal(isCryptoRelevant('沒有幣名的純心得討論', 'community', 'PTT 數位貨幣板'), true);
+  assert.equal(isCryptoRelevant('招募工程師', 'community', 'V2EX 幣圈'), false);
 });

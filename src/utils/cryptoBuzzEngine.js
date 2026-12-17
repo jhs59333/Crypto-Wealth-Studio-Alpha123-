@@ -246,12 +246,25 @@ function matchKeyword(haystackLower, kw) {
   return haystackLower.includes(k);
 }
 
+const COMMUNITY_NATIVE_SOURCES = new Set([
+  'PTT 數位貨幣板',
+  'V2EX 幣圈',
+  'EthResearch',
+  'Ethereum Magicians',
+  'Aave 治理',
+]);
+const COMMUNITY_NOISE_RE = /(招募|招聘|職缺|求職|徵才|內推|\[公告\])/;
+
 /**
  * Filter out non-crypto Web2 tech / gaming / pure politics headlines from general RSS feeds.
  */
-export function isCryptoRelevant(text, sourceType = 'global_media') {
+export function isCryptoRelevant(text, sourceType = 'global_media', source = '') {
   const raw = String(text || '').trim();
   if (!raw) return false;
+  if (sourceType === 'community' && COMMUNITY_NATIVE_SOURCES.has(source)) {
+    if (COMMUNITY_NOISE_RE.test(raw)) return false;
+    return true;
+  }
   if (CRYPTO_RELEVANCE_RE.test(raw)) return true;
   // Pure crypto native media already targets Web3, unless clearly off-topic; zh_media covers Web2 AI too so require match.
   if (sourceType === 'zh_media' || sourceType === 'community') return false;
@@ -535,7 +548,7 @@ export function rankCryptoBuzz({
     const title = String(raw.title || raw.originalTitle || '').trim();
     const originalTitle = String(raw.originalTitle || title).trim();
     if (!title) continue;
-    if (!isCryptoRelevant(`${title} ${originalTitle}`, raw.sourceType || 'global_media')) continue;
+    if (!isCryptoRelevant(`${title} ${originalTitle}`, raw.sourceType || 'global_media', raw.source || '')) continue;
 
     const url = String(raw.url || '').trim();
     const titleKey = originalTitle.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]+/g, '').slice(0, 48);
@@ -551,7 +564,9 @@ export function rankCryptoBuzz({
       : 12;
     const score = Math.max(0, Number(raw.upvotes || raw.score || 0));
     const comments = Math.max(0, Number(raw.comments || 0));
-    const communityBoost = raw.sourceType === 'community' ? 14 : raw.sourceType === 'zh_media' ? 8 : 5;
+    const author = String(raw.author || '').trim();
+    const pushBadge = String(raw.pushBadge || '').trim();
+    const communityBoost = raw.sourceType === 'community' ? (score > 0 || comments > 0 ? 16 : 14) : raw.sourceType === 'zh_media' ? 8 : 5;
     const engagementBoost = Math.min(40, Math.sqrt(score + comments * 2) * 3);
     const recencyBoost = Math.max(0, 32 - ageHours * 1.4);
     const trendingCoinHit = cls.tickers.some((tk) => trendingSymbolSet.has(tk)) ? 12 : 0;
@@ -569,6 +584,8 @@ export function rankCryptoBuzz({
       url,
       publishedTs: Number.isFinite(publishedTs) ? publishedTs : nowMs,
       publishedAt: raw.publishedAt || '',
+      author,
+      pushBadge,
       upvotes: score,
       comments,
       hotScore,

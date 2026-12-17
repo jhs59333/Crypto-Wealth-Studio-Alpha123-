@@ -82,11 +82,145 @@ async function translateHeadlineZhTw(fetchImpl, text) {
   }
 }
 
+function stripHtmlTags(raw) {
+  return decodeEntities(String(raw || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim());
+}
+
+function parsePttPushCount(badge) {
+  const clean = String(badge || '').trim();
+  if (!clean) return 0;
+  if (clean === '爆') return 100;
+  if (/^X(\d+|X)$/i.test(clean)) return 0;
+  const n = Number(clean);
+  return Number.isFinite(n) ? Math.max(0, n) : 0;
+}
+
+/**
+ * Parse PTT DigiCurrency board index HTML into authentic community posts.
+ * Drops pinned announcements after `<div class="r-list-sep">` and deleted posts.
+ */
+export function parsePttDigiCurrencyHtml(html, nowMs = Date.now()) {
+  const rawHtml = String(html || '');
+  const prevMatch = rawHtml.match(/<a[^>]+href="(\/bbs\/DigiCurrency\/index\d+\.html)"[^>]*>[^<]*上頁/i);
+  const prevPageHref = prevMatch ? prevMatch[1] : '';
+
+  const sepIdx = rawHtml.indexOf('<div class="r-list-sep">');
+  const mainHtml = sepIdx >= 0 ? rawHtml.slice(0, sepIdx) : rawHtml;
+  const blocks = mainHtml.split('<div class="r-ent">').slice(1);
+  const posts = [];
+
+  for (const block of blocks) {
+    const titleMatch = block.match(/<div class="title">[\s\S]*?<a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/i);
+    if (!titleMatch) continue;
+    const hrefRaw = titleMatch[1].trim();
+    const title = stripHtmlTags(titleMatch[2]).slice(0, 180);
+    if (!title || title.includes('[公告]') || /本文已被刪除/.test(title)) continue;
+
+    const nrecMatch = block.match(/<div class="nrec">([\s\S]*?)<\/div>/i);
+    const pushBadge = nrecMatch ? stripHtmlTags(nrecMatch[1]) : '';
+    const authorMatch = block.match(/<div class="author">([\s\S]*?)<\/div>/i);
+    const author = authorMatch ? stripHtmlTags(authorMatch[1]) : '';
+    if (author === '-') continue;
+
+    const fullUrl = sanitizeHttpUrl(
+      hrefRaw.startsWith('http') ? hrefRaw : `https://www.ptt.cc${hrefRaw.startsWith('/') ? '' : '/'}${hrefRaw}`
+    );
+    const tsMatch = hrefRaw.match(/M\.(\d+)\.A\./i);
+    const publishedTs = tsMatch ? Number(tsMatch[1]) * 1000 : nowMs;
+    const postIdMatch = hrefRaw.match(/\/(M\.[^/.]+\.A\.[A-Za-z0-9]+)\.html/i);
+
+    posts.push({
+      id: `ptt-${postIdMatch ? postIdMatch[1] : `${publishedTs}-${posts.length}`}`,
+      source: 'PTT 數位貨幣板',
+      sourceType: 'community',
+      title,
+      originalTitle: title,
+      url: fullUrl,
+      publishedTs,
+      publishedAt: formatTaipeiTime(publishedTs),
+      author,
+      pushBadge,
+      upvotes: parsePttPushCount(pushBadge),
+      comments: 0,
+    });
+  }
+
+  return { posts: posts.reverse(), prevPageHref };
+}
+
+function parseV2exTopics(items, { maxCount = 6, nowMs = Date.now() } = {}) {
+  const list = Array.isArray(items) ? items : [];
+  const posts = [];
+  for (const item of list) {
+    if (!item || !item.id) continue;
+    const title = stripHtmlTags(item.title || '').slice(0, 180);
+    if (!title || /(招募|招聘|職缺|求職|徵才|內推)/.test(title)) continue;
+    const rawTs = Number(item.last_touched || item.created || 0);
+    const publishedTs = rawTs > 0 ? rawTs * 1000 : nowMs;
+    const url = sanitizeHttpUrl(item.url || `https://www.v2ex.com/t/${item.id}`);
+    const comments = Math.max(0, Number(item.replies || 0));
+    const author = String(item.member?.username || '').trim();
+    posts.push({
+      id: `v2ex-${item.id}`,
+      source: 'V2EX 幣圈',
+      sourceType: 'community',
+      title,
+      originalTitle: title,
+      url,
+      publishedTs,
+      publishedAt: formatTaipeiTime(publishedTs),
+      author,
+      pushBadge: '',
+      upvotes: 0,
+      comments,
+    });
+    if (posts.length >= maxCount) break;
+  }
+  return posts;
+}
+
+function parseDiscourseTopics(json, { baseUrl, sourceName, idPrefix, maxCount = 6, nowMs = Date.now() } = {}) {
+  const topics = Array.isArray(json?.topic_list?.topics) ? json.topic_list.topics : [];
+  const usersById = new Map(
+    (Array.isArray(json?.users) ? json.users : []).map((u) => [u.id, u.username])
+  );
+  const posts = [];
+  for (const topic of topics) {
+    if (!topic || !topic.id || topic.pinned || topic.pinned_globally) continue;
+    const title = stripHtmlTags(topic.title || '').slice(0, 180);
+    if (!title) continue;
+    const slug = String(topic.slug || '').trim();
+    const url = sanitizeHttpUrl(slug ? `${baseUrl}/t/${slug}/${topic.id}` : `${baseUrl}/t/${topic.id}`);
+    const rawTs = Date.parse(topic.bumped_at || topic.last_posted_at || topic.created_at || '');
+    const publishedTs = Number.isFinite(rawTs) ? rawTs : nowMs;
+    const opPoster = Array.isArray(topic.posters) ? topic.posters[0] : null;
+    const author = opPoster?.user_id ? String(usersById.get(opPoster.user_id) || '') : '';
+    const upvotes = Math.max(0, Number(topic.like_count || 0));
+    const comments = Math.max(0, Number(topic.posts_count || 1) - 1);
+    posts.push({
+      id: `${idPrefix}-${topic.id}`,
+      source: sourceName,
+      sourceType: 'community',
+      title,
+      originalTitle: title,
+      url,
+      publishedTs,
+      publishedAt: formatTaipeiTime(publishedTs),
+      author,
+      pushBadge: '',
+      upvotes,
+      comments,
+    });
+    if (posts.length >= maxCount) break;
+  }
+  return posts;
+}
+
 export async function collectCryptoBuzz({ fetchImpl = fetch, translate = true, nowMs = Date.now() } = {}) {
   const reqOpts = {
     headers: {
       'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36',
-      Accept: 'application/json, application/rss+xml, application/xml, text/xml;q=0.9',
+      Accept: 'text/html, application/json, application/rss+xml, application/xml, text/xml;q=0.9',
       'Accept-Language': 'zh-TW,zh;q=0.9,en;q=0.8',
     },
     signal: AbortSignal.timeout(5500),
@@ -99,14 +233,39 @@ export async function collectCryptoBuzz({ fetchImpl = fetch, translate = true, n
   )}`;
   const binanceSquareUrl =
     'https://www.binance.com/bapi/composite/v4/friendly/pgc/feed/news/list?pageIndex=1&pageSize=12&strategy=6&tagId=0&featured=false';
+  const pttUrl = 'https://www.ptt.cc/bbs/DigiCurrency/index.html';
+  const v2exCryptoUrl = 'https://www.v2ex.com/api/topics/show.json?node_name=crypto';
+  const v2exBtcUrl = 'https://www.v2ex.com/api/topics/show.json?node_name=bitcoin';
+  const ethResearchUrl = 'https://ethresear.ch/top.json?period=weekly';
+  const ethMagiciansUrl = 'https://ethereum-magicians.org/top.json?period=weekly';
+  const aaveGovUrl = 'https://governance.aave.com/top.json?period=weekly';
   const hnCryptoUrl =
-    'https://hn.algolia.com/api/v1/search_by_date?query=bitcoin+OR+ethereum+OR+crypto+OR+defi+OR+solana&tags=story&hitsPerPage=8';
+    'https://hn.algolia.com/api/v1/search_by_date?query=bitcoin+OR+ethereum+OR+crypto+OR+defi+OR+solana&tags=story&hitsPerPage=6';
 
-  const [cgTrendRes, cgCatRes, binanceRes, squareRes, hnRes, ...rssResults] = await Promise.allSettled([
+  const [
+    cgTrendRes,
+    cgCatRes,
+    binanceRes,
+    squareRes,
+    pttRes,
+    v2exCryptoRes,
+    v2exBtcRes,
+    ethResearchRes,
+    ethMagiciansRes,
+    aaveGovRes,
+    hnRes,
+    ...rssResults
+  ] = await Promise.allSettled([
     fetchImpl(cgTrendingUrl, reqOpts).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`CG trending ${r.status}`)))),
     fetchImpl(cgCategoriesUrl, reqOpts).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`CG categories ${r.status}`)))),
     fetchImpl(binanceTickerUrl, reqOpts).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`Binance ${r.status}`)))),
     fetchImpl(binanceSquareUrl, reqOpts).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`Square ${r.status}`)))),
+    fetchImpl(pttUrl, reqOpts).then((r) => (r.ok ? r.text() : Promise.reject(new Error(`PTT ${r.status}`)))),
+    fetchImpl(v2exCryptoUrl, reqOpts).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`V2EX crypto ${r.status}`)))),
+    fetchImpl(v2exBtcUrl, reqOpts).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`V2EX bitcoin ${r.status}`)))),
+    fetchImpl(ethResearchUrl, reqOpts).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`EthResearch ${r.status}`)))),
+    fetchImpl(ethMagiciansUrl, reqOpts).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`EthMagicians ${r.status}`)))),
+    fetchImpl(aaveGovUrl, reqOpts).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`AaveGov ${r.status}`)))),
     fetchImpl(hnCryptoUrl, reqOpts).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HN ${r.status}`)))),
     ...RSS_FEEDS.map((f) =>
       fetchImpl(f.url, reqOpts).then((r) => (r.ok ? r.text() : Promise.reject(new Error(`${f.name} ${r.status}`))))
@@ -141,7 +300,92 @@ export async function collectCryptoBuzz({ fetchImpl = fetch, translate = true, n
 
   const discussions = [];
 
-  // Community Source 1: Binance Square Live Feed
+  // Authentic Human Community 1: PTT DigiCurrency Board
+  if (pttRes.status === 'fulfilled') {
+    const parsedPtt = parsePttDigiCurrencyHtml(pttRes.value, nowMs);
+    const combinedPtt = [...parsedPtt.posts];
+    if (combinedPtt.length < 10 && parsedPtt.prevPageHref) {
+      try {
+        const prevRes = await fetchImpl(`https://www.ptt.cc${parsedPtt.prevPageHref}`, reqOpts);
+        if (prevRes.ok) {
+          const prevHtml = await prevRes.text();
+          const prevParsed = parsePttDigiCurrencyHtml(prevHtml, nowMs);
+          const seenIds = new Set(combinedPtt.map((p) => p.id));
+          for (const post of prevParsed.posts) {
+            if (!seenIds.has(post.id)) {
+              combinedPtt.push(post);
+              seenIds.add(post.id);
+            }
+          }
+        }
+      } catch {
+        // Non-blocking fallback when previous index page times out
+      }
+    }
+    const pttSlice = combinedPtt.slice(0, 14);
+    if (pttSlice.length > 0) {
+      discussions.push(...pttSlice);
+      activeSources.push('PTT 數位貨幣板');
+    }
+  }
+
+  // Authentic Human Community 2: V2EX Crypto & Bitcoin Nodes
+  const v2exPosts = [
+    ...(v2exCryptoRes.status === 'fulfilled' ? parseV2exTopics(v2exCryptoRes.value, { maxCount: 5, nowMs }) : []),
+    ...(v2exBtcRes.status === 'fulfilled' ? parseV2exTopics(v2exBtcRes.value, { maxCount: 5, nowMs }) : []),
+  ];
+  if (v2exPosts.length > 0) {
+    discussions.push(...v2exPosts);
+    activeSources.push('V2EX 幣圈');
+  }
+
+  // Authentic Human Community 3: EthResearch / Ethereum Magicians / Aave Governance
+  let discourseAdded = 0;
+  if (ethResearchRes.status === 'fulfilled') {
+    const items = parseDiscourseTopics(ethResearchRes.value, {
+      baseUrl: 'https://ethresear.ch',
+      sourceName: 'EthResearch',
+      idPrefix: 'ethres',
+      maxCount: 5,
+      nowMs,
+    });
+    if (items.length > 0) {
+      discussions.push(...items);
+      discourseAdded += items.length;
+      activeSources.push('EthResearch');
+    }
+  }
+  if (ethMagiciansRes.status === 'fulfilled') {
+    const items = parseDiscourseTopics(ethMagiciansRes.value, {
+      baseUrl: 'https://ethereum-magicians.org',
+      sourceName: 'Ethereum Magicians',
+      idPrefix: 'ethmag',
+      maxCount: 5,
+      nowMs,
+    });
+    if (items.length > 0) {
+      discussions.push(...items);
+      discourseAdded += items.length;
+      activeSources.push('Ethereum Magicians');
+    }
+  }
+  if (aaveGovRes.status === 'fulfilled') {
+    const items = parseDiscourseTopics(aaveGovRes.value, {
+      baseUrl: 'https://governance.aave.com',
+      sourceName: 'Aave 治理',
+      idPrefix: 'aavegov',
+      maxCount: 5,
+      nowMs,
+    });
+    if (items.length > 0) {
+      discussions.push(...items);
+      discourseAdded += items.length;
+      activeSources.push('Aave 治理');
+    }
+  }
+  void discourseAdded;
+
+  // Official Exchange Digest (reclassified to global_media): Binance Fast News
   if (squareRes.status === 'fulfilled') {
     const vos = Array.isArray(squareRes.value?.data?.vos) ? squareRes.value.data.vos : [];
     let added = 0;
@@ -155,8 +399,8 @@ export async function collectCryptoBuzz({ fetchImpl = fetch, translate = true, n
       const postUrl = sanitizeHttpUrl(post.webLink || post.shareLink || '');
       discussions.push({
         id: `square-${post.id || added}`,
-        source: 'Binance 廣場',
-        sourceType: 'community',
+        source: 'Binance 快訊',
+        sourceType: 'global_media',
         title: rawTitle,
         originalTitle: rawTitle,
         url: postUrl,
@@ -166,12 +410,12 @@ export async function collectCryptoBuzz({ fetchImpl = fetch, translate = true, n
         comments: Number(post.commentCount || post.replyCount || 0),
       });
       added += 1;
-      if (added >= 10) break;
+      if (added >= 8) break;
     }
-    if (added > 0) activeSources.push('Binance 廣場');
+    if (added > 0) activeSources.push('Binance 快訊');
   }
 
-  // Community Source 2: Hacker News Web3 / Crypto Stories
+  // Authentic Human Community 4: Hacker News Web3 / Crypto Stories
   if (hnRes.status === 'fulfilled') {
     const hits = Array.isArray(hnRes.value?.hits) ? hnRes.value.hits : [];
     let added = 0;
