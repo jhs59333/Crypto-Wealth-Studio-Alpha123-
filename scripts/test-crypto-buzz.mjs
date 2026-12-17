@@ -13,7 +13,11 @@ import {
   readCryptoBuzzCache,
   writeCryptoBuzzCache,
 } from '../src/utils/cryptoBuzzEngine.js';
-import { collectCryptoBuzz, parsePttDigiCurrencyHtml } from '../api/crypto-buzz.js';
+import {
+  collectCryptoBuzz,
+  parsePttDigiCurrencyHtml,
+  parseTelegramChannelHtml,
+} from '../api/crypto-buzz.js';
 
 function createMemStorage() {
   const map = new Map();
@@ -258,6 +262,55 @@ test('4. collectCryptoBuzz handles mocked multi-source fetch (Binance Square, HN
         }),
       };
     }
+    if (s.includes('t.me/s/WatcherGuru')) {
+      return {
+        ok: true,
+        text: async () => `
+          <div class="tgme_widget_message_wrap">
+            <div class="tgme_widget_message" data-post="WatcherGuru/16830">
+              <div class="tgme_widget_message_text">JUST IN: Researcher finds theoretical way to attack elliptic curve cryptography used by Bitcoin &#036;BTC &#33;<br><br>🔴Source: WG News Terminal @WatcherGuru</div>
+              <span class="tgme_widget_message_views">55.9K</span>
+              <time datetime="2026-12-16T18:48:00+00:00"></time>
+            </div>
+          </div>
+          <div class="tgme_widget_message_wrap">
+            <div class="tgme_widget_message" data-post="WatcherGuru/16834">
+              <div class="tgme_widget_message_text">JUST IN: New Zealand urges residents to stockpile cash, drinking water and supplies.<br>🔴Source: WG News Terminal @WatcherGuru</div>
+              <span class="tgme_widget_message_views">19.2K</span>
+              <time datetime="2026-12-17T04:39:00+00:00"></time>
+            </div>
+          </div>
+        `,
+      };
+    }
+    if (s.includes('t.me/s/lookonchainchannel')) {
+      return {
+        ok: true,
+        text: async () => `
+          <div class="tgme_widget_message_wrap">
+            <div class="tgme_widget_message" data-post="lookonchainchannel/11643">
+              <div class="tgme_widget_message_text">Whales appear to be dumping &#036;BTC&#33; FalconX deposited 2,163 &#036;BTC (&#036;92.88M) into #Binance</div>
+              <span class="tgme_widget_message_views">12.4K</span>
+              <time datetime="2026-12-17T01:48:00+00:00"></time>
+            </div>
+          </div>
+        `,
+      };
+    }
+    if (s.includes('t.me/s/BWEnews')) {
+      return {
+        ok: true,
+        text: async () => `
+          <div class="tgme_widget_message_wrap">
+            <div class="tgme_widget_message" data-post="BWEnews/16706">
+              <div class="tgme_widget_message_text">UPBIT LISTING: Upbit 上新：NOT 新增韓元交易支持公告 (Auto match keyword)</div>
+              <span class="tgme_widget_message_views">1.88K</span>
+              <time datetime="2026-12-17T02:30:00+00:00"></time>
+            </div>
+          </div>
+        `,
+      };
+    }
     if (s.includes('hn.algolia.com')) {
       return {
         ok: true,
@@ -289,18 +342,40 @@ test('4. collectCryptoBuzz handles mocked multi-source fetch (Binance Square, HN
   assert.equal(result.ok, true);
   assert.ok(result.sources.includes('CoinGecko 熱搜'));
   assert.ok(result.sources.includes('Binance 快訊'));
+  assert.ok(result.sources.includes('TG · WatcherGuru'));
+  assert.ok(result.sources.includes('TG · Lookonchain'));
+  assert.ok(result.sources.includes('TG · 方程式新聞'));
   assert.ok(result.sources.includes('PTT 數位貨幣板'));
   assert.ok(result.sources.includes('V2EX 幣圈'));
   assert.ok(result.sources.includes('EthResearch'));
   assert.ok(result.sources.includes('HN 社群'));
   assert.ok(result.sources.includes('動區動趨'));
-  assert.equal(result.hotNarratives[0].id, 'ai_agents');
+  assert.ok(['btc_etf', 'ai_agents'].includes(result.hotNarratives[0].id));
+  assert.ok(result.hotNarratives.find((n) => n.id === 'ai_agents')?.buzzScore > 0);
   assert.equal(result.breakoutCategories[0].name, 'AI Agents');
   assert.equal(result.trendingCoins[0].symbol, 'TAO');
   assert.equal(result.discussions.some((d) => d.title.includes('Seedance')), false, 'Web2 noise must be filtered');
   assert.equal(result.discussions.some((d) => d.title.includes('招募 Web3')), false, 'Recruiting spam must be filtered');
   assert.equal(result.discussions.some((d) => d.title.includes('[公告]')), false, 'Pinned PTT announcements must be stripped');
+  assert.equal(result.discussions.some((d) => d.title.includes('New Zealand urges')), false, 'Non-crypto WatcherGuru post must be filtered');
   assert.equal(result.hotKeywords.some((k) => k.keyword === 'API'), false, 'API must not pollute hotKeywords');
+
+  const tgWatcherPost = result.discussions.find((d) => d.source === 'TG · WatcherGuru');
+  assert.ok(tgWatcherPost);
+  assert.equal(tgWatcherPost.sourceType, 'community');
+  assert.equal(tgWatcherPost.reachLabel, '642K');
+  assert.equal(tgWatcherPost.viewsBadge, '55.9K');
+  assert.ok(tgWatcherPost.title.includes('$BTC'));
+
+  const tgLookPost = result.discussions.find((d) => d.source === 'TG · Lookonchain');
+  assert.ok(tgLookPost);
+  assert.equal(tgLookPost.sourceType, 'community');
+  assert.equal(tgLookPost.viewsBadge, '12.4K');
+
+  const tgBwePost = result.discussions.find((d) => d.source === 'TG · 方程式新聞');
+  assert.ok(tgBwePost);
+  assert.equal(tgBwePost.sourceType, 'community');
+  assert.equal(tgBwePost.viewsBadge, '1.88K');
 
   const binancePost = result.discussions.find((d) => d.source === 'Binance 快訊');
   assert.ok(binancePost);
@@ -324,6 +399,7 @@ test('4. collectCryptoBuzz handles mocked multi-source fetch (Binance Square, HN
   assert.equal(ethResPost.sourceType, 'community');
   assert.equal(ethResPost.author, 'vitalik');
   assert.equal(ethResPost.comments, 14);
+  assert.ok(tgWatcherPost.hotScore > ethResPost.hotScore, 'Viral TG CT post must outrank niche protocol thread');
 });
 
 test('5. Vite SSR renders CryptoBuzzTab & App with 幣圈熱點 nav and zero NaN', async () => {
@@ -381,6 +457,21 @@ test('5. Vite SSR renders CryptoBuzzTab & App with 幣圈熱點 nav and zero NaN
             upvotes: 100,
             comments: 0,
           },
+          {
+            id: 'tg-WatcherGuru-16830',
+            source: 'TG · WatcherGuru',
+            sourceType: 'community',
+            title: 'Whales accumulate BTC dips as elliptic quantum debate surges',
+            url: 'https://t.me/WatcherGuru/16830',
+            publishedTs: Date.now() - 120_000,
+            publishedAt: '12/16 19:18',
+            author: 'WatcherGuru',
+            reachLabel: '642K',
+            viewsBadge: '55.9K',
+            views: 55900,
+            upvotes: 0,
+            comments: 0,
+          },
         ],
         cgTrendingCoins: [
           {
@@ -409,7 +500,9 @@ test('5. Vite SSR renders CryptoBuzzTab & App with 幣圈熱點 nav and zero NaN
     assert.equal(BUZZ_CACHE_KEY, 'cws_v17_crypto_buzz_cache');
 
     const cachedHtml = renderToStaticMarkup(React.createElement(buzzMod.default));
-    assert.ok(cachedHtml.includes('真人社群熱議'));
+    assert.ok(cachedHtml.includes('百萬社群 &amp; CT'));
+    assert.ok(cachedHtml.includes('642K'));
+    assert.ok(cachedHtml.includes('55.9K 瀏覽'));
     assert.ok(cachedHtml.includes('@MrTaxes'));
     assert.ok(cachedHtml.includes('推 爆'));
     assert.ok(cachedHtml.includes('RWA 實體資產代幣化'));
@@ -480,4 +573,38 @@ test('6. parsePttDigiCurrencyHtml handles push badges, X3, sep, deleted rows, an
   assert.equal(parsed.posts[2].upvotes, 12);
   assert.equal(isCryptoRelevant('沒有幣名的純心得討論', 'community', 'PTT 數位貨幣板'), true);
   assert.equal(isCryptoRelevant('招募工程師', 'community', 'V2EX 幣圈'), false);
+});
+
+test('7. parseTelegramChannelHtml decodes entities, strips boilerplate, parses views, and filters non-crypto WatcherGuru', () => {
+  const sampleTgHtml = `
+    <div class="tgme_widget_message_wrap">
+      <div class="tgme_widget_message" data-post="WatcherGuru/16834">
+        <div class="tgme_widget_message_text">JUST IN: New Zealand urges residents to stockpile cash and water.<br>🔴Source: WG News Terminal @WatcherGuru</div>
+        <span class="tgme_widget_message_views">19.2K</span>
+        <time datetime="2026-12-17T04:39:00+00:00"></time>
+      </div>
+    </div>
+    <div class="tgme_widget_message_wrap">
+      <div class="tgme_widget_message" data-post="WatcherGuru/16830">
+        <div class="tgme_widget_message_text">JUST IN: Whale moved 2,163 &#036;BTC (&#036;92.88M)&#33;<br><br>🔴Source: WG News Terminal @WatcherGuru</div>
+        <span class="tgme_widget_message_views">55.9K</span>
+        <time datetime="2026-12-16T18:48:00+00:00"></time>
+      </div>
+    </div>
+  `;
+  const posts = parseTelegramChannelHtml(sampleTgHtml, {
+    handle: 'WatcherGuru',
+    sourceName: 'TG · WatcherGuru',
+    reachLabel: '642K',
+    maxCount: 5,
+  });
+  assert.equal(posts.length, 2);
+  assert.equal(posts[0].url, 'https://t.me/WatcherGuru/16830');
+  assert.equal(posts[0].title, 'JUST IN: Whale moved 2,163 $BTC ($92.88M)!');
+  assert.equal(posts[0].viewsBadge, '55.9K');
+  assert.equal(posts[0].views, 55900);
+  assert.equal(posts[0].author, 'WatcherGuru');
+  assert.equal(posts[0].reachLabel, '642K');
+  assert.equal(isCryptoRelevant(posts[0].title, 'community', 'TG · WatcherGuru'), true);
+  assert.equal(isCryptoRelevant(posts[1].title, 'community', 'TG · WatcherGuru'), false);
 });

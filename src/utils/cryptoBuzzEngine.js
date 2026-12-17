@@ -149,7 +149,7 @@ export const BUZZ_BINANCE_LEADERS = Array.from(
 );
 
 const CRYPTO_RELEVANCE_RE =
-  /\b(btc|bitcoin|eth|ethereum|sol|solana|xrp|ada|doge|pepe|ondo|hbar|link|bnb|sui|avax|arb|op|strk|zk|tao|aave|ena|hype|frax|vvv|crypto|cryptocurrency|blockchain|web3|defi|nft|rwa|depin|etf|stablecoin|usdt|usdc|altcoin|memecoin|binance|coinbase|okx|bybit|bitget|kraken|polymarket|hyperliquid|microstrategy|saylor|tether|circle|blackrock|sec|cftc|fed|fomc|cpi|token|airdrop|staking|restaking|rollup|layer\s?[12]|wallet|onchain|on-chain|dex|cex|halving|perp|perpetual)\b|比特幣|以太幣|以太坊|加密貨幣|加密|幣圈|區塊鏈|虛擬貨幣|穩定幣|代幣|空投|交易所|幣安|歐易|鏈上|永續合約|合約|減半|挖礦|算力|質押|迷因幣|實體資產|現貨etf|微策略|聯準會|美債/i;
+  /\b(btc|bitcoin|eth|ethereum|sol|solana|xrp|ada|doge|pepe|ondo|hbar|link|bnb|sui|avax|arb|op|strk|zk|tao|aave|ena|hype|frax|vvv|crypto|cryptocurrency|blockchain|web3|defi|nft|rwa|depin|etf|stablecoin|usdt|usdc|altcoin|memecoin|binance|coinbase|okx|bybit|bitget|kraken|polymarket|hyperliquid|microstrategy|saylor|tether|circle|blackrock|sec|cftc|fed|fomc|cpi|token|airdrop|staking|restaking|rollup|layer\s?[12]|wallet|onchain|on-chain|dex|cex|halving|perp|perpetual|elliptic|quantum|satoshi|upbit|bithumb|delist|liquidat|whale|arkham|bitgo|trump\s+meme|longbtc)\b|比特幣|以太幣|以太坊|加密貨幣|加密|幣圈|區塊鏈|虛擬貨幣|穩定幣|代幣|空投|交易所|幣安|歐易|鏈上|永續合約|合約|減半|挖礦|算力|質押|迷因幣|實體資產|現貨etf|微策略|聯準會|美債|量子|破解|中本聰|巨鯨|爆倉|清算|下架|上新|聰明錢|託管|做空|做多|止損/i;
 
 const KEYWORD_ALIASES = {
   BITCOIN: '$BTC',
@@ -247,11 +247,33 @@ function matchKeyword(haystackLower, kw) {
 }
 
 const COMMUNITY_NATIVE_SOURCES = new Set([
+  'TG · 吳說區塊鏈',
+  'TG · Unfolded',
+  'TG · 方程式新聞',
+  'TG · Lookonchain',
+  'TG · Ai姨鏈上',
   'PTT 數位貨幣板',
   'V2EX 幣圈',
   'EthResearch',
   'Ethereum Magicians',
   'Aave 治理',
+]);
+const MASS_CROWD_SOURCES = new Set([
+  'TG · WatcherGuru',
+  'TG · 吳說區塊鏈',
+  'TG · Unfolded',
+  'TG · 方程式新聞',
+  'TG · 律動社群',
+  'TG · Lookonchain',
+  'TG · Ai姨鏈上',
+  'PTT 數位貨幣板',
+  'V2EX 幣圈',
+]);
+const NICHE_DEV_SOURCES = new Set([
+  'EthResearch',
+  'Ethereum Magicians',
+  'Aave 治理',
+  'Hacker News Web3',
 ]);
 const COMMUNITY_NOISE_RE = /(招募|招聘|職缺|求職|徵才|內推|\[公告\])/;
 
@@ -564,10 +586,24 @@ export function rankCryptoBuzz({
       : 12;
     const score = Math.max(0, Number(raw.upvotes || raw.score || 0));
     const comments = Math.max(0, Number(raw.comments || 0));
+    const views = Math.max(0, Number(raw.views || 0));
     const author = String(raw.author || '').trim();
     const pushBadge = String(raw.pushBadge || '').trim();
-    const communityBoost = raw.sourceType === 'community' ? (score > 0 || comments > 0 ? 16 : 14) : raw.sourceType === 'zh_media' ? 8 : 5;
-    const engagementBoost = Math.min(40, Math.sqrt(score + comments * 2) * 3);
+    const viewsBadge = String(raw.viewsBadge || '').trim();
+    const reachLabel = String(raw.reachLabel || '').trim();
+    const srcName = raw.source || 'Crypto Feed';
+    const viewBoost = views > 0 ? Math.min(26, Math.log10(views + 10) * 6.5) : 0;
+    let communityBoost = 5;
+    if (raw.sourceType === 'community') {
+      if (MASS_CROWD_SOURCES.has(srcName)) communityBoost = 20;
+      else if (NICHE_DEV_SOURCES.has(srcName)) communityBoost = 10;
+      else communityBoost = 14;
+    } else if (raw.sourceType === 'zh_media') {
+      communityBoost = 8;
+    }
+    const engagementBoost = NICHE_DEV_SOURCES.has(srcName)
+      ? Math.min(18, Math.sqrt(score + comments * 2) * 2.4)
+      : Math.min(40, Math.sqrt(score + comments * 2) * 3 + viewBoost);
     const recencyBoost = Math.max(0, 32 - ageHours * 1.4);
     const trendingCoinHit = cls.tickers.some((tk) => trendingSymbolSet.has(tk)) ? 12 : 0;
     const narrativeBoost = cls.narrativeIds.length > 0 ? 6 : 0;
@@ -577,7 +613,7 @@ export function rankCryptoBuzz({
 
     cleanDiscussions.push({
       id: raw.id || `buzz-${cleanDiscussions.length}`,
-      source: raw.source || 'Crypto Feed',
+      source: srcName,
       sourceType: raw.sourceType || 'global_media',
       title,
       originalTitle,
@@ -586,6 +622,9 @@ export function rankCryptoBuzz({
       publishedAt: raw.publishedAt || '',
       author,
       pushBadge,
+      views,
+      viewsBadge,
+      reachLabel,
       upvotes: score,
       comments,
       hotScore,
@@ -681,7 +720,7 @@ export function rankCryptoBuzz({
     breakoutCategories,
     trendingCoins: normalizedCoins.slice(0, 10),
     hotKeywords,
-    discussions: cleanDiscussions.slice(0, 36),
+    discussions: cleanDiscussions.slice(0, 40),
   };
 }
 

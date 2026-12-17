@@ -24,13 +24,13 @@ import { FORCE_REALTIME_SYNC_EVENT, isPageVisible } from '../utils/realtimeBus';
 const BUZZ_VIEW_TABS = [
   { id: 'all', label: '全部總覽' },
   { id: 'narratives', label: '熱門賽道' },
-  { id: 'discussions', label: '真人社群熱議' },
+  { id: 'discussions', label: '百萬社群熱議' },
   { id: 'trending', label: '全球熱搜幣' },
 ];
 
 const SOURCE_FILTER_OPTIONS = [
   { id: 'all', label: '全部來源' },
-  { id: 'community', label: '真人社群熱議' },
+  { id: 'community', label: '百萬社群 & CT' },
   { id: 'zh_media', label: '繁中快訊' },
   { id: 'global_media', label: '國際熱點' },
 ];
@@ -266,7 +266,7 @@ export default function CryptoBuzzTab() {
               </span>
             </div>
             <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-              彙整 PTT 數位貨幣板、V2EX 幣圈、EthResearch、Ethereum Magicians、Aave 治理、Hacker News 真人討論，並結合 CoinGecko 全球熱搜與飆升細分賽道、Binance 領頭幣及 PANews／動區／鏈新聞／Decrypt 焦點（純市場風向觀察，不改動 6 幣零槓桿倉位）。
+              直連 Telegram 百萬級幣圈／CT 同步頻道（WatcherGuru 642K、吳說 201K、Unfolded 115K、方程式新聞 73.5K、律動、Lookonchain、Ai姨）、PTT 數位貨幣板、V2EX 幣圈與 CoinGecko 全球熱搜（X 付費牆與 Reddit 403 透過 Telegram CT 頻道即時橋接；純市場觀察，不改動 6 幣零槓桿倉位）。
             </p>
           </div>
 
@@ -763,6 +763,7 @@ export default function CryptoBuzzTab() {
                           style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-secondary)' }}
                         >
                           {item.source}
+                          {item.reachLabel ? ` · ${item.reachLabel}` : ''}
                         </span>
                         {item.author && (
                           <span
@@ -823,6 +824,11 @@ export default function CryptoBuzzTab() {
                       </div>
 
                       <div className="flex items-center gap-3 font-num" style={{ color: 'var(--text-muted)' }}>
+                        {item.viewsBadge && (
+                          <span className="inline-flex items-center gap-1">
+                            {item.viewsBadge} 瀏覽
+                          </span>
+                        )}
                         {item.pushBadge ? (
                           <span
                             className={`inline-flex items-center gap-1 font-semibold px-1.5 py-0.5 rounded ${

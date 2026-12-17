@@ -216,6 +216,91 @@ function parseDiscourseTopics(json, { baseUrl, sourceName, idPrefix, maxCount = 
   return posts;
 }
 
+const TELEGRAM_CROWD_CHANNELS = [
+  { handle: 'WatcherGuru', name: 'TG · WatcherGuru', reachLabel: '642K', maxCount: 4 },
+  { handle: 'wublockchainenglish', name: 'TG · 吳說區塊鏈', reachLabel: '201K', maxCount: 4 },
+  { handle: 'unfolded', name: 'TG · Unfolded', reachLabel: '115K', maxCount: 4 },
+  { handle: 'BWEnews', name: 'TG · 方程式新聞', reachLabel: '73.5K', maxCount: 5 },
+  { handle: 'theblockbeats', name: 'TG · 律動社群', reachLabel: '38.6K', maxCount: 5 },
+  { handle: 'lookonchainchannel', name: 'TG · Lookonchain', reachLabel: '19.6K', maxCount: 5 },
+  { handle: 'ai_9684xtpa', name: 'TG · Ai姨鏈上', reachLabel: '8.3K', maxCount: 5 },
+];
+
+function parseCompactCount(raw) {
+  const s = String(raw || '').trim().toUpperCase();
+  if (!s) return 0;
+  const m = s.match(/^([0-9]+(?:\.[0-9]+)?)\s*([KM]?)$/);
+  if (!m) return 0;
+  const base = Number(m[1]);
+  if (!Number.isFinite(base)) return 0;
+  if (m[2] === 'M') return Math.round(base * 1_000_000);
+  if (m[2] === 'K') return Math.round(base * 1_000);
+  return Math.round(base);
+}
+
+/**
+ * Parse public `https://t.me/s/<handle>` HTML into real-time Crypto Twitter / Whale / Asian trader crowd posts.
+ */
+export function parseTelegramChannelHtml(
+  html,
+  { handle = '', sourceName = '', reachLabel = '', maxCount = 5, nowMs = Date.now() } = {}
+) {
+  const blocks = String(html || '').split('tgme_widget_message_wrap').slice(1).reverse();
+  const posts = [];
+
+  for (const block of blocks) {
+    const postMatch = block.match(/data-post="([^"]+)"/i);
+    const dataPost = postMatch ? postMatch[1].trim() : '';
+    const textMatch = block.match(/tgme_widget_message_text[^"]*"[^>]*>([\s\S]*?)<\/div>/i);
+    if (!textMatch) continue;
+
+    const rawText = decodeEntities(textMatch[1].replace(/<br\s*\/?>/gi, ' '));
+    const cleaned = rawText
+      .replace(/🔴\s*Source:.*$/i, '')
+      .replace(/🔗\s*Source:.*$/i, '')
+      .replace(/\(Auto match[^)]*\)/gi, '')
+      .replace(/https?:\/\/\S+/gi, '')
+      .replace(/^🔍\s*链上侦探\s*\|\s*/, '')
+      .replace(/BlockBeats\s*消息，.*$/i, '')
+      .replace(/深潮\s*TechFlow\s*消息，.*$/i, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 165);
+
+    if (cleaned.length < 12) continue;
+    if (/(Channel created|邀請碼|返佣|返傭|註冊連結|廣告合作)/i.test(cleaned)) continue;
+
+    const viewsMatch = block.match(/<span class="tgme_widget_message_views">([^<]+)<\/span>/i);
+    const viewsBadge = viewsMatch ? viewsMatch[1].trim() : '';
+    const views = parseCompactCount(viewsBadge);
+    const timeMatch = block.match(/<time[^>]+datetime="([^"]+)"/i);
+    const rawTs = timeMatch ? Date.parse(timeMatch[1]) : NaN;
+    const publishedTs = Number.isFinite(rawTs) ? rawTs : nowMs;
+    const url = sanitizeHttpUrl(dataPost ? `https://t.me/${dataPost}` : handle ? `https://t.me/s/${handle}` : '');
+
+    posts.push({
+      id: `tg-${dataPost ? dataPost.replace('/', '-') : `${handle}-${posts.length}`}`,
+      source: sourceName || `TG · ${handle}`,
+      sourceType: 'community',
+      title: cleaned,
+      originalTitle: cleaned,
+      url,
+      publishedTs,
+      publishedAt: formatTaipeiTime(publishedTs),
+      author: handle,
+      pushBadge: '',
+      views,
+      viewsBadge,
+      reachLabel,
+      upvotes: 0,
+      comments: 0,
+    });
+    if (posts.length >= maxCount) break;
+  }
+
+  return posts;
+}
+
 export async function collectCryptoBuzz({ fetchImpl = fetch, translate = true, nowMs = Date.now() } = {}) {
   const reqOpts = {
     headers: {
@@ -254,7 +339,7 @@ export async function collectCryptoBuzz({ fetchImpl = fetch, translate = true, n
     ethMagiciansRes,
     aaveGovRes,
     hnRes,
-    ...rssResults
+    ...tailResults
   ] = await Promise.allSettled([
     fetchImpl(cgTrendingUrl, reqOpts).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`CG trending ${r.status}`)))),
     fetchImpl(cgCategoriesUrl, reqOpts).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`CG categories ${r.status}`)))),
@@ -267,10 +352,18 @@ export async function collectCryptoBuzz({ fetchImpl = fetch, translate = true, n
     fetchImpl(ethMagiciansUrl, reqOpts).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`EthMagicians ${r.status}`)))),
     fetchImpl(aaveGovUrl, reqOpts).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`AaveGov ${r.status}`)))),
     fetchImpl(hnCryptoUrl, reqOpts).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HN ${r.status}`)))),
+    ...TELEGRAM_CROWD_CHANNELS.map((ch) =>
+      fetchImpl(`https://t.me/s/${ch.handle}`, reqOpts).then((r) =>
+        r.ok ? r.text() : Promise.reject(new Error(`${ch.name} ${r.status}`))
+      )
+    ),
     ...RSS_FEEDS.map((f) =>
       fetchImpl(f.url, reqOpts).then((r) => (r.ok ? r.text() : Promise.reject(new Error(`${f.name} ${r.status}`))))
     ),
   ]);
+
+  const tgResults = tailResults.slice(0, TELEGRAM_CROWD_CHANNELS.length);
+  const rssResults = tailResults.slice(TELEGRAM_CROWD_CHANNELS.length);
 
   const activeSources = [];
 
@@ -300,6 +393,23 @@ export async function collectCryptoBuzz({ fetchImpl = fetch, translate = true, n
 
   const discussions = [];
 
+  // Authentic Mega-Crowd Bridges: Public Telegram CT / Whale / Asian Trader Channels (1.1M+ subs)
+  tgResults.forEach((res, idx) => {
+    if (res.status !== 'fulfilled') return;
+    const ch = TELEGRAM_CROWD_CHANNELS[idx];
+    const items = parseTelegramChannelHtml(res.value, {
+      handle: ch.handle,
+      sourceName: ch.name,
+      reachLabel: ch.reachLabel,
+      maxCount: ch.maxCount,
+      nowMs,
+    });
+    if (items.length > 0) {
+      discussions.push(...items);
+      activeSources.push(ch.name);
+    }
+  });
+
   // Authentic Human Community 1: PTT DigiCurrency Board
   if (pttRes.status === 'fulfilled') {
     const parsedPtt = parsePttDigiCurrencyHtml(pttRes.value, nowMs);
@@ -322,7 +432,7 @@ export async function collectCryptoBuzz({ fetchImpl = fetch, translate = true, n
         // Non-blocking fallback when previous index page times out
       }
     }
-    const pttSlice = combinedPtt.slice(0, 14);
+    const pttSlice = combinedPtt.slice(0, 10);
     if (pttSlice.length > 0) {
       discussions.push(...pttSlice);
       activeSources.push('PTT 數位貨幣板');
@@ -331,8 +441,8 @@ export async function collectCryptoBuzz({ fetchImpl = fetch, translate = true, n
 
   // Authentic Human Community 2: V2EX Crypto & Bitcoin Nodes
   const v2exPosts = [
-    ...(v2exCryptoRes.status === 'fulfilled' ? parseV2exTopics(v2exCryptoRes.value, { maxCount: 5, nowMs }) : []),
-    ...(v2exBtcRes.status === 'fulfilled' ? parseV2exTopics(v2exBtcRes.value, { maxCount: 5, nowMs }) : []),
+    ...(v2exCryptoRes.status === 'fulfilled' ? parseV2exTopics(v2exCryptoRes.value, { maxCount: 4, nowMs }) : []),
+    ...(v2exBtcRes.status === 'fulfilled' ? parseV2exTopics(v2exBtcRes.value, { maxCount: 4, nowMs }) : []),
   ];
   if (v2exPosts.length > 0) {
     discussions.push(...v2exPosts);
@@ -346,7 +456,7 @@ export async function collectCryptoBuzz({ fetchImpl = fetch, translate = true, n
       baseUrl: 'https://ethresear.ch',
       sourceName: 'EthResearch',
       idPrefix: 'ethres',
-      maxCount: 5,
+      maxCount: 2,
       nowMs,
     });
     if (items.length > 0) {
@@ -360,7 +470,7 @@ export async function collectCryptoBuzz({ fetchImpl = fetch, translate = true, n
       baseUrl: 'https://ethereum-magicians.org',
       sourceName: 'Ethereum Magicians',
       idPrefix: 'ethmag',
-      maxCount: 5,
+      maxCount: 2,
       nowMs,
     });
     if (items.length > 0) {
@@ -374,7 +484,7 @@ export async function collectCryptoBuzz({ fetchImpl = fetch, translate = true, n
       baseUrl: 'https://governance.aave.com',
       sourceName: 'Aave 治理',
       idPrefix: 'aavegov',
-      maxCount: 5,
+      maxCount: 2,
       nowMs,
     });
     if (items.length > 0) {
@@ -440,7 +550,7 @@ export async function collectCryptoBuzz({ fetchImpl = fetch, translate = true, n
         comments: Number(hit.num_comments || 0),
       });
       added += 1;
-      if (added >= 6) break;
+      if (added >= 3) break;
     }
     if (added > 0) activeSources.push('HN 社群');
   }
@@ -468,7 +578,7 @@ export async function collectCryptoBuzz({ fetchImpl = fetch, translate = true, n
   if (translate && rankedInitial.discussions.length > 0) {
     const targets = rankedInitial.discussions
       .filter((d) => !hasChinese(d.title))
-      .slice(0, 8);
+      .slice(0, 10);
     if (targets.length > 0) {
       const translatedList = await Promise.all(
         targets.map((item) => translateHeadlineZhTw(fetchImpl, item.originalTitle))
