@@ -136,10 +136,12 @@ async function main() {
 
   await pruneStaleMonthFiles(months);
 
-  const inlineWasTrimmed =
-    Object.keys(inlineArchives).length > KEEP_INLINE_COUNT
-      ? await trimInlineSnapshotIfNeeded(inlineSet, allArchives)
-      : false;
+  const inlineKeys = Object.keys(inlineArchives);
+  const inlineNeedsSync =
+    inlineKeys.length !== inlineSet.size || [...inlineSet].some((dt) => !(dt in inlineArchives));
+  const inlineWasTrimmed = inlineNeedsSync
+    ? await trimInlineSnapshotIfNeeded(inlineSet, allArchives)
+    : false;
 
   const timeline = [...allDates]
     .reverse()

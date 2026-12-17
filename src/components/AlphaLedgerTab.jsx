@@ -56,6 +56,11 @@ function csvCell(v) {
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
+function safeNum(v, fallback = 0) {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : fallback;
+}
+
 function NumericCellInput({
   value,
   onCommit,
@@ -114,13 +119,13 @@ function computeEntryDayNet(acc, dateKey, entry, autoBalanceUnlogged) {
   let dayGross = 0;
   let dayDeduct = 0;
   if (entry) {
-    const eff = Number(entry.actualVolume || 0) * (Number(entry.multiplier) || 1);
+    const eff = safeNum(entry.actualVolume) * (safeNum(entry.multiplier, 1) || 1);
     const tPts = calcTradePts(eff);
-    const bPts = Number(entry.balancePts ?? acc.defaultBalancePts ?? 0);
+    const bPts = safeNum(entry.balancePts ?? acc.defaultBalancePts, 0);
     dayGross = eff > 0 ? tPts + bPts : bPts;
-    dayDeduct = Number(entry.claimDeductPts || 0);
+    dayDeduct = safeNum(entry.claimDeductPts);
   } else if (autoBalanceUnlogged && hasAnyEntry) {
-    dayGross = Number(acc.defaultBalancePts ?? 0);
+    dayGross = safeNum(acc.defaultBalancePts);
   }
   return { dayGross, dayDeduct };
 }
@@ -182,12 +187,12 @@ function computeRecent7dAvg(acc) {
   let sumActual = 0;
   for (const k of keys) {
     const e = entries[k];
-    const actual = Number(e.actualVolume || 0);
-    const mult = Number(e.multiplier || 1);
+    const actual = safeNum(e.actualVolume);
+    const mult = safeNum(e.multiplier, 1) || 1;
     const tPts = calcTradePts(actual * mult);
-    const bPts = Number(e.balancePts ?? acc?.defaultBalancePts ?? 2);
+    const bPts = safeNum(e.balancePts ?? acc?.defaultBalancePts, 2);
     sumPts += tPts + bPts;
-    sumWear += Number(e.wearCost || 0);
+    sumWear += safeNum(e.wearCost);
     sumActual += actual;
   }
   return {
@@ -481,19 +486,19 @@ export default function AlphaLedgerTab({
       const dateKey = isValid ? formatDateKey(yearNum, monthNum, day) : null;
       const weekday = isValid ? WEEKDAY_LABELS[new Date(yearNum, monthNum - 1, day).getDay()] : '-';
       const entry = dateKey ? activeAccount.entries[dateKey] || null : null;
-      const multiplier = entry?.multiplier ?? 4;
-      const actualVolume = Number(entry?.actualVolume || 0);
+      const multiplier = safeNum(entry?.multiplier, 4) || 4;
+      const actualVolume = safeNum(entry?.actualVolume);
       const effectiveVolume = actualVolume * multiplier;
       const tradePts = calcTradePts(effectiveVolume);
-      const balancePts = entry ? Number(entry.balancePts ?? activeAccount.defaultBalancePts) : 0;
+      const balancePts = entry ? safeNum(entry.balancePts ?? activeAccount.defaultBalancePts) : 0;
       const grossPts = entry && actualVolume > 0 ? tradePts + balancePts : entry ? balancePts : 0;
-      const claimDeductPts = entry ? Number(entry.claimDeductPts || 0) : 0;
+      const claimDeductPts = entry ? safeNum(entry.claimDeductPts) : 0;
       const totalPts = grossPts - claimDeductPts;
-      const wearCost = Number(entry?.wearCost || 0);
+      const wearCost = safeNum(entry?.wearCost);
       const airdrops = getEntryAirdrops(entry);
       const airdropIncome = airdrops.length > 0
-        ? airdrops.reduce((s, a) => s + Number(a.income || 0), 0)
-        : Number(entry?.airdropIncome || 0);
+        ? airdrops.reduce((s, a) => s + safeNum(a.income), 0)
+        : safeNum(entry?.airdropIncome);
       const airdropName = airdrops.length > 0
         ? airdrops.map((a) => a.name).filter(Boolean).join(' + ')
         : entry?.airdropName || '';
@@ -638,11 +643,11 @@ export default function AlphaLedgerTab({
     let allTimeAirdropCount = 0;
     let allTimeAirdropUsd = 0;
     for (const e of Object.values(entries)) {
-      allTimeWear += Number(e?.wearCost || 0);
-      allTimeDeducted += Number(e?.claimDeductPts || 0);
+      allTimeWear += safeNum(e?.wearCost);
+      allTimeDeducted += safeNum(e?.claimDeductPts);
       const drops = getEntryAirdrops(e);
-      allTimeAirdropUsd += drops.reduce((s, a) => s + Number(a.income || 0), 0);
-      if (drops.length > 0 || Number(e?.claimDeductPts || 0) > 0) {
+      allTimeAirdropUsd += drops.reduce((s, a) => s + safeNum(a.income), 0);
+      if (drops.length > 0 || safeNum(e?.claimDeductPts) > 0) {
         allTimeAirdropCount += Math.max(1, drops.length);
       }
     }
@@ -709,14 +714,14 @@ export default function AlphaLedgerTab({
       let allTimeAirdropCount = 0;
 
       for (const [dk, e] of Object.entries(entries)) {
-        const wear = Number(e?.wearCost || 0);
+        const wear = safeNum(e?.wearCost);
         const drops = getEntryAirdrops(e);
         const drop = drops.length > 0
-          ? drops.reduce((s, a) => s + Number(a.income || 0), 0)
-          : Number(e?.airdropIncome || 0);
+          ? drops.reduce((s, a) => s + safeNum(a.income), 0)
+          : safeNum(e?.airdropIncome);
         allTimeWear += wear;
         allTimeAirdrop += drop;
-        if (drops.length > 0 || drop > 0 || Number(e?.claimDeductPts || 0) > 0) {
+        if (drops.length > 0 || drop > 0 || safeNum(e?.claimDeductPts) > 0) {
           allTimeAirdropCount += Math.max(1, drops.length);
         }
         if (dk.startsWith(monthPrefix)) {

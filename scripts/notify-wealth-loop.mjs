@@ -18,6 +18,7 @@ import {
   normalizeDualInvestState,
 } from '../src/utils/dualInvestEngine.js';
 import { GIST_FILENAME } from '../src/utils/gistSync.js';
+import { normalizePortfolioState } from '../src/utils/portfolioStore.js';
 import { fetchBinanceDualMarketData } from './notify-dual-invest-digest.mjs';
 import { dispatchMultiChannelPush } from './watch-binance-alpha-airdrops.mjs';
 
@@ -81,11 +82,15 @@ export async function fetchOptionalGistLedger({
     const rawDual = parsed?.data?.cws_v17_dual_invest;
     const normalizedDual = rawDual ? normalizeDualInvestState(rawDual) : null;
     const hasPortfolio =
-      portData && typeof portData === 'object' && Number.isFinite(Number(portData.binanceAvailableUsdt));
+      portData &&
+      typeof portData === 'object' &&
+      portData.binanceAvailableUsdt !== null &&
+      portData.binanceAvailableUsdt !== '' &&
+      Number.isFinite(Number(portData.binanceAvailableUsdt));
     return {
-      portfolio: hasPortfolio ? { ...PORTFOLIO_BASELINE, ...portData } : PORTFOLIO_BASELINE,
+      portfolio: hasPortfolio ? normalizePortfolioState(portData) : PORTFOLIO_BASELINE,
       dualRecords: Array.isArray(normalizedDual?.records) ? normalizedDual.records : [],
-      ledgerSource: hasPortfolio ? 'gist' : 'snapshot',
+      ledgerSource: hasPortfolio || normalizedDual ? 'gist' : 'snapshot',
     };
   } catch {
     return { portfolio: PORTFOLIO_BASELINE, dualRecords: [], ledgerSource: 'snapshot' };
@@ -144,19 +149,22 @@ function fmtStrike(val) {
 }
 
 function listUpcoming48hMacro(radarEvents = RADAR_EVENTS, nowMs) {
-  const out = [];
+  const matched = [];
   for (const ev of Array.isArray(radarEvents) ? radarEvents : []) {
     const tier = classifyMacroEventTier(ev);
     if (tier !== 1 && tier !== 2) continue;
     const ms = Date.parse(ev?.targetIso || '');
     if (!Number.isFinite(ms)) continue;
     if (ms >= nowMs - 2 * HOUR_MS && ms <= nowMs + 48 * HOUR_MS) {
-      const dt = new Date(ms + CST_OFFSET_MS);
-      const md = `${String(dt.getUTCMonth() + 1).padStart(2, '0')}/${String(dt.getUTCDate()).padStart(2, '0')} ${String(dt.getUTCHours()).padStart(2, '0')}:${String(dt.getUTCMinutes()).padStart(2, '0')}`;
-      out.push(`Tier-${tier} ${ev.title} (${md})`);
+      matched.push({ ev, tier, ms });
     }
   }
-  return out;
+  matched.sort((a, b) => a.ms - b.ms);
+  return matched.map(({ ev, tier, ms }) => {
+    const dt = new Date(ms + CST_OFFSET_MS);
+    const md = `${String(dt.getUTCMonth() + 1).padStart(2, '0')}/${String(dt.getUTCDate()).padStart(2, '0')} ${String(dt.getUTCHours()).padStart(2, '0')}:${String(dt.getUTCMinutes()).padStart(2, '0')}`;
+    return `Tier-${tier} ${ev.title} (${md})`;
+  });
 }
 
 /**
@@ -296,7 +304,13 @@ export function buildWealthLoopMessage({
   }
 
   const testPrefix = testMode ? '[測試] ' : '';
-  const srcTag = `${priceSource === 'binance_rest' ? 'Binance 即時' : '快照備援'}｜${ledgerSource === 'gist' ? 'Gist 實盤' : '基準帳本'}`;
+  const priceTag =
+    priceSource === 'binance_rest'
+      ? 'Binance 即時'
+      : priceSource === 'mixed'
+      ? '部分即時＋快照備援'
+      : '快照備援';
+  const srcTag = `${priceTag}｜${ledgerSource === 'gist' ? 'Gist 實盤' : '基準帳本'}`;
   const title = `${testPrefix}🔄 Wealth Loop · ${dateKey}（熊市第 ${bearDay} 天）｜${zeroAudit?.badge || '✅ GREEN'}`;
 
   const bodyLines = [
@@ -356,7 +370,7 @@ export async function runWealthLoopPush({
           usedFallback: false,
           priceSource: overridePrices?.BTC?.source || 'override',
         })
-      : fetchBinanceDualMarketData({ fetchImpl, skipNetwork: shouldSkipNetwork }),
+      : fetchBinanceDualMarketData({ fetchImpl, skipNetwork: shouldSkipNetwork, nowMs: safeNow }),
     overridePortfolio
       ? Promise.resolve({
           portfolio: overridePortfolio,
@@ -404,8 +418,11 @@ export async function runWealthLoopPush({
     winNotify: false,
   });
 
+  const failedDeliveries =
+    !dryRun && Array.isArray(deliveries) ? deliveries.filter((d) => d.ok === false) : [];
+
   return {
-    ok: true,
+    ok: failedDeliveries.length === 0,
     dryRun: Boolean(dryRun),
     testMode: Boolean(testMode),
     privacyMode: resolvedPrivacy,

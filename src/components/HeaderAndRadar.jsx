@@ -69,12 +69,17 @@ function formatCountdown(targetIso, nowMs) {
 }
 
 function CorridorBar({ symbol, price, config }) {
-  const { low, high, lowLabel, highLabel } = config;
+  const safeConfig = config && typeof config === 'object' ? config : {};
+  const low = Number.isFinite(Number(safeConfig.low)) ? Number(safeConfig.low) : 0;
+  const high = Number.isFinite(Number(safeConfig.high)) ? Number(safeConfig.high) : Math.max(low + 1, 1);
+  const lowLabel = safeConfig.lowLabel || `$${low.toLocaleString('en-US')}`;
+  const highLabel = safeConfig.highLabel || `$${high.toLocaleString('en-US')}`;
+  const safePrice = Number.isFinite(Number(price)) ? Number(price) : 0;
   const span = high - low;
-  const rawPct = span > 0 ? ((price - low) / span) * 100 : 50;
-  const clampedPct = Math.max(0, Math.min(100, rawPct));
-  const hitLow = price <= low;
-  const hitHigh = price >= high;
+  const rawPct = span > 0 ? ((safePrice - low) / span) * 100 : 50;
+  const clampedPct = Number.isFinite(rawPct) ? Math.max(0, Math.min(100, rawPct)) : 50;
+  const hitLow = safePrice > 0 && safePrice <= low;
+  const hitHigh = safePrice >= high;
 
   return (
     <div className="cws-card rounded-2xl p-3.5 flex flex-col gap-2">
@@ -82,7 +87,7 @@ function CorridorBar({ symbol, price, config }) {
         <div className="flex items-center gap-2">
           <span className="font-bold tracking-wide text-sm">{symbol}</span>
           <span className="font-num font-semibold text-sm" style={{ color: 'var(--accent)' }}>
-            ${price.toLocaleString('en-US', { minimumFractionDigits: symbol === 'BTC' ? 0 : 2, maximumFractionDigits: 2 })}
+            ${safePrice.toLocaleString('en-US', { minimumFractionDigits: symbol === 'BTC' ? 0 : 2, maximumFractionDigits: 2 })}
           </span>
         </div>
         {hitLow ? (
@@ -214,16 +219,21 @@ export default function HeaderAndRadar({
     if (openAlertModalTick > 0) {
       setAlertDraft(alertConfig || {});
       setCorridorDraft(readPortfolioState().corridorThresholds || createDefaultCorridorThresholds());
+      setCorridorError('');
       setAlertHistory(readAlertHistory());
       setTestAlertStatus('');
       setIsAlertModalOpen(true);
     }
   }, [openAlertModalTick]);
 
-  const btcPrice = prices?.BTC?.price ?? COINS_CONFIG[0].fallbackPrice;
-  const ethPrice = prices?.ETH?.price ?? COINS_CONFIG[1].fallbackPrice;
-  const btcChg = prices?.BTC?.change24h ?? COINS_CONFIG[0].fallbackChange24h;
-  const ethChg = prices?.ETH?.change24h ?? COINS_CONFIG[1].fallbackChange24h;
+  const rawBtcPrice = Number(prices?.BTC?.price);
+  const rawEthPrice = Number(prices?.ETH?.price);
+  const rawBtcChg = Number(prices?.BTC?.change24h);
+  const rawEthChg = Number(prices?.ETH?.change24h);
+  const btcPrice = Number.isFinite(rawBtcPrice) && rawBtcPrice > 0 ? rawBtcPrice : COINS_CONFIG[0].fallbackPrice;
+  const ethPrice = Number.isFinite(rawEthPrice) && rawEthPrice > 0 ? rawEthPrice : COINS_CONFIG[1].fallbackPrice;
+  const btcChg = Number.isFinite(rawBtcChg) ? rawBtcChg : COINS_CONFIG[0].fallbackChange24h;
+  const ethChg = Number.isFinite(rawEthChg) ? rawEthChg : COINS_CONFIG[1].fallbackChange24h;
   const ethBtcRatio = btcPrice > 0 ? ethPrice / btcPrice : 0;
 
   const sortedRadarEvents = [...RADAR_EVENTS].sort(
@@ -245,11 +255,14 @@ export default function HeaderAndRadar({
 
   const handleRefreshFx = async () => {
     setFxBusy(true);
-    const updated = await fetchLiveUsdTwdRate(true);
-    if (updated) {
-      setManualRateDraft(String(updated.usdTwdRate));
+    try {
+      const updated = await fetchLiveUsdTwdRate(true);
+      if (updated) {
+        setManualRateDraft(String(updated.usdTwdRate));
+      }
+    } finally {
+      setFxBusy(false);
     }
-    setFxBusy(false);
   };
 
   const toggleRadarExpanded = () => {
@@ -370,7 +383,7 @@ export default function HeaderAndRadar({
               type="button"
               onClick={toggleRadarExpanded}
               title={radarExpanded ? '收合 6 幣報價與走廊' : '展開 6 幣報價與戰術走廊'}
-              className="inline-flex items-center gap-1.5 sm:gap-2.5 px-2 sm:px-2.5 py-1 rounded-xl text-[11px] sm:text-xs font-num cws-card hover:opacity-90 min-w-0"
+              className="inline-flex items-center gap-1.5 sm:gap-2.5 px-2 sm:px-2.5 py-1 rounded-xl text-[11px] sm:text-xs font-num cws-card hover:opacity-90 min-w-0 overflow-hidden"
             >
               <span
                 className="w-1.5 h-1.5 rounded-full shrink-0"
@@ -481,7 +494,7 @@ export default function HeaderAndRadar({
             {/* Unified Settings & Quick Controls Popover */}
             {isSettingsOpen && (
               <div
-                className="fixed sm:absolute left-4 right-4 sm:left-auto sm:right-0 top-16 sm:top-full sm:mt-2 sm:w-80 cws-bento p-4 space-y-3.5 shadow-2xl z-50 border"
+                className="fixed sm:absolute left-4 right-4 sm:left-auto sm:right-0 top-16 sm:top-full sm:mt-2 sm:w-80 max-h-[calc(100vh-5rem)] overflow-y-auto cws-bento p-4 space-y-3.5 shadow-2xl z-50 border"
                 style={{ borderColor: 'var(--border-strong)' }}
               >
                 <div className="flex items-center justify-between pb-2 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
@@ -673,12 +686,19 @@ export default function HeaderAndRadar({
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
               {COINS_CONFIG.map((coin) => {
-                const live = prices?.[coin.symbol] || {
-                  price: coin.fallbackPrice,
-                  change24h: coin.fallbackChange24h,
-                  high24h: null,
-                  low24h: null,
-                  source: 'baseline',
+                const rawLive = prices?.[coin.symbol];
+                const safePrice = Number.isFinite(Number(rawLive?.price)) && Number(rawLive?.price) > 0
+                  ? Number(rawLive.price)
+                  : coin.fallbackPrice;
+                const safeChg = Number.isFinite(Number(rawLive?.change24h))
+                  ? Number(rawLive.change24h)
+                  : coin.fallbackChange24h;
+                const live = {
+                  price: safePrice,
+                  change24h: safeChg,
+                  high24h: Number.isFinite(Number(rawLive?.high24h)) ? Number(rawLive.high24h) : null,
+                  low24h: Number.isFinite(Number(rawLive?.low24h)) ? Number(rawLive.low24h) : null,
+                  source: rawLive?.source || 'baseline',
                 };
                 const isUp = live.change24h >= 0;
                 const hasRange =

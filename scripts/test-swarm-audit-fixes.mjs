@@ -20,7 +20,12 @@ import { buildDailyAutopilotActions } from '../src/utils/autopilotEngine.js';
 import { createDefaultPortfolioState, PORTFOLIO_STORAGE_KEY } from '../src/utils/portfolioStore.js';
 import { ALPHA_STORAGE_KEY } from '../src/utils/alphaStore.js';
 import { parseFarsideEtfHtml } from '../api/macro-live.js';
-import { runWatchPass } from './watch-binance-alpha-airdrops.mjs';
+import {
+  dispatchMultiChannelPush,
+  resolveDailyBriefSlotLabel,
+  runDailyAlphaBrief,
+  runWatchPass,
+} from './watch-binance-alpha-airdrops.mjs';
 
 test('1. parseSettlementTimeMs parses CST as UTC+8 (not UTC-6) and triggers dual_settlement_due at 16:01 CST', () => {
   const expectedMs = Date.parse('2026-12-16T16:00:00+08:00');
@@ -405,4 +410,43 @@ test('6. Vite SSR WealthLedgerTab Privacy Mode masks alphaRunwayDays and DCA/tra
     globalThis.localStorage = prevStorage;
     await vite.close();
   }
+});
+
+test('7. Alpha daily brief resolves CST slots accurately, avoids false negative on total outage, and dedups push channels', async () => {
+  // 00:30 CST previously suffered from hour12:false returning "24"
+  assert.equal(resolveDailyBriefSlotLabel('auto', Date.parse('2026-12-17T00:30:00+08:00')), '早盤 09:30 空投預報');
+  // Delayed afternoon cron at 17:15 CST still maps to afternoon slot
+  assert.equal(resolveDailyBriefSlotLabel('auto', Date.parse('2026-12-17T17:15:00+08:00')), '午盤 15:00 空投預報');
+
+  // Total source failure must warn instead of falsely claiming no airdrop today
+  const failRes = await runDailyAlphaBrief({
+    slot: 'morning',
+    dryRun: true,
+    nowMs: Date.parse('2026-12-17T09:30:00+08:00'),
+    fetchImpl: async () => ({ ok: false, status: 503, text: async () => '', json: async () => ({}) }),
+  });
+  assert.equal(failRes.ok, false);
+  assert.ok(failRes.payload.title.includes('來源連線異常'));
+  assert.equal(failRes.payload.title.includes('今日暫無官方空投預告'), false);
+
+  // Deduplicate identical Bark URL & strip accidental "bot" prefix on Telegram token
+  const calledUrls = [];
+  const deliveries = await dispatchMultiChannelPush(
+    { title: 'Test Title', body: 'Test Body', url: 'https://www.binance.com/en/alpha' },
+    {
+      env: {
+        ALPHA_WEBHOOK_URL: 'https://api.day.app/mykey123',
+        BARK_URL: 'https://api.day.app/mykey123',
+        TELEGRAM_BOT_TOKEN: 'bot123456:ABCDEF',
+        TELEGRAM_CHAT_ID: '778899',
+      },
+      fetchImpl: async (url) => {
+        calledUrls.push(String(url));
+        return { ok: true, status: 200 };
+      },
+    }
+  );
+  assert.equal(calledUrls.filter((u) => u.includes('api.day.app/mykey123')).length, 1);
+  assert.equal(calledUrls.filter((u) => u === 'https://api.telegram.org/bot123456:ABCDEF/sendMessage').length, 1);
+  assert.equal(deliveries.length, 2);
 });

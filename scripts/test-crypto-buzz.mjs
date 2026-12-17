@@ -11,16 +11,25 @@ import {
   computeFallbackSectorStatsFromBinanceTickers,
   extractBuzzMetrics,
   isCryptoRelevant,
+  protectCashtagsForTranslation,
   rankCryptoBuzz,
   readCryptoBuzzCache,
+  restoreCashtagsAfterTranslation,
   writeCryptoBuzzCache,
 } from '../src/utils/cryptoBuzzEngine.js';
-import {
+import buzzHandler, {
   collectCryptoBuzz,
   parsePttArticleHtml,
   parsePttDigiCurrencyHtml,
   parseTelegramChannelHtml,
+  translateTitleAndExcerptZhTw,
 } from '../api/crypto-buzz.js';
+import alertHandler, { validateAllowedWebhookUrl } from '../api/send-alert.js';
+import klinesHandler from '../api/klines-live.js';
+import derivativesHandler from '../api/derivatives-live.js';
+import macroHandler from '../api/macro-live.js';
+import liveNewsHandler from '../api/live-news.js';
+import wolfyHandler from '../api/wolfy-wave-live.js';
 
 function createMemStorage() {
   const map = new Map();
@@ -693,4 +702,197 @@ test('8. extractBuzzMetrics, analyzeBuzzDiscussion, and parsePttArticleHtml gene
   assert.ok(parsedPttPost.excerpt.includes('深水接針區'));
   assert.equal(parsedPttPost.excerpt.includes('作者'), false);
   assert.equal(parsedPttPost.topReplies.length, 2);
+});
+
+test('9. Cashtag translation protection prevents $BTC/$ETH/$SOL/$TRUMP from becoming 美元 BTC / 美元川普', async () => {
+  const src = 'Whales buy $BTC, $ETH, $SOL and $TRUMP ($92.88M) on dips';
+  const { maskedText, tokens } = protectCashtagsForTranslation(src);
+  assert.equal(maskedText.includes('$BTC'), false);
+  assert.equal(maskedText.includes('$TRUMP'), false);
+  assert.ok(maskedText.includes('$92.88M'), 'USD dollar amounts must stay untouched');
+  assert.equal(tokens.length, 4);
+
+  // Restore exact placeholders (including MT-inserted whitespace)
+  const restored = restoreCashtagsAfterTranslation(
+    '巨鯨逢低買進 CWSTK0Q、CWS TK 1 Q、CWSTK2Q 與 CWSTK3Q（$92.88M）',
+    tokens,
+    src
+  );
+  assert.ok(restored.includes('$BTC'));
+  assert.ok(restored.includes('$ETH'));
+  assert.ok(restored.includes('$SOL'));
+  assert.ok(restored.includes('$TRUMP'));
+  assert.ok(restored.includes('$92.88M'));
+
+  // Post-translation cleanup also fixes stray 美元 BTC / 美元川普 without touching real USD amounts
+  const cleanedStray = restoreCashtagsAfterTranslation(
+    '巨鯨拋售 美元 BTC 與 美元川普，同時 美元 ETH、美元索拉納 走弱',
+    [],
+    '$BTC $TRUMP $ETH $SOL'
+  );
+  assert.ok(cleanedStray.includes('$BTC'));
+  assert.ok(cleanedStray.includes('$TRUMP'));
+  assert.ok(cleanedStray.includes('$ETH'));
+  assert.ok(cleanedStray.includes('$SOL'));
+  assert.equal(cleanedStray.includes('美元'), false);
+
+  const realUsdUntouched = restoreCashtagsAfterTranslation('機構買入 5 億美元比特幣', [], 'Institutions buy $500M Bitcoin');
+  assert.equal(realUsdUntouched, '機構買入 5 億美元比特幣');
+
+  // translateTitleAndExcerptZhTw keeps mixed-language title translated & identical excerpt translated
+  const seenQueries = [];
+  const mockTranslateFetch = async (url) => {
+    const q = new URL(url).searchParams.get('q') || '';
+    seenQueries.push(q);
+    const out = q
+      .replace('Whales move', '巨鯨轉移')
+      .replace('and', '與')
+      .replace('surge 12%', '飆漲 12%');
+    return { ok: true, json: async () => [[[out]]] };
+  };
+
+  const tr1 = await translateTitleAndExcerptZhTw(
+    mockTranslateFetch,
+    'Whales move $BTC and $TRUMP surge 12%',
+    '已確認轉入冷錢包'
+  );
+  assert.ok(seenQueries.every((q) => !q.includes('$BTC') && !q.includes('$TRUMP')));
+  assert.ok(tr1.title.includes('$BTC'));
+  assert.ok(tr1.title.includes('$TRUMP'));
+  assert.equal(tr1.excerpt, '已確認轉入冷錢包');
+
+  const trSame = await translateTitleAndExcerptZhTw(
+    mockTranslateFetch,
+    'Whales move $SOL',
+    'Whales move $SOL'
+  );
+  assert.ok(trSame.title.includes('$SOL'));
+  assert.equal(trSame.excerpt, trSame.title);
+});
+
+test('10. Edge cases: noisy prefixes, short duplicates, NaN/null inputs, metrics, and relevance', () => {
+  // Noisy TG / RSS prefixes & short duplicate titles
+  const noisy = analyzeBuzzDiscussion({
+    title: 'JUST IN: BTC 跌破支撐',
+    excerpt: 'BlockBeats 消息，BTC 跌破支撐，短線資金觀望。',
+    source: 'TG · 律動社群',
+    sentiment: '警覺偏空',
+    tickers: ['BTC'],
+  });
+  assert.equal(noisy.summary.startsWith('BlockBeats'), false);
+  assert.equal(noisy.summary.startsWith('BTC 跌破支撐'), false);
+
+  // Mid-sentence clipped Telegram excerpt should not show broken trailing fragment
+  const clippedTg = analyzeBuzzDiscussion({
+    title: 'Whale deposited 1,000 BTC to exchange wallet and triggered',
+    excerpt: 'Whale deposited 1,000 BTC to exchange wallet and triggered short-term volatility',
+    source: 'TG · WatcherGuru',
+    sentiment: '警覺偏空',
+    tickers: ['BTC'],
+  });
+  assert.equal(clippedTg.summary.startsWith('short-term'), false);
+
+  // Metrics edge cases
+  const m1 = extractBuzzMetrics('機構注入 $1.5 億美元，開立 1.5x 多單，排除 0x1234abcd 與 $BTC');
+  assert.ok(m1.includes('$1.5 億美元'));
+  assert.ok(m1.includes('1.5x'));
+  assert.equal(m1.filter((x) => x.includes('1.5')).length, 2); // $1.5 億美元 and 1.5x, no duplicate $1.5
+
+  // Relevance: $TRUMP cashtag allowed, TG spam rejected, political Trump rejected
+  assert.equal(isCryptoRelevant('$TRUMP surges 20% on DEX volume', 'global_media', 'CoinDesk'), true);
+  assert.equal(isCryptoRelevant('歡迎使用邀請碼註冊享返佣', 'community', 'TG · 吳說區塊鏈'), false);
+  assert.equal(isCryptoRelevant('川普與普丁通話討論關稅', 'zh_media', 'Google 財經加密'), false);
+
+  // rankCryptoBuzz resilience against NaN / null / empty-string numbers and utm_ URL duplicates
+  const ranked = rankCryptoBuzz({
+    nowMs: 1765940000000,
+    discussions: [
+      {
+        id: 'nan-1',
+        source: 'CoinDesk',
+        sourceType: 'global_media',
+        title: 'Bitcoin $BTC ETF inflow accelerates',
+        url: 'https://coindesk.com/btc?utm_source=rss',
+        upvotes: 'invalid',
+        comments: null,
+        views: undefined,
+        publishedTs: 'bad-ts',
+      },
+      {
+        id: 'nan-2',
+        source: 'Decrypt',
+        sourceType: 'global_media',
+        title: 'Bitcoin $BTC ETF inflow accelerates',
+        url: 'https://coindesk.com/btc?utm_source=tg',
+        upvotes: 10,
+      },
+    ],
+    cgTrendingCoins: [
+      { item: { id: 'btc', symbol: 'BTC', name: 'Bitcoin', score: 'NaN', data: { price: '', price_change_percentage_24h: { usd: null } } } },
+    ],
+    cgCategories: [null, { name: 'Bitcoin Ecosystem', market_cap: null, market_cap_change_24h: '' }],
+    binanceTickers: [{ symbol: 'BTCUSDT', priceChangePercent: '', quoteVolume: null }],
+  });
+  assert.equal(ranked.discussions.length, 1);
+  assert.equal(Number.isFinite(ranked.discussions[0].hotScore), true);
+  assert.equal(ranked.trendingCoins[0].priceUsd, null);
+  assert.equal(ranked.trendingCoins[0].change24h, null);
+  assert.equal(ranked.trendingCoins[0].rank, 1);
+  assert.equal(JSON.stringify(ranked).includes('NaN'), false);
+});
+
+test('11. API endpoints enforce SSRF guards, input validation, CORS/CDN headers, and method checks', async () => {
+  // PTT SSRF guard rejects non-PTT links
+  const pttEvil = parsePttDigiCurrencyHtml(`
+    <div class="r-ent">
+      <div class="nrec">10</div>
+      <div class="title"><a href="http://169.254.169.254/latest/meta-data/">[閒聊] BTC test</a></div>
+      <div class="meta"><div class="author">tester</div></div>
+    </div>
+  `);
+  assert.equal(pttEvil.posts.length, 1);
+  assert.equal(pttEvil.posts[0].url, '');
+
+  // send-alert webhook allowlist & method / body validation
+  assert.equal(validateAllowedWebhookUrl('https://discord.com/api/webhooks/').ok, false);
+  assert.equal(validateAllowedWebhookUrl('https://discord.com/api/webhooks/123/abc').ok, true);
+  assert.equal(validateAllowedWebhookUrl('http://discord.com/api/webhooks/123/abc').ok, false);
+  assert.equal(validateAllowedWebhookUrl('https://evil.com/api/webhooks/123/abc').ok, false);
+
+  function createMockRes() {
+    const headers = {};
+    let statusCode = 200;
+    let body = null;
+    return {
+      headers,
+      get statusCode() { return statusCode; },
+      get body() { return body; },
+      setHeader(k, v) { headers[k.toLowerCase()] = v; },
+      status(code) { statusCode = code; return this; },
+      json(payload) { body = payload; return this; },
+      end() { return this; },
+    };
+  }
+
+  const alertBadArr = createMockRes();
+  await alertHandler({ method: 'POST', body: [] }, alertBadArr);
+  assert.equal(alertBadArr.statusCode, 400);
+  assert.equal(alertBadArr.headers['cache-control'], 'no-store');
+  assert.equal(alertBadArr.headers['x-content-type-options'], 'nosniff');
+
+  // Invalid calendar date in klines-live twap mode
+  const klinesBadDate = createMockRes();
+  await klinesHandler({ method: 'GET', query: { mode: 'twap', symbol: 'BTC', settlementDate: '2026-02-31' } }, klinesBadDate);
+  assert.equal(klinesBadDate.statusCode, 400);
+  assert.equal(klinesBadDate.headers['access-control-allow-origin'], '*');
+
+  // All 7 read endpoints reject POST with 405 and include CORS + nosniff
+  for (const h of [buzzHandler, klinesHandler, derivativesHandler, macroHandler, liveNewsHandler, wolfyHandler]) {
+    const r = createMockRes();
+    await h({ method: 'POST', query: {} }, r);
+    assert.equal(r.statusCode, 405);
+    assert.equal(r.headers['cache-control'], 'no-store');
+    assert.equal(r.headers['x-content-type-options'], 'nosniff');
+    assert.equal(r.headers['access-control-allow-origin'], '*');
+  }
 });

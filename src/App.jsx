@@ -98,6 +98,24 @@ const TABS = [
 
 const VALID_TAB_IDS = new Set(TABS.map((t) => t.id));
 
+function safeStorageGet(key) {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeStorageSet(key, val) {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(key, val);
+    }
+  } catch {
+    // ignore storage quota / private mode errors
+  }
+}
+
 function normalizeThemeId(rawTheme) {
   return rawTheme === 'paper' ? 'paper' : 'cyber';
 }
@@ -255,26 +273,94 @@ class TabErrorBoundary extends React.Component {
   }
 }
 
+class ModalErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false, errorMessage: '', isChunkError: false };
+  }
+
+  static getDerivedStateFromError(error) {
+    return {
+      hasError: true,
+      errorMessage: error?.message || '未知介面錯誤',
+      isChunkError: isChunkLoadError(error),
+    };
+  }
+
+  componentDidUpdate(prevProps) {
+    if (prevProps.resetKey !== this.props.resetKey && this.state.hasError) {
+      this.setState({ hasError: false, errorMessage: '', isChunkError: false });
+    }
+  }
+
+  render() {
+    if (this.state.hasError) {
+      const { isChunkError, errorMessage } = this.state;
+      return (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-sm">
+          <div className="cws-panel rounded-2xl w-full max-w-md p-6 text-center space-y-3 shadow-2xl">
+            <div className="text-base font-bold" style={{ color: 'var(--negative)' }}>
+              {isChunkError ? '偵測到網站已發布新版本' : '同步視窗載入失敗'}
+            </div>
+            <p className="text-xs font-num" style={{ color: 'var(--text-muted)' }}>
+              {errorMessage}
+            </p>
+            <div className="flex items-center justify-center gap-2 pt-1">
+              {isChunkError ? (
+                <button
+                  type="button"
+                  onClick={() => triggerFreshReload({ bypassCooldown: true })}
+                  className="px-3.5 py-2 rounded-xl text-xs font-semibold"
+                  style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
+                >
+                  重新整理載入新版
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => this.setState({ hasError: false, errorMessage: '', isChunkError: false })}
+                  className="px-3.5 py-2 rounded-xl text-xs font-semibold"
+                  style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
+                >
+                  重試載入
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => this.props.onClose?.()}
+                className="px-3.5 py-2 rounded-xl text-xs font-semibold cws-elevated"
+              >
+                關閉
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export default function App() {
   const [theme, setTheme] = useState(() => {
-    if (!localStorage.getItem('cws_v17_cyber_init')) {
-      localStorage.setItem('cws_v17_cyber_init', '1');
-      localStorage.setItem('cws_v17_theme', 'cyber');
+    if (!safeStorageGet('cws_v17_cyber_init')) {
+      safeStorageSet('cws_v17_cyber_init', '1');
+      safeStorageSet('cws_v17_theme', 'cyber');
       return 'cyber';
     }
-    return normalizeThemeId(localStorage.getItem('cws_v17_theme'));
+    return normalizeThemeId(safeStorageGet('cws_v17_theme'));
   });
   const [privacyMode, setPrivacyMode] = useState(() => {
-    return localStorage.getItem('cws_v17_privacy_mode') === 'true';
+    return safeStorageGet('cws_v17_privacy_mode') === 'true';
   });
   const [fontScale, setFontScale] = useState(() => {
-    return normalizeFontScale(localStorage.getItem('cws_v17_font_scale'));
+    return normalizeFontScale(safeStorageGet('cws_v17_font_scale'));
   });
   const [activeTab, setActiveTab] = useState(() => {
-    return normalizeTabId(localStorage.getItem('cws_v17_active_tab'));
+    return normalizeTabId(safeStorageGet('cws_v17_active_tab'));
   });
   const [marketSubTab, setMarketSubTab] = useState(() => {
-    return localStorage.getItem('cws_v17_active_tab') === 'wolfy' ? 'wolfy' : 'kline';
+    return safeStorageGet('cws_v17_active_tab') === 'wolfy' ? 'wolfy' : 'kline';
   });
   const [alertIndex, setAlertIndex] = useState(0);
   const [prices, setPrices] = useState(buildInitialPrices);
@@ -948,7 +1034,9 @@ export default function App() {
       }
     };
     const onForceSync = () => {
-      runDualInvestWindowCheck();
+      if (alertConfigRef.current?.alphaAirdropEnabled !== false) {
+        runAlphaAnnPoll(true);
+      }
     };
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener(FORCE_REALTIME_SYNC_EVENT, onForceSync);
@@ -1136,37 +1224,37 @@ export default function App() {
       }
     }
 
-    if (
-      currentAuto.notifyEnabled !== false &&
-      slot.activeRemainingMs > 0 &&
-      slot.activeRemainingMs <= PRE_ROLLOVER_NOTIFY_MS &&
-      currentAuto.lastNotifiedPreDate !== slot.cycleDateKey &&
-      claimNotificationSlot(`pre:${slot.cycleDateKey}`)
-    ) {
+    if (slot.activeRemainingMs > 0 && slot.activeRemainingMs <= PRE_ROLLOVER_NOTIFY_MS) {
       dualWatchRef.current.lastPreDate = slot.cycleDateKey;
-      const nextState = {
-        ...currentDualState,
-        autoDecision: {
-          ...currentAuto,
-          lastNotifiedPreDate: slot.cycleDateKey,
-        },
-      };
-      saveDualInvestState(nextState, { origin: 'app-engine' });
+      if (
+        currentAuto.notifyEnabled !== false &&
+        currentAuto.lastNotifiedPreDate !== slot.cycleDateKey &&
+        claimNotificationSlot(`pre:${slot.cycleDateKey}`)
+      ) {
+        const nextState = {
+          ...currentDualState,
+          autoDecision: {
+            ...currentAuto,
+            lastNotifiedPreDate: slot.cycleDateKey,
+          },
+        };
+        saveDualInvestState(nextState, { origin: 'app-engine' });
 
-      const minsLeft = Math.max(1, Math.ceil(slot.activeRemainingMs / 60000));
-      const title = `⏰ 15:50 CST 換倉提醒：距離 16:00 結算剩餘約 ${minsLeft} 分鐘`;
-      const body = `請準備結算今日 16:00 雙幣並查看下一輪（${slot.targetSettlementDisplay}）自動點位建議`;
-      const res = triggerDailyRolloverNotification({ title, body });
-      if (res.delivered) {
-        // desktop/notification dispatched
-      } else {
-        setDualInvestBanner({
-          id: `pre-${slot.cycleDateKey}`,
-          type: 'pre-rollover',
-          title,
-          body,
-          settlementDate: slot.cycleDateKey,
-        });
+        const minsLeft = Math.max(1, Math.ceil(slot.activeRemainingMs / 60000));
+        const title = `⏰ 15:50 CST 換倉提醒：距離 16:00 結算剩餘約 ${minsLeft} 分鐘`;
+        const body = `請準備結算今日 16:00 雙幣並查看下一輪（${slot.targetSettlementDisplay}）自動點位建議`;
+        const res = triggerDailyRolloverNotification({ title, body });
+        if (res.delivered) {
+          // desktop/notification dispatched
+        } else {
+          setDualInvestBanner({
+            id: `pre-${slot.cycleDateKey}`,
+            type: 'pre-rollover',
+            title,
+            body,
+            settlementDate: slot.cycleDateKey,
+          });
+        }
       }
     }
 
@@ -1223,7 +1311,9 @@ export default function App() {
       }
     };
     const onForceSync = () => {
-      runDualInvestWindowCheck();
+      if (alertConfigRef.current?.alphaAirdropEnabled !== false) {
+        runAlphaAnnPoll(true);
+      }
     };
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener(FORCE_REALTIME_SYNC_EVENT, onForceSync);
@@ -1663,24 +1753,26 @@ export default function App() {
       </nav>
 
       {isSyncModalOpen && (
-        <Suspense fallback={null}>
-          <CloudSyncModal
-            isOpen={isSyncModalOpen}
-            onClose={() => setIsSyncModalOpen(false)}
-            syncState={syncState}
-            onSyncSuccess={(dir) => {
-              const timeLabel = new Date().toLocaleTimeString('zh-TW', {
-                hour: '2-digit',
-                minute: '2-digit',
-                hour12: false,
-              });
-              setSyncState({
-                status: 'synced',
-                label: dir === 'downloaded' ? `已拉取 ${timeLabel}` : `已同步 ${timeLabel}`,
-              });
-            }}
-          />
-        </Suspense>
+        <ModalErrorBoundary resetKey={isSyncModalOpen} onClose={() => setIsSyncModalOpen(false)}>
+          <Suspense fallback={null}>
+            <CloudSyncModal
+              isOpen={isSyncModalOpen}
+              onClose={() => setIsSyncModalOpen(false)}
+              syncState={syncState}
+              onSyncSuccess={(dir) => {
+                const timeLabel = new Date().toLocaleTimeString('zh-TW', {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                  hour12: false,
+                });
+                setSyncState({
+                  status: 'synced',
+                  label: dir === 'downloaded' ? `已拉取 ${timeLabel}` : `已同步 ${timeLabel}`,
+                });
+              }}
+            />
+          </Suspense>
+        </ModalErrorBoundary>
       )}
     </div>
   );

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
   Bot,
@@ -46,8 +46,16 @@ export default function DailyAutopilotBar({
 }) {
   const [expanded, setExpanded] = useState(() => actions.some((a) => a.severity === 'high'));
   const [dismissedIds, setDismissedIds] = useState({});
+  const userToggledRef = useRef(false);
 
   const visibleActions = actions.filter((a) => !dismissedIds[a.id]);
+  const hasVisibleHigh = visibleActions.some((a) => a.severity === 'high');
+
+  useEffect(() => {
+    if (!userToggledRef.current && hasVisibleHigh) {
+      setExpanded(true);
+    }
+  }, [hasVisibleHigh]);
 
   if (visibleActions.length === 0) {
     return (
@@ -106,7 +114,10 @@ export default function DailyAutopilotBar({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <button
           type="button"
-          onClick={() => setExpanded((v) => !v)}
+          onClick={() => {
+            userToggledRef.current = true;
+            setExpanded((v) => !v);
+          }}
           className="flex items-center gap-2.5 text-left min-w-0"
         >
           <span
@@ -144,7 +155,10 @@ export default function DailyAutopilotBar({
           )}
           <button
             type="button"
-            onClick={() => setExpanded((v) => !v)}
+            onClick={() => {
+              userToggledRef.current = true;
+              setExpanded((v) => !v);
+            }}
             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-medium cws-elevated"
             style={{ color: 'var(--text-secondary)' }}
           >

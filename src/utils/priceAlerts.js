@@ -13,6 +13,9 @@ if (typeof window !== 'undefined') {
   window.addEventListener(PORTFOLIO_UPDATED_EVENT, (evt) => {
     cachedPortfolio = evt?.detail || readPortfolioState();
   });
+  window.addEventListener('cws-cloud-sync-applied', () => {
+    cachedPortfolio = null;
+  });
 }
 
 function getPortfolioSnapshot() {

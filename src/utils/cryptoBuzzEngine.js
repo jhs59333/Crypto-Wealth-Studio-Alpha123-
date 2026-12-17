@@ -149,7 +149,7 @@ export const BUZZ_BINANCE_LEADERS = Array.from(
 );
 
 const CRYPTO_RELEVANCE_RE =
-  /\b(btc|bitcoin|eth|ethereum|sol|solana|xrp|ada|doge|pepe|ondo|hbar|link|bnb|sui|avax|arb|op|strk|zk|tao|aave|ena|hype|frax|vvv|crypto|cryptocurrency|blockchain|web3|defi|nft|rwa|depin|etf|stablecoin|usdt|usdc|altcoin|memecoin|binance|coinbase|okx|bybit|bitget|kraken|polymarket|hyperliquid|microstrategy|saylor|tether|circle|blackrock|sec|cftc|fed|fomc|cpi|token|airdrop|staking|restaking|rollup|layer\s?[12]|wallet|onchain|on-chain|dex|cex|halving|perp|perpetual|elliptic|quantum|satoshi|upbit|bithumb|delist|liquidat|whale|arkham|bitgo|trump\s+meme|longbtc)\b|比特幣|以太幣|以太坊|加密貨幣|加密|幣圈|區塊鏈|虛擬貨幣|穩定幣|代幣|空投|交易所|幣安|歐易|鏈上|永續合約|合約|減半|挖礦|算力|質押|迷因幣|實體資產|現貨etf|微策略|聯準會|美債|量子|破解|中本聰|巨鯨|爆倉|清算|下架|上新|聰明錢|託管|做空|做多|止損/i;
+  /\b(btc|bitcoin|eth|ethereum|sol|solana|xrp|ada|doge|pepe|ondo|hbar|link|bnb|sui|avax|arb|op|strk|zk|tao|aave|ena|hype|frax|vvv|crypto|cryptocurrency|blockchain|web3|defi|nft|rwa|depin|etfs?|stablecoins?|usdt|usdc|altcoins?|memecoins?|binance|coinbase|okx|bybit|bitget|kraken|polymarket|hyperliquid|microstrategy|saylor|tether|circle|blackrock|sec|cftc|fed|fomc|cpi|tokens?|airdrops?|staking|restaking|rollups?|layer\s?[12]|wallets?|onchain|on-chain|dex|cex|halving|perps?|perpetuals?|elliptic|quantum|satoshi|upbit|bithumb|delist|liquidat|whales?|arkham|bitgo|trump\s+meme|longbtc)\b|\$TRUMP\b|比特幣|以太幣|以太坊|加密貨幣|加密|幣圈|區塊鏈|虛擬貨幣|穩定幣|代幣|空投|交易所|幣安|歐易|鏈上|永續合約|合約|減半|挖礦|算力|質押|迷因幣|實體資產|現貨etf|微策略|聯準會|美債|量子|破解|中本聰|巨鯨|爆倉|清算|下架|上新|聰明錢|託管|做空|做多|止損/i;
 
 const KEYWORD_ALIASES = {
   BITCOIN: '$BTC',
@@ -230,7 +230,119 @@ const KNOWN_TICKER_PATTERNS = [
   { regex: /\bVVV\b|venice/i, ticker: 'VVV' },
   { regex: /\bSTRK\b|starknet/i, ticker: 'STRK' },
   { regex: /\bNEAR\b/i, ticker: 'NEAR' },
+  { regex: /\$TRUMP\b|trump\s+meme|official\s+trump/i, ticker: 'TRUMP' },
 ];
+
+const CASHTAG_MT_ALIASES = {
+  BTC: ['BTC', '比特幣', '比特币'],
+  ETH: ['ETH', '以太幣', '以太坊', '以太币'],
+  SOL: ['SOL', '索拉納', '索拉纳', '太陽'],
+  TRUMP: ['TRUMP', '川普', '特朗普'],
+  XRP: ['XRP', '瑞波幣', '瑞波'],
+  DOGE: ['DOGE', '狗狗幣', '狗狗币'],
+  ADA: ['ADA', '艾達幣', '艾达币', '卡爾達諾'],
+  BNB: ['BNB', '幣安幣'],
+  PEPE: ['PEPE', '佩佩蛙'],
+  LINK: ['LINK', '鏈環'],
+};
+
+function toFiniteOrNull(val) {
+  if (val === null || val === undefined) return null;
+  if (typeof val === 'string' && val.trim() === '') return null;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : null;
+}
+
+function toNonNegNumber(val) {
+  const n = toFiniteOrNull(val);
+  return n !== null && n > 0 ? n : 0;
+}
+
+/**
+ * Replace English cashtags ($BTC, $ETH, $SOL, $TRUMP, etc.) with opaque sentinels
+ * before machine translation so Google Translate never turns "$BTC" into "美元 BTC" or "$TRUMP" into "美元川普".
+ */
+export function protectCashtagsForTranslation(text) {
+  const raw = String(text || '');
+  if (!raw) return { maskedText: raw, tokens: [] };
+  const tokens = [];
+  const tokenIndexByUpper = new Map();
+
+  const maskedText = raw.replace(
+    /(^|[^A-Za-z0-9_])\$([A-Za-z][A-Za-z0-9]{1,11})\b/g,
+    (match, prefix, sym) => {
+      const upper = sym.toUpperCase();
+      let idx = tokenIndexByUpper.get(upper);
+      if (idx === undefined) {
+        idx = tokens.length;
+        tokenIndexByUpper.set(upper, idx);
+        tokens.push({
+          idx,
+          placeholder: `CWSTK${idx}Q`,
+          cashtag: `$${sym}`,
+          ticker: upper,
+        });
+      }
+      return `${prefix}CWSTK${idx}Q`;
+    }
+  );
+
+  return { maskedText, tokens };
+}
+
+/**
+ * Restore cashtag placeholders after machine translation and repair any stray
+ * "美元 BTC" / "美元川普" phrasing when the original text contained $TICKER.
+ */
+export function restoreCashtagsAfterTranslation(translatedText, tokens = [], originalText = '') {
+  let out = String(translatedText || '');
+  if (!out) return out;
+
+  const list = Array.isArray(tokens) ? tokens : [];
+  for (const tok of list) {
+    if (!tok || !Number.isInteger(tok.idx) || !tok.cashtag) continue;
+    const re = new RegExp(`CWS\\s*TK\\s*${tok.idx}\\s*Q`, 'gi');
+    out = out.replace(re, tok.cashtag);
+  }
+
+  // Defensive post-cleanup for any cashtags present in originalText that MT still mangled
+  const seenTickers = new Map();
+  for (const tok of list) {
+    if (tok?.ticker && !seenTickers.has(tok.ticker)) {
+      seenTickers.set(tok.ticker, tok.cashtag);
+    }
+  }
+  const origMatches = String(originalText || '').matchAll(
+    /(?:^|[^A-Za-z0-9_])\$([A-Za-z][A-Za-z0-9]{1,11})\b/g
+  );
+  for (const m of origMatches) {
+    const sym = m[1];
+    const upper = sym.toUpperCase();
+    if (!seenTickers.has(upper)) {
+      seenTickers.set(upper, `$${sym}`);
+    }
+  }
+
+  for (const [upper, cashtag] of seenTickers.entries()) {
+    const aliases = CASHTAG_MT_ALIASES[upper] || [upper];
+    const aliasGroup = aliases.map((a) => escapeRegExp(a)).join('|');
+    const mistranslatedRe = new RegExp(
+      `美元\\s*(?:${aliasGroup})(?![A-Za-z0-9])`,
+      'gi'
+    );
+    out = out.replace(mistranslatedRe, (full, offset, fullStr) => {
+      const prevChar = offset > 0 ? fullStr[offset - 1] : '';
+      return /[0-9A-Za-z]/.test(prevChar) ? ` ${cashtag}` : cashtag;
+    });
+    const spacedDollarRe = new RegExp(
+      `(^|[^0-9A-Za-z_])\\$\\s+(${escapeRegExp(upper)})\\b`,
+      'gi'
+    );
+    out = out.replace(spacedDollarRe, `$1${cashtag}`);
+  }
+
+  return out.trim();
+}
 
 function escapeRegExp(str) {
   return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -275,7 +387,8 @@ const NICHE_DEV_SOURCES = new Set([
   'Aave 治理',
   'Hacker News Web3',
 ]);
-const COMMUNITY_NOISE_RE = /(招募|招聘|職缺|求職|徵才|內推|\[公告\])/;
+const COMMUNITY_NOISE_RE =
+  /(招募|招聘|職缺|求職|徵才|內推|\[公告\]|\[版規\]|\[廣告\]|邀請碼|返佣|返傭|註冊連結|廣告合作|Channel created)/i;
 
 /**
  * Filter out non-crypto Web2 tech / gaming / pure politics headlines from general RSS feeds.
@@ -283,14 +396,11 @@ const COMMUNITY_NOISE_RE = /(招募|招聘|職缺|求職|徵才|內推|\[公告\
 export function isCryptoRelevant(text, sourceType = 'global_media', source = '') {
   const raw = String(text || '').trim();
   if (!raw) return false;
+  if (COMMUNITY_NOISE_RE.test(raw)) return false;
   if (sourceType === 'community' && COMMUNITY_NATIVE_SOURCES.has(source)) {
-    if (COMMUNITY_NOISE_RE.test(raw)) return false;
     return true;
   }
-  if (CRYPTO_RELEVANCE_RE.test(raw)) return true;
-  // Pure crypto native media already targets Web3, unless clearly off-topic; zh_media covers Web2 AI too so require match.
-  if (sourceType === 'zh_media' || sourceType === 'community') return false;
-  return false;
+  return CRYPTO_RELEVANCE_RE.test(raw);
 }
 
 /**
@@ -342,27 +452,40 @@ export function extractBuzzMetrics(text) {
   const raw = String(text || '');
   if (!raw) return [];
   const patterns = [
-    /\$[0-9,]+(?:\.[0-9]+)?\s*(?:[BMKT]\b|萬|億|兆)?/gi,
-    /[0-9,]+(?:\.[0-9]+)?\s*(?:萬美元|億美元|兆美元|百萬美元|億台幣|萬元)/g,
-    /[0-9,]+(?:\.[0-9]+)?\s*(?:[萬億MKB])?\s*(?:枚|顆)?\s*\$?(?:BTC|ETH|SOL|USDT|USDC|TRUMP|XRP|ADA|ONDO|HBAR|LINK|BNB|TAO)\b/gi,
+    /\$[0-9][0-9,]*(?:\.[0-9]+)?\s*(?:萬美元|億美元|兆美元|百萬美元|美元|[BMKT]\b|萬|億|兆)?/gi,
+    /[0-9][0-9,]*(?:\.[0-9]+)?\s*(?:萬美元|億美元|兆美元|百萬美元|億台幣|萬元)/g,
+    /[0-9][0-9,]*(?:\.[0-9]+)?\s*(?:[萬億MKB])?\s*(?:枚|顆)?\s*\$?(?:BTC|ETH|SOL|USDT|USDC|TRUMP|XRP|ADA|ONDO|HBAR|LINK|BNB|TAO)\b/gi,
     /[+-]?[0-9]+(?:\.[0-9]+)?%/g,
-    /\b[0-9]{1,3}x\b/gi,
+    /\b[1-9][0-9]{0,2}(?:\.[0-9]+)?x\b/gi,
   ];
   const seen = new Set();
   const out = [];
   for (const re of patterns) {
     const matches = raw.match(re) || [];
     for (const m of matches) {
-      const clean = m.replace(/\s+/g, ' ').trim();
+      let clean = m.replace(/\s+/g, ' ').trim();
       if (!clean) continue;
+      // Normalize "2,163 $BTC" -> "2,163 BTC" for crisp metric pills while preserving "$92.88M"
+      clean = clean.replace(/(\d[^\s$]*)\s+\$([A-Za-z]{2,10})$/, '$1 $2');
       const dedupeKey = clean.toLowerCase().replace(/[\s,$]/g, '');
       if (!dedupeKey || seen.has(dedupeKey)) continue;
+      const isCoveredUsd =
+        clean.includes('美元') &&
+        Array.from(seen).some((k) => k.startsWith(dedupeKey.replace(/美元$/, '')));
+      if (isCoveredUsd) continue;
       seen.add(dedupeKey);
       out.push(clean);
       if (out.length >= 4) return out;
     }
   }
   return out;
+}
+
+const NOISY_LEAD_PREFIX_RE =
+  /^(?:(?:JUST\s+IN|BREAKING(?:\s+NEWS)?|ALERT|URGENT|UPDATE|NEW|UPBIT\s+LISTING|BINANCE\s+LISTING|BITHUMB\s+LISTING)\s*[:：\-—]\s*|(?:律動\s*)?BlockBeats\s*消息[，,：:\s]*|深潮\s*TechFlow\s*消息[，,：:\s]*|TechFlow\s*深潮消息[，,：:\s]*|(?:吳說|吴说)(?:獲悉|获悉|區塊鏈)?[，,：:\s]*|PANews\s*(?:\d+月\d+日)?(?:消息|訊)?[，,：:\s]*|(?:金色財經|火星財經|鏈新聞|動區動趨)\s*(?:報導|報道|消息|訊)?[，,：:\s]*|[\[【](?:快訊|新聞|快報|速報|重磅)[\]】]\s*)+/i;
+
+function stripNoisyLeadPrefix(s) {
+  return String(s || '').replace(NOISY_LEAD_PREFIX_RE, '').trim();
 }
 
 function normCompareText(s) {
@@ -401,7 +524,7 @@ export function analyzeBuzzDiscussion(item = {}) {
   } else if (/hack|exploit|quantum|elliptic|量子|破解|漏洞|被盜|被駭|攻擊|攻击/i.test(combinedForClassification)) {
     eventType = 'security_risk';
     eventLabel = '安全／技術風險';
-  } else if (/\bsec\b|\bcftc\b|\bfed\b|\bfomc\b|\bcpi\b|tax|charter|bank|牌照|牌照|監管|监管|稅|税|法案|聯準會|央行/i.test(combinedForClassification)) {
+  } else if (/(?<!\d\s*)\b(?:SEC|CFTC|FOMC|CPI)\b|\bFed\b|tax|charter|bank|牌照|監管|监管|稅|税|法案|聯準會|央行/i.test(combinedForClassification)) {
     eventType = 'policy_macro';
     eventLabel = '監管／總經政策';
   } else if (
@@ -421,37 +544,79 @@ export function analyzeBuzzDiscussion(item = {}) {
     eventLabel = '協議研發／治理';
   }
 
-  // Strip duplicate title prefix from excerpt
-  let remainingExcerpt = rawExcerpt;
-  const titleNorm = normCompareText(title);
-  if (remainingExcerpt && titleNorm.length >= 12) {
-    const leadSlice = remainingExcerpt.slice(0, Math.min(remainingExcerpt.length, title.length + 18));
-    if (normCompareText(leadSlice).startsWith(titleNorm.slice(0, Math.min(24, titleNorm.length)))) {
+  // Strip noisy Telegram / RSS prefixes & duplicate title prefix from excerpt
+  let remainingExcerpt = stripNoisyLeadPrefix(rawExcerpt);
+  const cleanTitle = stripNoisyLeadPrefix(title);
+  const cleanOrigTitle = stripNoisyLeadPrefix(originalTitle);
+  const titleNorm = normCompareText(cleanTitle || title);
+  const origTitleNorm = normCompareText(cleanOrigTitle || originalTitle);
+  const fullTitleNorm = normCompareText(title);
+
+  const tryStripLeadingTitle = (candidateTitle, candidateNorm) => {
+    if (!remainingExcerpt || candidateNorm.length < 6) return false;
+    const excerptNorm = normCompareText(remainingExcerpt);
+    if (excerptNorm === candidateNorm) {
+      remainingExcerpt = '';
+      return true;
+    }
+    const leadSlice = remainingExcerpt.slice(
+      0,
+      Math.min(remainingExcerpt.length, candidateTitle.length + 22)
+    );
+    const prefixKey = candidateNorm.slice(0, Math.min(24, candidateNorm.length));
+    if (normCompareText(leadSlice).startsWith(prefixKey)) {
       const idx = remainingExcerpt.indexOf('。');
+      const idxBang = remainingExcerpt.indexOf('！');
+      const idxQ = remainingExcerpt.indexOf('？');
       const idxPipe = remainingExcerpt.indexOf('|');
       const idxDot = remainingExcerpt.indexOf('. ');
-      const cutCandidates = [idx, idxPipe, idxDot].filter((n) => n > 8 && n <= title.length + 28);
+      const idxExcl = remainingExcerpt.indexOf('! ');
+      const idxQues = remainingExcerpt.indexOf('? ');
+      const cutCandidates = [idx, idxBang, idxQ, idxPipe, idxDot, idxExcl, idxQues].filter(
+        (n) => n >= 6 && n <= candidateTitle.length + 32
+      );
       if (cutCandidates.length > 0) {
         remainingExcerpt = remainingExcerpt.slice(Math.min(...cutCandidates) + 1).trim();
-      } else if (remainingExcerpt.length > title.length + 8) {
-        remainingExcerpt = remainingExcerpt.slice(title.length).trim();
+      } else if (remainingExcerpt.length > candidateTitle.length + 35) {
+        // Slice cleanly at word/clause boundary after candidateTitle
+        const rawRest = remainingExcerpt.slice(candidateTitle.length).trim();
+        remainingExcerpt = rawRest.length >= 24 ? rawRest : '';
       } else {
         remainingExcerpt = '';
       }
+      return true;
+    }
+    return false;
+  };
+
+  if (!tryStripLeadingTitle(cleanTitle || title, titleNorm)) {
+    if (origTitleNorm && origTitleNorm !== titleNorm) {
+      tryStripLeadingTitle(cleanOrigTitle || originalTitle, origTitleNorm);
     }
   }
-  remainingExcerpt = remainingExcerpt.replace(/^[\s|•·\-—:.。]+|[\s|•·\-—]+$/g, '').trim();
+  remainingExcerpt = stripNoisyLeadPrefix(
+    remainingExcerpt.replace(/^[\s|•·\-—:.。！？!?]+|[\s|•·\-—]+$/g, '').trim()
+  );
 
   const rawSentences = remainingExcerpt
     .split(/(?<=[。！？!?])\s+|\s*\|\s*|\n+/)
-    .map((s) => s.replace(/^[\s•·\-—|]+|[\s|]+$/g, '').trim())
+    .map((s) => stripNoisyLeadPrefix(s.replace(/^[\s•·\-—|]+|[\s|]+$/g, '').trim()))
     .filter((s) => normCompareText(s).length >= 6 && s.length >= 8);
 
   const uniqueSentences = [];
   const seenSent = new Set();
   for (const s of rawSentences) {
     const n = normCompareText(s);
-    if (!n || n === titleNorm || titleNorm.includes(n) || seenSent.has(n)) continue;
+    if (
+      !n ||
+      n === titleNorm ||
+      n === fullTitleNorm ||
+      (origTitleNorm && n === origTitleNorm) ||
+      (titleNorm.length >= 8 && titleNorm.includes(n)) ||
+      seenSent.has(n)
+    ) {
+      continue;
+    }
     seenSent.add(n);
     uniqueSentences.push(s);
   }
@@ -520,8 +685,8 @@ export function computeFallbackSectorStatsFromBinanceTickers(tickers) {
     for (const t of tickers) {
       if (t?.symbol) {
         map.set(String(t.symbol).toUpperCase(), {
-          changePct: Number(t.priceChangePercent),
-          quoteVolume: Number(t.quoteVolume),
+          changePct: toFiniteOrNull(t.priceChangePercent),
+          quoteVolume: toFiniteOrNull(t.quoteVolume),
         });
       }
     }
@@ -531,7 +696,7 @@ export function computeFallbackSectorStatsFromBinanceTickers(tickers) {
   for (const n of BUZZ_NARRATIVES) {
     const valid = n.binanceLeaders
       .map((sym) => map.get(sym))
-      .filter((x) => x && Number.isFinite(x.changePct));
+      .filter((x) => x && x.changePct !== null);
     if (valid.length === 0) {
       result[n.id] = { avgChange24h: null, totalQuoteVolUsd: 0, source: 'none' };
     } else {
@@ -581,12 +746,13 @@ export function mapCoinGeckoCategoriesToNarratives(cgCategories = [], cgTrending
       let fallbackSum = 0;
       let fallbackCount = 0;
       for (const c of matched) {
-        const chg = Number(c.market_cap_change_24h);
-        const cap = Number(c.market_cap);
-        if (!Number.isFinite(chg)) continue;
+        if (!c || typeof c !== 'object') continue;
+        const chg = toFiniteOrNull(c.market_cap_change_24h);
+        const cap = toFiniteOrNull(c.market_cap);
+        if (chg === null) continue;
         fallbackSum += chg;
         fallbackCount += 1;
-        if (Number.isFinite(cap) && cap > 0) {
+        if (cap !== null && cap > 0) {
           weightedSum += chg * cap;
           weightTotal += cap;
         }
@@ -597,14 +763,14 @@ export function mapCoinGeckoCategoriesToNarratives(cgCategories = [], cgTrending
           : fallbackCount > 0
           ? fallbackSum / fallbackCount
           : null;
-      const marketCapUsd = matched.reduce(
-        (s, c) => s + (Number.isFinite(Number(c.market_cap)) ? Number(c.market_cap) : 0),
-        0
-      );
-      const volume24hUsd = matched.reduce(
-        (s, c) => s + (Number.isFinite(Number(c.volume_24h)) ? Number(c.volume_24h) : 0),
-        0
-      );
+      const marketCapUsd = matched.reduce((s, c) => {
+        const cap = toFiniteOrNull(c?.market_cap);
+        return s + (cap !== null && cap > 0 ? cap : 0);
+      }, 0);
+      const volume24hUsd = matched.reduce((s, c) => {
+        const vol = toFiniteOrNull(c?.volume_24h);
+        return s + (vol !== null && vol > 0 ? vol : 0);
+      }, 0);
       out[n.id] = {
         avgChange24h: avgChange24h !== null ? Number(avgChange24h.toFixed(2)) : null,
         marketCapUsd,
@@ -675,8 +841,17 @@ function extractHotKeywords(discussions = [], trendingCoins = []) {
       }
     }
     const text = `${d.originalTitle || ''} ${d.title || ''}`;
-    const enTokens = text.match(/\b[A-Za-z][A-Za-z0-9.-]{1,15}\b/g) || [];
+    const cashtagMatches = text.matchAll(/(?:^|[^A-Za-z0-9_])\$([A-Za-z][A-Za-z0-9]{1,11})\b/g);
     const seenPerDoc = new Set();
+    for (const cm of cashtagMatches) {
+      const upper = cm[1].toUpperCase();
+      const canonical = upper === 'TRUMP' ? '$TRUMP' : canonicalizeKeyword(upper);
+      if (canonical && !seenPerDoc.has(canonical)) {
+        seenPerDoc.add(canonical);
+        bump(canonical, 1.5);
+      }
+    }
+    const enTokens = text.match(/\b[A-Za-z][A-Za-z0-9.-]{1,15}\b/g) || [];
     for (const tok of enTokens) {
       const canonical = canonicalizeKeyword(tok);
       if (canonical && !seenPerDoc.has(canonical)) {
@@ -719,18 +894,20 @@ export function rankCryptoBuzz({
       const item = entry?.item || entry || {};
       const symbol = String(item.symbol || '').toUpperCase();
       const name = String(item.name || symbol).trim();
-      const change24h = Number(
-        item?.data?.price_change_percentage_24h?.usd ?? item?.priceChange24h ?? NaN
-      );
+      const rawChg = item?.data?.price_change_percentage_24h?.usd ?? item?.priceChange24h;
+      const change24h = toFiniteOrNull(rawChg);
+      const marketCapRank = toFiniteOrNull(item.market_cap_rank);
+      const priceUsd = toFiniteOrNull(item?.data?.price);
+      const scoreVal = toFiniteOrNull(item.score);
       const cls = classifyBuzzText(`${symbol} ${name}`);
       return {
         id: String(item.id || symbol || `coin-${idx}`),
-        rank: Number(item.score ?? idx) + 1,
+        rank: scoreVal !== null ? scoreVal + 1 : idx + 1,
         symbol,
         name,
-        marketCapRank: Number.isFinite(Number(item.market_cap_rank)) ? Number(item.market_cap_rank) : null,
-        priceUsd: Number.isFinite(Number(item?.data?.price)) ? Number(item.data.price) : null,
-        change24h: Number.isFinite(change24h) ? Number(change24h.toFixed(2)) : null,
+        marketCapRank,
+        priceUsd: priceUsd !== null && priceUsd > 0 ? priceUsd : null,
+        change24h: change24h !== null ? Number(change24h.toFixed(2)) : null,
         thumb: String(item.small || item.thumb || ''),
         narrativeIds: cls.narrativeIds,
       };
@@ -749,25 +926,30 @@ export function rankCryptoBuzz({
     if (!title) continue;
     if (!isCryptoRelevant(`${title} ${originalTitle}`, raw.sourceType || 'global_media', raw.source || '')) continue;
 
-    const url = String(raw.url || '').trim();
-    const titleKey = originalTitle.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]+/g, '').slice(0, 48);
+    const rawUrl = String(raw.url || '').trim();
+    const url = rawUrl
+      .replace(/[?&]utm_[a-z0-9_]+=[^&#]*/gi, '')
+      .replace(/[?&]$/, '')
+      .replace(/#.*$/, '');
+    const titleKey = normCompareText(stripNoisyLeadPrefix(originalTitle)).slice(0, 48);
     if (url && seenUrls.has(url)) continue;
-    if (titleKey && seenTitles.has(titleKey)) continue;
+    if (titleKey.length >= 8 && seenTitles.has(titleKey)) continue;
     if (url) seenUrls.add(url);
-    if (titleKey) seenTitles.add(titleKey);
+    if (titleKey.length >= 8) seenTitles.add(titleKey);
 
     const excerpt = String(raw.excerpt || '').trim();
     const topReplies = Array.isArray(raw.topReplies)
       ? raw.topReplies.map((r) => String(r || '').trim()).filter(Boolean).slice(0, 3)
       : [];
     const cls = classifyBuzzText(`${title} ${originalTitle} ${excerpt.slice(0, 180)}`);
-    const publishedTs = Number(raw.publishedTs);
-    const ageHours = Number.isFinite(publishedTs)
-      ? Math.max(0.1, (nowMs - publishedTs) / 3600_000)
+    const rawPubTs = toFiniteOrNull(raw.publishedTs);
+    const publishedTs = rawPubTs !== null && rawPubTs > 0 ? rawPubTs : nowMs;
+    const ageHours = rawPubTs !== null && rawPubTs > 0
+      ? Math.max(0.1, (nowMs - rawPubTs) / 3600_000)
       : 12;
-    const score = Math.max(0, Number(raw.upvotes || raw.score || 0));
-    const comments = Math.max(0, Number(raw.comments || 0));
-    const views = Math.max(0, Number(raw.views || 0));
+    const score = toNonNegNumber(raw.upvotes ?? raw.score);
+    const comments = toNonNegNumber(raw.comments);
+    const views = toNonNegNumber(raw.views);
     const author = String(raw.author || '').trim();
     const pushBadge = String(raw.pushBadge || '').trim();
     const viewsBadge = String(raw.viewsBadge || '').trim();

@@ -1083,7 +1083,7 @@ export default function OverviewTab({
                   className="cws-input rounded-lg px-2.5 py-2 font-num"
                 />
                 <input
-                  type="number"
+                  type={privacyMode ? 'password' : 'number'}
                   step="any"
                   min="0"
                   required

@@ -266,8 +266,8 @@ export default function DualTrendRadar({ activeDecision, slotInfo }) {
                     折扣防護係數
                   </div>
                   <div className="font-bold" style={{ color: 'var(--accent)' }}>
-                    ×{trend.trendDiscountMult.toFixed(2)}
-                    {trend.trendDiscountMult > 1 ? ' (加寬)' : ' (標準)'}
+                    ×{Number(trend.trendDiscountMult || 1).toFixed(2)}
+                    {Number(trend.trendDiscountMult || 1) > 1 ? ' (加寬)' : ' (標準)'}
                   </div>
                 </div>
               </div>

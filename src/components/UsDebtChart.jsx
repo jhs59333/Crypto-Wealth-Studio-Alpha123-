@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useId, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -95,6 +95,14 @@ export default function UsDebtChart({ us10yAnchor = null }) {
   const [yieldLoading, setYieldLoading] = useState(false);
   const [yieldSourceNote, setYieldSourceNote] = useState('');
   const [macroRevision, setMacroRevision] = useState(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const latestUs10yScalar = useMemo(
     () => parseFallbackUs10y(us10yAnchor),
@@ -135,6 +143,7 @@ export default function UsDebtChart({ us10yAnchor = null }) {
         throw new Error('財政部 API 回傳資料為空');
       }
       const saved = writeUsDebtCache(parsed, Date.now());
+      if (!mountedRef.current) return;
       setRows(parsed);
       setCacheStatus({
         mode: 'live',
@@ -142,6 +151,7 @@ export default function UsDebtChart({ us10yAnchor = null }) {
       });
       setErrorMsg('');
     } catch {
+      if (!mountedRef.current) return;
       const fallbackCache = readUsDebtCache(Date.now());
       if (fallbackCache?.rows?.length > 0) {
         setRows(fallbackCache.rows);
@@ -154,8 +164,10 @@ export default function UsDebtChart({ us10yAnchor = null }) {
         setErrorMsg('暫時無法連線至美國財政部 Fiscal Data API，請確認網路後重試。');
       }
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (mountedRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, []);
 
@@ -201,12 +213,15 @@ export default function UsDebtChart({ us10yAnchor = null }) {
       if (res.ok && ct.includes('application/json')) {
         const json = await res.json();
         if (Array.isArray(json?.points) && json.points.length > 0) {
-          setYieldPoints(json.points);
           writeUs10yHistoryCache(json.points, Date.now());
-          setYieldSourceNote('歷史走勢 (^TNX)');
+          if (mountedRef.current) {
+            setYieldPoints(json.points);
+            setYieldSourceNote('歷史走勢 (^TNX)');
+          }
           return;
         }
       }
+      if (!mountedRef.current) return;
       if (cached?.points?.length > 0) {
         setYieldPoints(cached.points);
         setYieldSourceNote('歷史快取 (^TNX)');
@@ -214,6 +229,7 @@ export default function UsDebtChart({ us10yAnchor = null }) {
         setYieldSourceNote(`即時基準線 (${latestUs10yScalar.toFixed(2)}%)`);
       }
     } catch {
+      if (!mountedRef.current) return;
       if (cached?.points?.length > 0) {
         setYieldPoints(cached.points);
         setYieldSourceNote('歷史快取 (^TNX)');
@@ -221,7 +237,7 @@ export default function UsDebtChart({ us10yAnchor = null }) {
         setYieldSourceNote(`即時基準線 (${latestUs10yScalar.toFixed(2)}%)`);
       }
     } finally {
-      setYieldLoading(false);
+      if (mountedRef.current) setYieldLoading(false);
     }
   }, [latestUs10yScalar]);
 
@@ -287,8 +303,13 @@ export default function UsDebtChart({ us10yAnchor = null }) {
     let minDebt = Infinity;
     let maxDebt = -Infinity;
     for (const r of filteredRows) {
-      if (r.debtT < minDebt) minDebt = r.debtT;
-      if (r.debtT > maxDebt) maxDebt = r.debtT;
+      if (Number.isFinite(r?.debtT)) {
+        if (r.debtT < minDebt) minDebt = r.debtT;
+        if (r.debtT > maxDebt) maxDebt = r.debtT;
+      }
+    }
+    if (!Number.isFinite(minDebt) || !Number.isFinite(maxDebt)) {
+      return { W, H, PAD, plotW, plotH, empty: true };
     }
 
     const rawSpan = Math.max(0.25, maxDebt - minDebt);
@@ -427,9 +448,10 @@ export default function UsDebtChart({ us10yAnchor = null }) {
       : null;
 
   const updateHoverFromClientX = (clientX, svgEl) => {
-    if (!filteredRows.length || chartGeom.empty) return;
+    if (!filteredRows.length || chartGeom.empty || !Number.isFinite(clientX)) return;
     const rect = svgEl.getBoundingClientRect();
-    const relX = ((clientX - rect.left) / Math.max(1, rect.width)) * chartGeom.W;
+    if (!rect.width) return;
+    const relX = ((clientX - rect.left) / rect.width) * chartGeom.W;
     const clamped = Math.max(
       chartGeom.PAD.left,
       Math.min(chartGeom.PAD.left + chartGeom.plotW, relX)
@@ -439,7 +461,7 @@ export default function UsDebtChart({ us10yAnchor = null }) {
       filteredRows.length - 1,
       Math.max(0, Math.round(ratio * (filteredRows.length - 1)))
     );
-    setHoverIdx(idx);
+    if (Number.isInteger(idx)) setHoverIdx(idx);
   };
 
   const tooltipPos = useMemo(() => {

@@ -162,6 +162,15 @@ test('4. Block-bucket aggregation (144/1008/4368), clean live spot merge, Cycle 
     assert.ok(Math.abs(e.wwi - targetWwi) < 1e-6);
   }
 
+  // Out-of-range overflow timestamp in candles must be filtered without throwing RangeError
+  const safeOverflowSeries = buildWolfyChartSeries(
+    [...sampleDaily, { ts: 1e20, open: 100, high: 200, low: 90, close: 150 }],
+    anchor,
+    null,
+    { bucketSize: BLOCK_BUCKETS.week, candleGranularity: '1d' }
+  );
+  assert.ok(safeOverflowSeries.pricePoints.length > 0);
+
   // Verified Cycle 4 historical table numbers
   assert.equal(WOLFY_HISTORICAL_CYCLES.length, 5);
   const c4 = WOLFY_HISTORICAL_CYCLES.find((c) => c.cycle === 4);

@@ -558,6 +558,8 @@ export function buildWolfyChartSeries(
         .filter(
           (c) =>
             Number.isFinite(Number(c?.ts)) &&
+            Number(c.ts) > 0 &&
+            Number(c.ts) < 8.64e15 &&
             Number(c?.close) > 0 &&
             Number(c?.high) > 0 &&
             Number(c?.low) > 0

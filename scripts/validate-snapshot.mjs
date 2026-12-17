@@ -46,8 +46,13 @@ async function main() {
 
   const radar = mod.RADAR_EVENTS || [];
   assert(Array.isArray(radar) && radar.length > 0, 'RADAR_EVENTS must have at least 1 event');
+  const radarIds = new Set();
   for (const ev of radar) {
     assert(typeof ev?.id === 'string' && typeof ev?.title === 'string' && typeof ev?.targetIso === 'string', 'RADAR_EVENTS item missing field');
+    if (ev?.id) {
+      assert(!radarIds.has(ev.id), `RADAR_EVENTS duplicate id: "${ev.id}"`);
+      radarIds.add(ev.id);
+    }
     assert(
       Number.isFinite(Date.parse(ev?.targetIso)),
       `RADAR_EVENTS item "${ev?.id || ev?.title || 'unknown'}" has invalid targetIso: "${ev?.targetIso}"`
@@ -56,6 +61,13 @@ async function main() {
 
   const anchors = mod.MACRO_ANCHORS || [];
   assert(Array.isArray(anchors) && anchors.length === 6, `MACRO_ANCHORS must have 6 items, got ${anchors.length}`);
+  const anchorIds = new Set();
+  for (const a of anchors) {
+    if (a?.id) {
+      assert(!anchorIds.has(a.id), `MACRO_ANCHORS duplicate id: "${a.id}"`);
+      anchorIds.add(a.id);
+    }
+  }
 
   const etf = mod.ETF_AND_ONCHAIN || {};
   assert(Number.isFinite(etf.fearGreedIndex) && etf.fearGreedIndex >= 0 && etf.fearGreedIndex <= 100, 'ETF_AND_ONCHAIN.fearGreedIndex out of range');
@@ -68,11 +80,24 @@ async function main() {
       const list = etfFlowTable[kind];
       assert(Array.isArray(list) && list.length > 0, `ETF_DAILY_FLOW_TABLE.${kind} must be a non-empty array`);
       if (Array.isArray(list)) {
+        let prevDateKey = null;
         for (const item of list) {
           assert(
             typeof item?.date === 'string' && item.date.trim().length > 0,
             `ETF_DAILY_FLOW_TABLE.${kind} item missing non-empty date`
           );
+          const datePrefix = String(item?.date || '').slice(0, 10);
+          assert(
+            /^\d{4}-\d{2}-\d{2}$/.test(datePrefix),
+            `ETF_DAILY_FLOW_TABLE.${kind} item date must start with YYYY-MM-DD: "${item?.date}"`
+          );
+          if (prevDateKey !== null) {
+            assert(
+              datePrefix < prevDateKey,
+              `ETF_DAILY_FLOW_TABLE.${kind} must be sorted strictly newest-first (${prevDateKey} -> ${datePrefix})`
+            );
+          }
+          prevDateKey = datePrefix;
         }
       }
     }
@@ -80,9 +105,14 @@ async function main() {
 
   const news = mod.FALLBACK_CROSS_MARKET_NEWS || [];
   assert(Array.isArray(news) && news.length >= 3, 'FALLBACK_CROSS_MARKET_NEWS must have >= 3 items');
+  const newsIds = new Set();
   for (const item of news) {
     for (const f of ['id', 'category', 'title', 'transmission']) {
       assert(typeof item?.[f] === 'string' && item[f].trim().length > 0, `FALLBACK_CROSS_MARKET_NEWS item missing ${f}`);
+    }
+    if (item?.id) {
+      assert(!newsIds.has(item.id), `FALLBACK_CROSS_MARKET_NEWS duplicate id: "${item.id}"`);
+      newsIds.add(item.id);
     }
   }
 

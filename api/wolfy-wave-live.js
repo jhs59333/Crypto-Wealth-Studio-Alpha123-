@@ -95,7 +95,9 @@ async function fetchTipBlockHeight() {
         return {
           tipHeight: Math.floor(num),
           tipTimestampMs:
-            Number.isFinite(blockTsSec) && blockTsSec > 0 ? blockTsSec * 1000 : Date.now(),
+            Number.isFinite(blockTsSec) && blockTsSec > 0 && blockTsSec < 8.64e12
+              ? blockTsSec * 1000
+              : Date.now(),
           tipProvider: 'mempool.space',
         };
       }
@@ -119,7 +121,9 @@ async function fetchTipBlockHeight() {
         return {
           tipHeight: Math.floor(num),
           tipTimestampMs:
-            Number.isFinite(blockTsSec) && blockTsSec > 0 ? blockTsSec * 1000 : Date.now(),
+            Number.isFinite(blockTsSec) && blockTsSec > 0 && blockTsSec < 8.64e12
+              ? blockTsSec * 1000
+              : Date.now(),
           tipProvider: 'blockstream.info',
         };
       }
@@ -210,7 +214,7 @@ async function fetchCoinbaseDailyHistory() {
   }
 
   const collected = [];
-  const batchSize = 4;
+  const batchSize = 6;
   for (let i = 0; i < slices.length; i += batchSize) {
     const batch = slices.slice(i, i + batchSize);
     const results = await Promise.allSettled(
@@ -218,7 +222,7 @@ async function fetchCoinbaseDailyHistory() {
         const url = `https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=86400&start=${encodeURIComponent(startIso)}&end=${encodeURIComponent(endIso)}`;
         const res = await fetch(url, {
           headers: { Accept: 'application/json', 'User-Agent': 'crypto-wealth-studio/1.0' },
-          signal: AbortSignal.timeout(5500),
+          signal: AbortSignal.timeout(4500),
         });
         if (!res.ok) throw new Error(`Coinbase HTTP ${res.status}`);
         const rows = await res.json();
@@ -293,32 +297,64 @@ async function fetchHistoricalDailyCandles() {
 }
 
 export default async function handler(req, res) {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+
+  const method = req?.method ? String(req.method).toUpperCase() : 'GET';
+  if (method === 'OPTIONS') {
+    res.setHeader('Cache-Control', 'no-store');
+    return typeof res.end === 'function' ? res.status(204).end() : res.status(204).json({});
+  }
+  if (method !== 'GET' && method !== 'HEAD') {
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(405).json({ ok: false, error: 'Method not allowed' });
+  }
+
   const isForce = String(req?.query?.force || '') === '1';
 
-  const [tipMeta, candleMeta] = await Promise.all([
-    fetchTipBlockHeight(),
-    fetchHistoricalDailyCandles(),
-  ]);
+  try {
+    const [tipMeta, candleMeta] = await Promise.all([
+      fetchTipBlockHeight(),
+      fetchHistoricalDailyCandles(),
+    ]);
 
-  const hasTip = Boolean(tipMeta.tipHeight);
-  const hasCandles = candleMeta.candles.length > 0;
-  const ok = Boolean(hasTip || hasCandles);
-  const partial = Boolean(!hasTip || !hasCandles);
+    const hasTip = Boolean(tipMeta.tipHeight);
+    const hasCandles = candleMeta.candles.length > 0;
+    const ok = Boolean(hasTip || hasCandles);
+    const partial = Boolean(!hasTip || !hasCandles);
 
-  res.setHeader(
-    'Cache-Control',
-    !ok || partial || isForce ? 'no-store' : 'public, s-maxage=30, stale-while-revalidate=60'
-  );
+    res.setHeader(
+      'Cache-Control',
+      !ok || partial || isForce
+        ? 'no-store'
+        : 'public, max-age=0, s-maxage=30, stale-while-revalidate=60'
+    );
 
-  return res.status(200).json({
-    ok,
-    partial,
-    tipHeight: tipMeta.tipHeight,
-    tipTimestampMs: tipMeta.tipTimestampMs || Date.now(),
-    tipProvider: tipMeta.tipProvider,
-    candles: candleMeta.candles,
-    candleProvider: candleMeta.candleProvider,
-    candleGranularity: candleMeta.candleGranularity,
-    fetchedAt: new Date().toISOString(),
-  });
+    return res.status(200).json({
+      ok,
+      partial,
+      tipHeight: tipMeta.tipHeight,
+      tipTimestampMs: tipMeta.tipTimestampMs || Date.now(),
+      tipProvider: tipMeta.tipProvider,
+      candles: candleMeta.candles,
+      candleProvider: candleMeta.candleProvider,
+      candleGranularity: candleMeta.candleGranularity,
+      fetchedAt: new Date().toISOString(),
+    });
+  } catch (err) {
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(200).json({
+      ok: false,
+      partial: true,
+      tipHeight: null,
+      tipTimestampMs: Date.now(),
+      tipProvider: null,
+      candles: [],
+      candleProvider: null,
+      candleGranularity: null,
+      fetchedAt: new Date().toISOString(),
+      error: err?.message || 'Failed to fetch wolfy wave data',
+    });
+  }
 }

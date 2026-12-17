@@ -268,6 +268,49 @@ test('5. applyReconciledSpotRows and applyReconciledDualRows are pure, idempoten
   assert.equal(dualApply2.nextDualState.records.length, 1);
 });
 
+test('6. Bugfix regressions: single-digit timestamps, same-second BUY before SELL, and SELL_HIGH settledQty bonus', () => {
+  const sameSecCsv =
+    'Date(UTC),Pair,Side,Price,Executed,Amount,Fee\n' +
+    '2026-12-6 9:05:00,ADAUSDT,SELL,0.20,100,20.00,0.00\n' +
+    '2026-12-6 9:05:00,ADAUSDT,BUY,0.10,100,10.00,0.00\n';
+  const parsed = parseExchangeCsv(sameSecCsv);
+  assert.equal(parsed.parsedRows.length, 2);
+  assert.equal(parsed.parsedRows[0].timestampIso, '2026-12-06T09:05:00.000Z');
+
+  const emptyPort = {
+    ...normalizePortfolioStateForTest(),
+    positions: {
+      ...normalizePortfolioStateForTest().positions,
+      ADA: { held: 0, avgPrice: 0, target: null, note: '' },
+    },
+  };
+  const recon = reconcileCsvRows(parsed.parsedRows, { portfolio: emptyPort });
+  const applied = applyReconciledSpotRows(emptyPort, recon.items);
+  assert.equal(applied.appliedCount, 2);
+  assert.equal(applied.nextPortfolio.positions.ADA.held, 0);
+  assert.equal(applied.nextPortfolio.realizedPnlTotal, 10);
+
+  const shBonusRes = applyReconciledDualRows(createDefaultDualInvestState(), [
+    {
+      id: 'csv-dual-sh-exact-bonus',
+      kind: 'dual',
+      symbol: 'ETH',
+      side: 'SELL_HIGH',
+      strikePrice: 1850,
+      qty: 0.5,
+      settledQty: 0.5025,
+      principalUsd: 925,
+      aprPct: 95.4,
+      dateKey: '2026-12-10',
+      outcome: 'not_exercised',
+      selected: true,
+    },
+  ]);
+  assert.equal(shBonusRes.appliedCount, 1);
+  assert.equal(shBonusRes.nextDualState.records[0].earnedCoinQty, 0.0025);
+  assert.equal(shBonusRes.nextDualState.records[0].acquiredQty, 0.0025);
+});
+
 function normalizePortfolioStateForTest() {
   const base = createDefaultPortfolioState();
   return {

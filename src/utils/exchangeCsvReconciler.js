@@ -179,8 +179,13 @@ function parseTimestampToIsoAndDateKey(rawValue, { isUtcHeader = false, isSettle
 
   const hasExplicitTz = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(normalized);
   let candidate = normalized;
-  if (/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2})?$/.test(normalized)) {
-    candidate = normalized.replace(/\s+/, 'T') + (isUtcHeader ? 'Z' : '+08:00');
+  const ymdHmsMatch = /^(\d{4})-(\d{1,2})-(\d{1,2})[\sT]+(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(
+    normalized
+  );
+  if (ymdHmsMatch) {
+    const [, y, m, d, hh, mm, ss] = ymdHmsMatch;
+    const isoBody = `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}T${hh.padStart(2, '0')}:${mm}:${ss || '00'}`;
+    candidate = isoBody + (isUtcHeader ? 'Z' : '+08:00');
   } else if (!hasExplicitTz && isUtcHeader && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(normalized)) {
     candidate = `${normalized}Z`;
   }
@@ -1180,7 +1185,12 @@ export function applyReconciledSpotRows(portfolio, selectedItems = []) {
   const candidates = (Array.isArray(selectedItems) ? selectedItems : [])
     .filter((item) => item && item.kind === 'spot' && item.selected !== false)
     .slice()
-    .sort((a, b) => (Date.parse(a.timestampIso || '') || 0) - (Date.parse(b.timestampIso || '') || 0));
+    .sort((a, b) => {
+      const diff = (Date.parse(a.timestampIso || '') || 0) - (Date.parse(b.timestampIso || '') || 0);
+      if (diff !== 0) return diff;
+      if (a.side !== b.side) return a.side === 'BUY' ? -1 : 1;
+      return 0;
+    });
 
   let nextPositions = { ...(basePortfolio.positions || {}) };
   let nextTradeHistory = Array.isArray(basePortfolio.tradeHistory)
@@ -1433,8 +1443,11 @@ export function applyReconciledDualRows(dualState, selectedItems = []) {
         ? round8(Number(item.qty))
         : round8(principalUsd / strikePrice)
       : 0;
+    const rawSettledQty = Number(item.settledQty || 0);
     const shEarnedCoinQty = isSellHigh
-      ? round8(shCoinQty * (aprPct / 100) * (TENOR_DAYS / DAYS_PER_YEAR))
+      ? mappedOutcome === 'interest' && rawSettledQty > shCoinQty
+        ? round8(rawSettledQty - shCoinQty)
+        : round8(shCoinQty * (aprPct / 100) * (TENOR_DAYS / DAYS_PER_YEAR))
       : 0;
     const shProceedsUsd =
       isSellHigh && mappedOutcome === 'exercised'

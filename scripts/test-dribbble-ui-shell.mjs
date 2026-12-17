@@ -133,6 +133,56 @@ test('2. Vite SSR verifies App shell, DualTabWorkspace, OverviewTab, MarketStruc
     assert.ok(wealthHtml.includes('資產總覽 &amp; 再平衡'));
     assert.ok(wealthHtml.includes('止盈階梯 &amp; 交易流水'));
     assert.equal(wealthHtml.includes('NaN'), false);
+
+    // F) Privacy Mode & NaN price resilience across HeaderAndRadar, OverviewTab, WealthLedgerTab & AlphaLedgerTab
+    const [headerMod, alphaMod] = await Promise.all([
+      vite.ssrLoadModule('/src/components/HeaderAndRadar.jsx'),
+      vite.ssrLoadModule('/src/components/AlphaLedgerTab.jsx'),
+    ]);
+    const nanPrices = {
+      BTC: { price: NaN, change24h: NaN, source: 'ws' },
+      ETH: { price: undefined, change24h: undefined, source: 'ws' },
+    };
+    const headerNanHtml = renderToStaticMarkup(
+      React.createElement(headerMod.default, {
+        prices: nanPrices,
+        privacyMode: true,
+        currencyPrefs,
+        tabs: [{ id: 'overview', label: '總覽' }],
+        activeTab: 'overview',
+      })
+    );
+    assert.equal(headerNanHtml.includes('NaN'), false);
+
+    const overviewPrivHtml = renderToStaticMarkup(
+      React.createElement(overviewMod.default, {
+        prices,
+        privacyMode: true,
+        currencyPrefs,
+        onJumpToDual: () => {},
+      })
+    );
+    assert.ok(overviewPrivHtml.includes('•••••'));
+    assert.equal(overviewPrivHtml.includes('NaN'), false);
+
+    const wealthPrivHtml = renderToStaticMarkup(
+      React.createElement(wealthMod.default, {
+        prices,
+        privacyMode: true,
+        currencyPrefs,
+      })
+    );
+    assert.ok(wealthPrivHtml.includes('•••••'));
+    assert.equal(wealthPrivHtml.includes('NaN'), false);
+
+    const alphaPrivHtml = renderToStaticMarkup(
+      React.createElement(alphaMod.default, {
+        privacyMode: true,
+        currencyPrefs,
+      })
+    );
+    assert.ok(alphaPrivHtml.includes('•••••'));
+    assert.equal(alphaPrivHtml.includes('NaN'), false);
   } finally {
     if (prevStorage === undefined) {
       delete globalThis.localStorage;

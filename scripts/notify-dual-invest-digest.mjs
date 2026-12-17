@@ -12,6 +12,7 @@ import {
   normalizeDualInvestState,
 } from '../src/utils/dualInvestEngine.js';
 import { GIST_FILENAME } from '../src/utils/gistSync.js';
+import { normalizePortfolioState } from '../src/utils/portfolioStore.js';
 import { computeDualMarketSignals } from '../src/utils/taMetrics.js';
 import { dispatchMultiChannelPush } from './watch-binance-alpha-airdrops.mjs';
 
@@ -171,18 +172,32 @@ export async function fetchBinanceDualMarketData({
     const k1d = parseBinanceKlines(klines1dJson);
 
     const hasValidTicker = Number.isFinite(lastPrice) && lastPrice > 0;
+    const klineFallbackClose =
+      k1h[k1h.length - 1]?.close ??
+      k4h[k4h.length - 1]?.close ??
+      k1d[k1d.length - 1]?.close ??
+      null;
+    const hasLiveSpot = hasValidTicker || (Number.isFinite(klineFallbackClose) && klineFallbackClose > 0);
     const fallbackPrice = baselinePrices[sym].price;
     const spot = hasValidTicker
       ? lastPrice
-      : k1h.length > 0
-      ? k1h[k1h.length - 1].close
+      : hasLiveSpot
+      ? klineFallbackClose
       : fallbackPrice;
 
-    if (hasValidTicker || k1h.length > 0 || k4h.length > 0 || k1d.length > 0) {
+    let derivedChange24h = Number.isFinite(change24h) ? change24h : null;
+    if (derivedChange24h === null && k1h.length >= 25) {
+      const refClose = k1h[k1h.length - 25]?.close;
+      if (Number.isFinite(refClose) && refClose > 0) {
+        derivedChange24h = Number((((spot - refClose) / refClose) * 100).toFixed(2));
+      }
+    }
+
+    if (hasLiveSpot) {
       liveCount += 1;
       const tickerObj = {
         price: spot,
-        change24h: Number.isFinite(change24h) ? change24h : baselinePrices[sym].change24h,
+        change24h: derivedChange24h !== null ? derivedChange24h : baselinePrices[sym].change24h,
         ...(Number.isFinite(high24h) && high24h > 0 ? { high24h } : {}),
         ...(Number.isFinite(low24h) && low24h > 0 ? { low24h } : {}),
         source: 'binance_rest',
@@ -384,11 +399,15 @@ export async function fetchDigestGistLedger({
     const rawDual = parsed?.data?.cws_v17_dual_invest;
     const normalizedDual = rawDual ? normalizeDualInvestState(rawDual) : null;
     const hasPortfolio =
-      portData && typeof portData === 'object' && Number.isFinite(Number(portData.binanceAvailableUsdt));
+      portData &&
+      typeof portData === 'object' &&
+      portData.binanceAvailableUsdt !== null &&
+      portData.binanceAvailableUsdt !== '' &&
+      Number.isFinite(Number(portData.binanceAvailableUsdt));
     const allRecords = Array.isArray(normalizedDual?.records) ? normalizedDual.records : [];
     const openRecords = allRecords.filter((r) => r && r.outcome === 'open');
     return {
-      portfolio: hasPortfolio ? { ...PORTFOLIO_BASELINE, ...portData } : PORTFOLIO_BASELINE,
+      portfolio: hasPortfolio ? normalizePortfolioState(portData) : PORTFOLIO_BASELINE,
       openRecords,
       allRecords,
       ledgerSource: hasPortfolio || normalizedDual ? 'gist' : 'snapshot',

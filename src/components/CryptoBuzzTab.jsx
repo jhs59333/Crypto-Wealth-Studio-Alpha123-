@@ -44,20 +44,39 @@ const SENTIMENT_BADGE = {
 
 const EMPTY_BASELINE = rankCryptoBuzz({ discussions: [], cgTrendingCoins: [], cgCategories: [] });
 
+function isFiniteNum(val) {
+  if (val === null || val === undefined) return false;
+  if (typeof val === 'string' && val.trim() === '') return false;
+  return Number.isFinite(Number(val));
+}
+
 function fmtPct(val) {
+  if (!isFiniteNum(val)) return '—';
   const n = Number(val);
-  if (!Number.isFinite(val) || !Number.isFinite(n) || val === null) return '—';
   return `${n >= 0 ? '+' : ''}${n.toFixed(2)}%`;
 }
 
 function fmtCoinUsd(val) {
+  if (!isFiniteNum(val)) return '';
   const n = Number(val);
-  if (!Number.isFinite(val) || !Number.isFinite(n) || val === null || n <= 0) return '';
+  if (n <= 0) return '';
   if (n >= 1000) return `$${n.toLocaleString('en-US', { maximumFractionDigits: 0 })}`;
   if (n >= 1) return `$${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   if (n >= 0.01) return `$${n.toFixed(4)}`;
   return `$${n.toFixed(6)}`;
 }
+
+function isSafeHttpUrl(url) {
+  return /^https?:\/\//i.test(String(url || '').trim());
+}
+
+const KEYWORD_FILTER_SYNONYMS = {
+  'strategy(mstr)': ['strategy', 'microstrategy', 'strc', 'mstr'],
+  '現貨etf': ['現貨etf', 'etf', 'ibit', 'fbtc'],
+  '穩定幣': ['穩定幣', 'stablecoin', 'usdt', 'usdc', 'usde', 'pyusd', 'rlusd'],
+  '永續合約': ['永續合約', '永續', 'perp', 'perpetual', 'hyperliquid'],
+  '空投': ['空投', 'airdrop'],
+};
 
 export default function CryptoBuzzTab() {
   const [data, setData] = useState(() => readCryptoBuzzCache());
@@ -81,6 +100,7 @@ export default function CryptoBuzzTab() {
   dataRef.current = data;
   const inflightRef = useRef(0);
   const discussionsRef = useRef(null);
+  const scrollTimerRef = useRef(null);
 
   const fetchBuzz = useCallback(async (force = false) => {
     const cached = readCryptoBuzzCache();
@@ -102,20 +122,25 @@ export default function CryptoBuzzTab() {
       const json = await res.json();
       if (reqId !== inflightRef.current) return;
 
-      if (json && Array.isArray(json.hotNarratives) && json.hotNarratives.length > 0) {
+      if (json && json.ok && Array.isArray(json.hotNarratives) && json.hotNarratives.length > 0) {
         setData(json);
-        setIsCachedFallback(!json.ok);
-        if (json.ok) {
-          writeCryptoBuzzCache(json);
-        }
+        setIsCachedFallback(false);
+        writeCryptoBuzzCache(json);
+      } else if (json && Array.isArray(json.hotNarratives) && json.hotNarratives.length > 0 && !dataRef.current && !cached) {
+        setData(json);
+        setIsCachedFallback(true);
       } else {
         throw new Error(json?.error || '無法取得即時熱點資料');
       }
     } catch (err) {
       if (reqId !== inflightRef.current) return;
-      if (dataRef.current || cached) {
-        setData(dataRef.current || cached);
+      const fallback = dataRef.current || cached;
+      if (fallback) {
+        setData(fallback);
         setIsCachedFallback(true);
+        if (force) {
+          setErrorMsg(`即時同步失敗（${err?.message || '網路異常'}），暫維持快取數據`);
+        }
       } else {
         setErrorMsg(err?.message || '網路請求失敗，暫以離線基準賽道架構顯示');
       }
@@ -149,6 +174,9 @@ export default function CryptoBuzzTab() {
     }
     return () => {
       clearInterval(intervalId);
+      if (scrollTimerRef.current) {
+        clearTimeout(scrollTimerRef.current);
+      }
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', onVisibility);
       }
@@ -181,6 +209,7 @@ export default function CryptoBuzzTab() {
     const list = Array.isArray(activePayload.discussions) ? activePayload.discussions : [];
     const q = searchQuery.trim().toLowerCase();
     const kw = keywordFilter.replace(/^\$/, '').trim().toLowerCase();
+    const kwTerms = kw ? KEYWORD_FILTER_SYNONYMS[kw] || [kw] : [];
 
     return list.filter((item) => {
       if (selectedNarrativeId !== 'all' && !(item.narrativeIds || []).includes(selectedNarrativeId)) {
@@ -189,21 +218,36 @@ export default function CryptoBuzzTab() {
       if (sourceFilter !== 'all' && item.sourceType !== sourceFilter) {
         return false;
       }
-      if (kw) {
-        const hay = `${item.title} ${item.originalTitle} ${(item.tickers || []).join(' ')}`.toLowerCase();
-        if (!hay.includes(kw)) return false;
+      if (kwTerms.length > 0) {
+        const hay = `${item.title || ''} ${item.originalTitle || ''} ${item.excerpt || ''} ${item.analysis?.summary || ''} ${(item.tickers || []).join(' ')}`.toLowerCase();
+        if (!kwTerms.some((term) => hay.includes(term))) return false;
       }
       if (q) {
-        const hay = `${item.title} ${item.originalTitle} ${item.source} ${(item.tickers || []).join(' ')}`.toLowerCase();
+        const hay = `${item.title || ''} ${item.originalTitle || ''} ${item.excerpt || ''} ${item.analysis?.summary || ''} ${item.source || ''} ${item.author || ''} ${(item.tickers || []).join(' ')}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
   }, [activePayload.discussions, selectedNarrativeId, sourceFilter, keywordFilter, searchQuery]);
 
+  const hasActiveFilters = Boolean(
+    selectedNarrativeId !== 'all' || sourceFilter !== 'all' || keywordFilter || searchQuery.trim()
+  );
+
+  const resetAllFilters = useCallback(() => {
+    setSelectedNarrativeId('all');
+    setSourceFilter('all');
+    setKeywordFilter('');
+    setSearchQuery('');
+  }, []);
+
   const scrollToDiscussions = () => {
     if (typeof window === 'undefined') return;
-    setTimeout(() => {
+    if (scrollTimerRef.current) {
+      clearTimeout(scrollTimerRef.current);
+    }
+    scrollTimerRef.current = setTimeout(() => {
+      scrollTimerRef.current = null;
       discussionsRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
     }, 40);
   };
@@ -360,6 +404,14 @@ export default function CryptoBuzzTab() {
                 <X className="w-3 h-3" />
               </button>
             )}
+            <button
+              type="button"
+              onClick={resetAllFilters}
+              className="ml-auto text-[11px] font-semibold hover:underline"
+              style={{ color: 'var(--accent)' }}
+            >
+              重置篩選
+            </button>
           </div>
         )}
       </section>
@@ -419,7 +471,16 @@ export default function CryptoBuzzTab() {
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <span className="font-num font-semibold" style={{ color: chg === null ? 'var(--text-muted)' : chg >= 0 ? 'var(--positive)' : 'var(--negative)' }}>
+                  <span
+                    className="font-num font-semibold"
+                    style={{
+                      color: !isFiniteNum(chg)
+                        ? 'var(--text-muted)'
+                        : Number(chg) >= 0
+                        ? 'var(--positive)'
+                        : 'var(--negative)',
+                    }}
+                  >
                     24h {fmtPct(chg)}
                   </span>
                   <span style={{ color: 'var(--text-secondary)' }}>
@@ -451,10 +512,10 @@ export default function CryptoBuzzTab() {
                 title="點擊檢視相關討論"
               >
                 <span>{cat.name}</span>
-                {cat.change24hPct !== null && (
+                {isFiniteNum(cat.change24hPct) && (
                   <span
                     className="font-num font-bold"
-                    style={{ color: cat.change24hPct >= 0 ? 'var(--positive)' : 'var(--negative)' }}
+                    style={{ color: Number(cat.change24hPct) >= 0 ? 'var(--positive)' : 'var(--negative)' }}
                   >
                     {fmtPct(cat.change24hPct)}
                   </span>
@@ -530,12 +591,11 @@ export default function CryptoBuzzTab() {
                       <span
                         className="font-bold"
                         style={{
-                          color:
-                            nar.change24hPct === null
-                              ? 'var(--text-muted)'
-                              : nar.change24hPct >= 0
-                              ? 'var(--positive)'
-                              : 'var(--negative)',
+                          color: !isFiniteNum(nar.change24hPct)
+                            ? 'var(--text-muted)'
+                            : Number(nar.change24hPct) >= 0
+                            ? 'var(--positive)'
+                            : 'var(--negative)',
                         }}
                       >
                         {fmtPct(nar.change24hPct)}
@@ -653,12 +713,11 @@ export default function CryptoBuzzTab() {
                       <span
                         className="font-bold"
                         style={{
-                          color:
-                            coin.change24h === null
-                              ? 'var(--text-muted)'
-                              : coin.change24h >= 0
-                              ? 'var(--positive)'
-                              : 'var(--negative)',
+                          color: !isFiniteNum(coin.change24h)
+                            ? 'var(--text-muted)'
+                            : Number(coin.change24h) >= 0
+                            ? 'var(--positive)'
+                            : 'var(--negative)',
                         }}
                       >
                         {fmtPct(coin.change24h)}
@@ -719,8 +778,20 @@ export default function CryptoBuzzTab() {
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="搜尋幣種或話題..."
-                  className="cws-input rounded-xl pl-8 pr-3 py-1.5 text-xs w-44 sm:w-52"
+                  aria-label="搜尋幣種或話題"
+                  className="cws-input rounded-xl pl-8 pr-7 py-1.5 text-xs w-44 sm:w-52"
                 />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    aria-label="清除搜尋"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 opacity-70 hover:opacity-100"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
             </div>
           </div>
@@ -752,8 +823,18 @@ export default function CryptoBuzzTab() {
           )}
 
           {filteredDiscussions.length === 0 ? (
-            <div className="cws-card rounded-2xl p-6 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
-              目前篩選條件下尚無討論項目；可點選重置篩選或點擊「立即刷新」抓取最新B圈熱點。
+            <div className="cws-card rounded-2xl p-6 text-center space-y-2.5 text-xs" style={{ color: 'var(--text-muted)' }}>
+              <p>目前篩選條件下尚無討論項目；可點選重置篩選或點擊「立即刷新」抓取最新B圈熱點。</p>
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  onClick={resetAllFilters}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-semibold transition hover:opacity-90"
+                  style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
+                >
+                  重置篩選
+                </button>
+              )}
             </div>
           ) : (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
@@ -762,9 +843,14 @@ export default function CryptoBuzzTab() {
                 const primaryNar = narrativeMetaById[item.narrativeIds?.[0]]?.shortName || '綜合熱議';
                 const analysis = item.analysis || analyzeBuzzDiscussion(item);
                 const isExpanded = Boolean(expandedCardIds[item.id]);
+                const cleanExcerpt = String(item.excerpt || '').trim();
                 const canExpandExcerpt = Boolean(
-                  item.excerpt && item.excerpt.length > (analysis.summary || '').length + 25
+                  analysis.hasFullExcerpt &&
+                    cleanExcerpt &&
+                    cleanExcerpt !== String(item.title || '').trim() &&
+                    cleanExcerpt.length > (analysis.summary || '').length + 15
                 );
+                const safeUrl = isSafeHttpUrl(item.url) ? item.url : '';
                 return (
                   <div key={item.id} className="cws-card rounded-2xl p-4 flex flex-col justify-between gap-2.5">
                     <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
@@ -800,11 +886,11 @@ export default function CryptoBuzzTab() {
                     </div>
 
                     <div className="space-y-1">
-                      {item.url ? (
+                      {safeUrl ? (
                         <a
-                          href={item.url}
+                          href={safeUrl}
                           target="_blank"
-                          rel="noreferrer"
+                          rel="noopener noreferrer"
                           className="text-sm font-semibold leading-snug hover:underline inline-flex items-start gap-1"
                           style={{ color: 'var(--text-primary)' }}
                         >
@@ -959,11 +1045,11 @@ export default function CryptoBuzzTab() {
                             <MessageSquare className="w-3 h-3" /> {item.comments}
                           </span>
                         )}
-                        {item.url && (
+                        {safeUrl && (
                           <a
-                            href={item.url}
+                            href={safeUrl}
                             target="_blank"
-                            rel="noreferrer"
+                            rel="noopener noreferrer"
                             className="inline-flex items-center gap-0.5 font-sans font-semibold hover:underline"
                             style={{ color: 'var(--accent)' }}
                           >

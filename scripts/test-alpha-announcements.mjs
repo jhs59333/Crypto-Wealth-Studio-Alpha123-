@@ -16,6 +16,7 @@ import {
   formatAlphaAirdropNotification,
   normalizeAndFilterAnnouncements,
 } from '../src/utils/alphaAnnouncementCore.js';
+import alphaHandler from '../api/alpha-announcements.js';
 import { runDailyAlphaBrief, runWatchPass } from './watch-binance-alpha-airdrops.mjs';
 
 test('1. Classifier accurately identifies Alpha Airdrop / Box / TGE / Listing and rejects noise', () => {
@@ -461,4 +462,53 @@ test('6. Binance News v4 + Alpha Token Schedule upcoming preview, competition se
   );
   assert.equal(compOnlyForecast.statusCode, 'NO_AIRDROP_TODAY');
   assert.equal(compOnlyForecast.hasAirdropTodayOrUpcoming, false);
+});
+
+test('7. Alpha core sanitizes URLs, preserves dedup metadata, handles invalid timeoutMs, and API enforces headers', async () => {
+  const ts = Date.parse('2026-12-14T10:00:00Z');
+  const deduped = normalizeAndFilterAnnouncements(
+    [
+      {
+        source: 'Binance 官方 (128)',
+        sourceTier: 'official',
+        code: 'c1',
+        title: 'Binance Alpha Airdrop for Nova (NOVA) with 240 Alpha Points',
+        url: 'javascript:alert(1)',
+        publishedTs: ts,
+      },
+      {
+        source: 'Binance 官方 (48)',
+        sourceTier: 'official',
+        code: 'c2',
+        title: 'Binance Alpha Airdrop for Nova (NOVA) Update',
+        url: 'https://user:pass@evil.com/phish',
+        publishedTs: ts + 60000,
+      },
+    ],
+    { nowMs: ts + 120000 }
+  );
+  assert.equal(deduped.length, 1);
+  assert.equal(deduped[0].pointsThreshold, 240);
+  assert.equal(deduped[0].url, 'https://www.binance.com/en/support/announcement/detail/c2');
+
+  const res = await fetchBinanceAlphaAnnouncements({
+    fetchImpl: async () => ({ ok: false, status: 503, json: async () => ({}), text: async () => '' }),
+    timeoutMs: 'invalid',
+    nowMs: ts,
+  });
+  assert.equal(res.ok, false);
+
+  const headers = {};
+  let statusCode = 200;
+  const mockRes = {
+    setHeader(k, v) { headers[k.toLowerCase()] = v; },
+    status(c) { statusCode = c; return this; },
+    json() { return this; },
+    end() { return this; },
+  };
+  await alphaHandler({ method: 'POST', query: {} }, mockRes);
+  assert.equal(statusCode, 405);
+  assert.equal(headers['cache-control'], 'no-store');
+  assert.equal(headers['x-content-type-options'], 'nosniff');
+  assert.equal(headers['access-control-allow-origin'], '*');
 });

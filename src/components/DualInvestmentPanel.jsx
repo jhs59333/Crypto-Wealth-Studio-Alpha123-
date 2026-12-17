@@ -77,6 +77,7 @@ import {
   isBrowserNotificationSupported,
   isLivePriceSource,
   normalizeDualInvestState,
+  parseSettlementTimeMs,
   readDualInvestState,
   round2,
   settleDualInvestRecord,
@@ -99,6 +100,20 @@ const DUAL_DERIV_TTL_MS = 2 * 60 * 1000;
 function csvCell(val) {
   const s = String(val ?? '');
   return `"${s.replace(/"/g, '""')}"`;
+}
+
+function getRecord16hSettlementMeta(rec) {
+  const settleMs = parseSettlementTimeMs(rec?.settlementTime, rec?.dateKey);
+  if (!Number.isFinite(settleMs)) return null;
+  const dateStr = new Date(settleMs + CST_OFFSET_MS).toISOString().slice(0, 10);
+  const sym = String(rec?.symbol || '').toUpperCase();
+  if (!sym) return null;
+  return {
+    key: `${sym}:${dateStr}`,
+    symbol: sym,
+    date: dateStr,
+    settleMs,
+  };
 }
 
 export function DualInvestCountdownBadge() {
@@ -403,6 +418,11 @@ export default function DualInvestmentPanel({
   const twapInflightRef = useRef(new Set());
   const twapMapRef = useRef(twapMap);
   twapMapRef.current = twapMap;
+  const toastTimerRef = useRef(null);
+
+  useEffect(() => () => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+  }, []);
 
   const hasNowOverride = Number.isFinite(Number(nowMsOverride));
   const effectiveNowMs = hasNowOverride ? Number(nowMsOverride) : nowMs;
@@ -511,7 +531,8 @@ export default function DualInvestmentPanel({
 
   const showToast = (msg) => {
     setFeedbackToast(msg);
-    setTimeout(() => setFeedbackToast(''), 3800);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setFeedbackToast(''), 3800);
   };
 
   const slotInfo = useMemo(() => getDailySettlementSlot(effectiveNowMs), [effectiveNowMs]);
@@ -613,13 +634,9 @@ export default function DualInvestmentPanel({
     let active = true;
     const overdue = openRecords
       .map((rec) => {
-        const m = /^(\d{4}-\d{2}-\d{2})\s+16:00\s+CST/.exec(String(rec.settlementTime || ''));
-        if (!m) return null;
-        const [y, mo, d] = m[1].split('-').map(Number);
-        const endMs = Date.UTC(y, mo - 1, d, 16, 0, 0, 0) - CST_OFFSET_MS;
-        if (effectiveNowMs < endMs) return null;
-        const key = `${rec.symbol}:${m[1]}`;
-        return { key, symbol: rec.symbol, date: m[1] };
+        const meta = getRecord16hSettlementMeta(rec);
+        if (!meta || effectiveNowMs < meta.settleMs) return null;
+        return meta;
       })
       .filter(Boolean);
 
@@ -1147,7 +1164,11 @@ export default function DualInvestmentPanel({
     if (ticket.principalUsd > cashCap + 0.01) {
       showToast(
         isDeepEligible
-          ? `⛔ ${sym} 投入本金超出扣除進行中鎖倉與 $600 定投保護後可用餘額（上限 $${cashCap.toFixed(2)} U）`
+          ? privacyMode
+            ? `⛔ ${sym} 投入本金超出扣除進行中鎖倉與定投保護後可用餘額`
+            : `⛔ ${sym} 投入本金超出扣除進行中鎖倉與 $600 定投保護後可用餘額（上限 $${cashCap.toFixed(2)} U）`
+          : privacyMode
+          ? `⛔ ${sym} 非深水防線點位不可動用 50% 深水預備金（退守 ≤ ${formatPriceUsd(sym, deepTick)} 方可解鎖）`
           : `⛔ ${sym} 非深水防線點位不可動用 50% 深水預備金（上限 $${cashCap.toFixed(2)} U，退守 ≤ ${formatPriceUsd(sym, deepTick)} 方可解鎖）`
       );
       return;
@@ -1474,10 +1495,14 @@ export default function DualInvestmentPanel({
           ? Math.max(0, Number(cfg.customPrincipalUsd) || 0)
           : rec.principalUsd;
 
+      const parsedTarget = Number(cfg.targetPrice);
+      const hasValidTarget = Number.isFinite(parsedTarget) && parsedTarget > 0;
       let effTarget =
         cfg.tier === 'custom' && cfg.targetPrice !== '' && cfg.targetPrice !== undefined && cfg.targetPrice !== null
-          ? Number(cfg.targetPrice)
-          : Number(cfg.targetPrice) || rec.strikePrice || 0;
+          ? hasValidTarget
+            ? parsedTarget
+            : 0
+          : (hasValidTarget ? parsedTarget : 0) || rec.strikePrice || 0;
       if (effTarget <= 0 && cfg.tier !== 'custom' && spot > 0) {
         effTarget = ensureBuyLowStrike(spot * (sym === 'BTC' ? 0.978 : 0.968), spot, tickSize, sym);
       }
@@ -1569,6 +1594,10 @@ export default function DualInvestmentPanel({
 
   const handleOpenManualOrder = (sym) => {
     const d = coinManualData[sym];
+    if (!(d.spot > 0)) {
+      showToast(`無有效 ${sym} 現價，請等待行情連線後重試`);
+      return;
+    }
     if (d.principal < MIN_ORDER_USD || d.effTarget <= 0) {
       showToast(`${sym} 手動投入本金須 ≥ $${MIN_ORDER_USD} USDT 且買低目標價須大於 0`);
       return;
@@ -1585,7 +1614,9 @@ export default function DualInvestmentPanel({
     if (d.principal > maxCap + 0.01) {
       showToast(
         d.effTarget <= deepTick
-          ? `${sym} 手動金額超出扣除鎖倉與 $600 定投保護後之上限`
+          ? `${sym} 手動金額超出扣除鎖倉與定投保護後之上限`
+          : privacyMode
+          ? `${sym} 非深水防線點位不可動用 50% 深水預備金（退守 <= $${deepTick.toLocaleString('en-US')} 方可解鎖）`
           : `${sym} 非深水防線點位不可動用 50% 深水預備金（上限 $${maxCap.toFixed(2)} U，退守 <= $${deepTick.toLocaleString('en-US')} 方可解鎖）`
       );
       return;
@@ -1695,15 +1726,14 @@ export default function DualInvestmentPanel({
   const batchTwapCandidates = useMemo(() => {
     return openRecords
       .map((rec) => {
-        const m = /^(\d{4}-\d{2}-\d{2})\s+16:00\s+CST/.exec(String(rec.settlementTime || ''));
-        if (!m) return null;
-        const twapKey = `${rec.symbol}:${m[1]}`;
-        const verdict = evaluateTwapSettlement(rec, twapMap[twapKey]);
+        const meta = getRecord16hSettlementMeta(rec);
+        if (!meta || effectiveNowMs < meta.settleMs) return null;
+        const verdict = evaluateTwapSettlement(rec, twapMap[meta.key]);
         if (!verdict || !verdict.suggestedOutcome) return null;
         return { rec, verdict };
       })
       .filter(Boolean);
-  }, [openRecords, twapMap]);
+  }, [openRecords, twapMap, effectiveNowMs]);
 
   const handleBatchSettleTwap = () => {
     if (batchTwapCandidates.length === 0) return;
@@ -2789,7 +2819,7 @@ export default function DualInvestmentPanel({
                                 目標高賣價 (${rec.tickSize} 倍數)
                               </label>
                               <input
-                                type="number"
+                                type={privacyMode ? 'password' : 'number'}
                                 min="0"
                                 step={rec.tickSize}
                                 value={customSh.strikePrice !== '' ? customSh.strikePrice : String(effShStrike || '')}
@@ -3167,10 +3197,8 @@ export default function DualInvestmentPanel({
                     ? ((rec.targetPrice - liveSpot) / rec.targetPrice) * 100
                     : ((liveSpot - rec.targetPrice) / rec.targetPrice) * 100
                   : null;
-              const settleMatch = /^(\d{4}-\d{2}-\d{2})\s+16:00\s+CST/.exec(
-                String(rec.settlementTime || '')
-              );
-              const twapKey = settleMatch ? `${rec.symbol}:${settleMatch[1]}` : '';
+              const settleMeta = getRecord16hSettlementMeta(rec);
+              const twapKey = settleMeta ? settleMeta.key : '';
               const twapVerdict = isOpen && twapKey ? evaluateTwapSettlement(rec, twapMap[twapKey]) : null;
 
               return (
@@ -3248,7 +3276,7 @@ export default function DualInvestmentPanel({
                         <span>本金 {fmtMoney(rec.principalUsd)}</span>
                       )}
                       <span>{isSellHigh ? '目標高賣' : '目標買低'} {formatPriceUsd(rec.symbol, rec.targetPrice)}</span>
-                      <span>APR {Number(rec.aprPct).toFixed(1)}%</span>
+                      <span>APR {Number.isFinite(Number(rec.aprPct)) ? Number(rec.aprPct).toFixed(1) : '0.0'}%</span>
                       {isOpen && (
                         <span style={{ color: 'var(--positive)' }}>
                           預估{rec.migratedFrom8h ? ' 8H ' : ' 1D '}息 +{fmtMoney(rec.earnedInterestUsd, { decimals: 2 })}

@@ -132,3 +132,53 @@ test('4. runWealthLoopPush dispatches formatted Wealth Loop digest to Telegram B
   assert.ok(tgCall.body.text.includes('🔄 Wealth Loop'));
   assert.ok(tgCall.body.text.includes('Zero Audit'));
 });
+
+test('5. runWealthLoopPush returns ok=false on delivery failure and normalizes Gist ledger safely', async () => {
+  const mockFetch = async (url) => {
+    const u = String(url);
+    if (u.includes('api.telegram.org')) {
+      return { ok: false, status: 500, async json() { return { ok: false }; } };
+    }
+    if (u.includes('api.github.com/gists/gist-123')) {
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return {
+            files: {
+              'cws_v17_cloud_sync.json': {
+                content: JSON.stringify({
+                  data: {
+                    cws_v17_portfolio_state: {
+                      binanceAvailableUsdt: 1888.5,
+                      positions: { BTC: { held: 0.02, avgPrice: 55000 } },
+                    },
+                  },
+                }),
+              },
+            },
+          };
+        },
+      };
+    }
+    return { ok: false, status: 503, async json() { return {}; } };
+  };
+
+  const res = await runWealthLoopPush({
+    dryRun: false,
+    skipNetwork: false,
+    nowMs: Date.parse('2026-12-13T16:00:00+08:00'),
+    fetchImpl: mockFetch,
+    env: {
+      TELEGRAM_BOT_TOKEN: '123456:TEST_TOKEN',
+      TELEGRAM_CHAT_ID: '99887766',
+      CWS_GIST_TOKEN: 'ghp_test',
+      CWS_GIST_ID: 'gist-123',
+    },
+  });
+
+  assert.equal(res.ok, false, 'runWealthLoopPush must return ok=false when Telegram push fails');
+  assert.equal(res.ledgerSource, 'gist');
+  assert.equal(res.zeroAudit.liveCash, 1888.5);
+  assert.ok(res.message.body.includes('1,888.50 U'));
+});

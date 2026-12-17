@@ -92,6 +92,11 @@ function maskText(privacyMode, text, placeholder = '•••••') {
   return privacyMode ? placeholder : text;
 }
 
+function safeNonNeg(val) {
+  const n = Number(val);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
 function formatQty(qty, symbol) {
   const val = Number(qty || 0);
   if (!Number.isFinite(val) || val === 0) return '0';
@@ -788,6 +793,7 @@ export default function WealthLedgerTab({
       const nextAlloc = { ...DEFAULT_TARGET_ALLOCATION, ...(nextP.targetAllocation || {}) };
       lastAllocJsonRef.current = JSON.stringify(nextAlloc);
       setAllocDraft(nextAlloc);
+      lastTpJsonRef.current = JSON.stringify(nextP.takeProfitPlans || {});
       const nextTp = nextP.takeProfitPlans?.[tpSymbolRef.current];
       setTpDraft(Array.isArray(nextTp) ? nextTp : []);
       setAlphaAccounts(readAlphaAccounts());
@@ -999,8 +1005,8 @@ export default function WealthLedgerTab({
     let highestTarget = 0;
 
     const rows = tpDraft.map((tr) => {
-      const targetPrice = Math.max(0, Number(tr.targetPrice || 0));
-      const sellPct = Math.max(0, Number(tr.sellPct || 0));
+      const targetPrice = safeNonNeg(tr.targetPrice);
+      const sellPct = safeNonNeg(tr.sellPct);
       const sellQty = held * (sellPct / 100);
       const cashOutUsd = sellQty * targetPrice;
       const profitUsd = avgPrice > 0 ? sellQty * (targetPrice - avgPrice) : 0;
@@ -1050,7 +1056,7 @@ export default function WealthLedgerTab({
   // Section 4: Target Allocation Rebalance
   const allocTotalDraftPct = useMemo(
     () =>
-      COINS_CONFIG.reduce((sum, c) => sum + Math.max(0, Number(allocDraft[c.symbol] || 0)), 0),
+      COINS_CONFIG.reduce((sum, c) => sum + safeNonNeg(allocDraft[c.symbol]), 0),
     [allocDraft]
   );
 
@@ -1061,7 +1067,7 @@ export default function WealthLedgerTab({
       const info = wealthMetrics.perCoin[sym];
       const actualUsd = info.valueUsd;
       const actualPct = totalSpot > 0 ? (actualUsd / totalSpot) * 100 : 0;
-      const targetPct = Math.max(0, Number(allocDraft[sym] ?? DEFAULT_TARGET_ALLOCATION[sym] ?? 0));
+      const targetPct = safeNonNeg(allocDraft[sym] ?? DEFAULT_TARGET_ALLOCATION[sym] ?? 0);
       const targetUsd = totalSpot * (targetPct / 100);
       const deltaUsd = targetUsd - actualUsd;
       const deltaQty = info.price > 0 ? Math.abs(deltaUsd) / info.price : 0;
@@ -1290,11 +1296,13 @@ export default function WealthLedgerTab({
       })
     );
     setSellForm((prev) => ({ ...prev, qty: '', note: '' }));
-    setSellFeedback(`已入帳賣出 ${formatQty(sellActualQty, sellForm.symbol)} ${sellForm.symbol}，可用 USDT 已自動入帳。`);
+    setSellFeedback(
+      `已入帳賣出 ${privacyMode ? '•••••' : formatQty(sellActualQty, sellForm.symbol)} ${sellForm.symbol}，可用 USDT 已自動入帳。`
+    );
     setTimeout(() => setSellFeedback(''), 3500);
   };
 
-  const cashAmountNum = Math.max(0, Number(cashForm.amountUsd || 0));
+  const cashAmountNum = safeNonNeg(cashForm.amountUsd);
   const currentExchangeCash =
     cashForm.exchange === 'okx' ? wealthMetrics.okxCash : wealthMetrics.binanceCash;
   const nextExchangeCashPreview =

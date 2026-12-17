@@ -190,8 +190,17 @@ function getRsiBadge(rsi) {
   };
 }
 
+function isBlankOrBool(val) {
+  return (
+    val === null ||
+    val === undefined ||
+    typeof val === 'boolean' ||
+    (typeof val === 'string' && val.trim() === '')
+  );
+}
+
 function formatFlowM(val) {
-  if (val === null || val === undefined || !Number.isFinite(Number(val))) return '待公布';
+  if (isBlankOrBool(val) || !Number.isFinite(Number(val))) return '待公布';
   const n = Number(val);
   if (n === 0) return '$0.0M';
   const sign = n > 0 ? '+' : '-';
@@ -199,7 +208,7 @@ function formatFlowM(val) {
 }
 
 function flowColor(val) {
-  if (val === null || val === undefined || !Number.isFinite(Number(val))) return 'var(--text-muted)';
+  if (isBlankOrBool(val) || !Number.isFinite(Number(val))) return 'var(--text-muted)';
   const n = Number(val);
   if (n > 0) return 'var(--positive)';
   if (n < 0) return 'var(--negative)';
@@ -285,7 +294,17 @@ export default function MarketStructureTab({
   pricesRef.current = prices;
   const klinesByBarRef = useRef(klinesByBar);
   klinesByBarRef.current = klinesByBar;
+  const barRef = useRef(bar);
+  barRef.current = bar;
+  const mountedRef = useRef(true);
   const klinesInflightRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   // Sync portfolio & cloud events
   useEffect(() => {
@@ -421,17 +440,21 @@ export default function MarketStructureTab({
         coins: mergedCoins,
       };
       writeKlinesCacheEntry(targetBar, entry);
-      setKlinesByBar((prev) => ({ ...prev, [targetBar]: entry }));
+      if (mountedRef.current) {
+        setKlinesByBar((prev) => ({ ...prev, [targetBar]: entry }));
+      }
       return entry;
     } catch {
-      setKlinesErrorByBar((prev) => ({
-        ...prev,
-        [targetBar]: '暫無即時 K 線數據（請確認網路連線或稍後重試）',
-      }));
+      if (mountedRef.current) {
+        setKlinesErrorByBar((prev) => ({
+          ...prev,
+          [targetBar]: '暫無即時 K 線數據（請確認網路連線或稍後重試）',
+        }));
+      }
       return null;
     } finally {
       klinesInflightRef.current = Math.max(0, klinesInflightRef.current - 1);
-      if (klinesInflightRef.current === 0) {
+      if (klinesInflightRef.current === 0 && mountedRef.current) {
         setKlinesLoading(false);
       }
     }
@@ -547,12 +570,14 @@ export default function MarketStructureTab({
     }
 
     if (payload && (payload.fearGreed || payload.stablecoins || payload.anchors || payload.etfFlows)) {
-      setLiveMacro(payload);
       localStorage.setItem(MACRO_CACHE_TIME_KEY, String(nowMs));
       localStorage.setItem(MACRO_CACHE_DATA_KEY, JSON.stringify(payload));
-      setMacroSyncMeta({ status: 'live-synced', timeLabel: fmtTimeClock(nowMs) });
+      if (mountedRef.current) {
+        setLiveMacro(payload);
+        setMacroSyncMeta({ status: 'live-synced', timeLabel: fmtTimeClock(nowMs) });
+      }
       broadcastMacroLiveUpdated(payload);
-    } else {
+    } else if (mountedRef.current) {
       setLiveMacro((prev) => prev || null);
       setMacroSyncMeta((prev) =>
         prev?.status === 'live-synced' || prev?.status === 'cached-hourly'
@@ -589,12 +614,12 @@ export default function MarketStructureTab({
     }, MACRO_REFRESH_MS);
     const onVisible = () => {
       if (isPageVisible()) {
-        fetchKlines(bar, false);
+        fetchKlines(barRef.current, false);
         fetchLiveMacro(false);
       }
     };
     const onForceSync = () => {
-      fetchKlines(bar, true);
+      fetchKlines(barRef.current, true);
       fetchLiveMacro(true);
     };
     document.addEventListener('visibilitychange', onVisible);
@@ -604,7 +629,7 @@ export default function MarketStructureTab({
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener(FORCE_REALTIME_SYNC_EVENT, onForceSync);
     };
-  }, [bar, fetchKlines, fetchLiveMacro]);
+  }, [fetchKlines, fetchLiveMacro]);
 
   // Reset hover index when symbol or timeframe changes
   useEffect(() => {
@@ -1396,9 +1421,10 @@ export default function MarketStructureTab({
             className="w-full h-auto select-none touch-none"
             onMouseLeave={() => setHoverIdx(null)}
             onMouseMove={(e) => {
-              if (!activeCandles.length) return;
+              if (!activeCandles.length || !Number.isFinite(e.clientX) || chartGeom.plotW <= 0) return;
               const rect = e.currentTarget.getBoundingClientRect();
-              const relX = ((e.clientX - rect.left) / Math.max(1, rect.width)) * chartGeom.W;
+              if (!rect.width) return;
+              const relX = ((e.clientX - rect.left) / rect.width) * chartGeom.W;
               const clamped = Math.max(
                 chartGeom.PAD.left,
                 Math.min(chartGeom.PAD.left + chartGeom.plotW, relX)
@@ -1407,13 +1433,14 @@ export default function MarketStructureTab({
                 activeCandles.length - 1,
                 Math.max(0, Math.floor(((clamped - chartGeom.PAD.left) / chartGeom.plotW) * activeCandles.length))
               );
-              setHoverIdx(idx);
+              if (Number.isInteger(idx)) setHoverIdx(idx);
             }}
             onTouchMove={(e) => {
               const touch = e.touches?.[0];
-              if (!touch || !activeCandles.length) return;
+              if (!touch || !activeCandles.length || !Number.isFinite(touch.clientX) || chartGeom.plotW <= 0) return;
               const rect = e.currentTarget.getBoundingClientRect();
-              const relX = ((touch.clientX - rect.left) / Math.max(1, rect.width)) * chartGeom.W;
+              if (!rect.width) return;
+              const relX = ((touch.clientX - rect.left) / rect.width) * chartGeom.W;
               const clamped = Math.max(
                 chartGeom.PAD.left,
                 Math.min(chartGeom.PAD.left + chartGeom.plotW, relX)
@@ -1422,7 +1449,7 @@ export default function MarketStructureTab({
                 activeCandles.length - 1,
                 Math.max(0, Math.floor(((clamped - chartGeom.PAD.left) / chartGeom.plotW) * activeCandles.length))
               );
-              setHoverIdx(idx);
+              if (Number.isInteger(idx)) setHoverIdx(idx);
             }}
           >
             <defs>
@@ -1991,11 +2018,13 @@ export default function MarketStructureTab({
                   {usdtSupplyText}
                 </span>
               </div>
-              {liveMacro?.stablecoins?.usdcB !== null && liveMacro?.stablecoins?.usdcB !== undefined && (
+              {liveMacro?.stablecoins?.usdcB !== null &&
+                liveMacro?.stablecoins?.usdcB !== undefined &&
+                Number.isFinite(Number(liveMacro.stablecoins.usdcB)) && (
                 <div className="flex justify-between gap-2">
                   <span style={{ color: 'var(--text-muted)' }}>USDC 流通市值</span>
                   <span className="font-num font-bold" style={{ color: 'var(--info)' }}>
-                    ${liveMacro.stablecoins.usdcB.toFixed(2)}B
+                    ${Number(liveMacro.stablecoins.usdcB).toFixed(2)}B
                   </span>
                 </div>
               )}

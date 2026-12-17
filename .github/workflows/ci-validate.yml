@@ -38,6 +38,9 @@ jobs:
           node --test scripts/test-us-debt-chart.mjs
           node --test scripts/test-realtime-sync.mjs
           node --test scripts/test-chunk-retry.mjs
+          node --test scripts/test-crypto-buzz.mjs
+          node --test scripts/test-dribbble-ui-shell.mjs
+          node --test scripts/test-dual-trend-boost.mjs
           node --test scripts/test-swarm-audit-fixes.mjs
           node scripts/notify-dual-invest-digest.mjs --dry-run --test
           node scripts/notify-wealth-loop.mjs --dry-run --test

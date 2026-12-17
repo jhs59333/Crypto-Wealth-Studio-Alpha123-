@@ -355,6 +355,14 @@ export default function WolfyWaveTab({ prices, privacyMode }) {
   const btcAvgCost = Number(portfolio?.positions?.BTC?.avgPrice || 0);
 
   const refreshInflightRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const refreshLive = useCallback(async (force = false) => {
     if (refreshInflightRef.current && !force) return;
@@ -371,87 +379,96 @@ export default function WolfyWaveTab({ prices, privacyMode }) {
     );
 
     if (!force && tipFresh && candlesFresh) {
-      setLiveData(cached);
+      if (mountedRef.current) setLiveData(cached);
       return;
     }
 
     refreshInflightRef.current = true;
-    setLoading(true);
-    let nextTipHeight = cached?.tipHeight || null;
-    let nextTipTsMs = cached?.tipTimestampMs || Date.now();
-    let nextTipProvider = cached?.tipProvider || null;
-    let nextTipFetchedMs = cached?.tipFetchedMs || 0;
-
-    let nextCandles = Array.isArray(cached?.candles) ? cached.candles : [];
-    let nextCandleProvider = cached?.candleProvider || null;
-    let nextCandleGranularity = cached?.candleGranularity || null;
-    let nextCandlesFetchedMs = cached?.candlesFetchedMs || 0;
-
+    if (mountedRef.current) setLoading(true);
     try {
-      const res = await fetch(`/api/wolfy-wave-live${force ? '?force=1' : ''}`, {
-        signal: AbortSignal.timeout(7500),
-      });
-      const ct = res.headers.get('content-type') || '';
-      if (res.ok && ct.includes('application/json')) {
-        const json = await res.json();
-        const apiNow = Date.now();
-        if (Number(json?.tipHeight) > 0) {
-          nextTipHeight = Math.floor(Number(json.tipHeight));
-          nextTipTsMs = Number(json.tipTimestampMs) || apiNow;
-          nextTipProvider = json.tipProvider || 'API';
-          nextTipFetchedMs = apiNow;
-        }
-        if (Array.isArray(json?.candles) && json.candles.length >= 20) {
-          nextCandles = json.candles;
-          nextCandleProvider = json.candleProvider || 'API';
-          nextCandleGranularity = json.candleGranularity || null;
-          nextCandlesFetchedMs = apiNow;
-        }
-      }
-    } catch {
-      // fallback to direct browser endpoints
-    }
+      let nextTipHeight = cached?.tipHeight || null;
+      let nextTipTsMs = cached?.tipTimestampMs || Date.now();
+      let nextTipProvider = cached?.tipProvider || null;
+      let nextTipFetchedMs = cached?.tipFetchedMs || 0;
 
-    const needTip = !(nextTipHeight > 0) || (force && nextTipFetchedMs < now);
-    const needCandles =
-      !(nextCandles.length >= 20) || (nextCandlesFetchedMs < now && (force || !candlesFresh));
-    if (needTip || needCandles) {
-      const fb = await fetchDirectBrowserFallback({ needTip, needCandles });
-      const fbNow = Date.now();
-      if (needTip && fb.tipHeight > 0) {
-        nextTipHeight = fb.tipHeight;
-        nextTipTsMs = fb.tipTimestampMs || fbNow;
-        nextTipProvider = fb.tipProvider || 'Direct';
-        nextTipFetchedMs = fbNow;
-      }
-      if (needCandles && Array.isArray(fb.candles) && fb.candles.length >= 20) {
-        nextCandles = fb.candles;
-        nextCandleProvider = fb.candleProvider || 'Direct';
-        nextCandleGranularity = fb.candleGranularity || null;
-        nextCandlesFetchedMs = fbNow;
-      }
-    }
+      let nextCandles = Array.isArray(cached?.candles) ? cached.candles : [];
+      let nextCandleProvider = cached?.candleProvider || null;
+      let nextCandleGranularity = cached?.candleGranularity || null;
+      let nextCandlesFetchedMs = cached?.candlesFetchedMs || 0;
 
-    setLiveData((prev) => {
-      const prevTip = Number(prev?.tipHeight || 0);
-      const mergedTip = Math.max(prevTip, Number(nextTipHeight || 0)) || null;
-      const keepPrevTipMeta = prevTip > Number(nextTipHeight || 0) && prev?.tipProvider;
-      const updated = {
-        version: WOLFY_CACHE_VERSION,
-        tipHeight: mergedTip,
-        tipTimestampMs: keepPrevTipMeta ? prev.tipTimestampMs : nextTipTsMs,
-        tipProvider: keepPrevTipMeta ? prev.tipProvider : nextTipProvider,
-        tipFetchedMs: keepPrevTipMeta ? prev.tipFetchedMs : nextTipFetchedMs,
-        candles: nextCandles,
-        candleProvider: nextCandleProvider,
-        candleGranularity: nextCandleGranularity,
-        candlesFetchedMs: nextCandlesFetchedMs,
+      try {
+        const res = await fetch(`/api/wolfy-wave-live${force ? '?force=1' : ''}`, {
+          signal: AbortSignal.timeout(7500),
+        });
+        const ct = res.headers.get('content-type') || '';
+        if (res.ok && ct.includes('application/json')) {
+          const json = await res.json();
+          const apiNow = Date.now();
+          if (Number(json?.tipHeight) > 0) {
+            nextTipHeight = Math.floor(Number(json.tipHeight));
+            nextTipTsMs = Number(json.tipTimestampMs) || apiNow;
+            nextTipProvider = json.tipProvider || 'API';
+            nextTipFetchedMs = apiNow;
+          }
+          if (Array.isArray(json?.candles) && json.candles.length >= 20) {
+            nextCandles = json.candles;
+            nextCandleProvider = json.candleProvider || 'API';
+            nextCandleGranularity = json.candleGranularity || null;
+            nextCandlesFetchedMs = apiNow;
+          }
+        }
+      } catch {
+        // fallback to direct browser endpoints
+      }
+
+      const needTip = !(nextTipHeight > 0) || (force && nextTipFetchedMs < now);
+      const needCandles =
+        !(nextCandles.length >= 20) || (nextCandlesFetchedMs < now && (force || !candlesFresh));
+      if (needTip || needCandles) {
+        const fb = await fetchDirectBrowserFallback({ needTip, needCandles });
+        const fbNow = Date.now();
+        if (needTip && fb.tipHeight > 0) {
+          nextTipHeight = fb.tipHeight;
+          nextTipTsMs = fb.tipTimestampMs || fbNow;
+          nextTipProvider = fb.tipProvider || 'Direct';
+          nextTipFetchedMs = fbNow;
+        }
+        if (needCandles && Array.isArray(fb.candles) && fb.candles.length >= 20) {
+          nextCandles = fb.candles;
+          nextCandleProvider = fb.candleProvider || 'Direct';
+          nextCandleGranularity = fb.candleGranularity || null;
+          nextCandlesFetchedMs = fbNow;
+        }
+      }
+
+      const applyCached = (prev) => {
+        const prevTip = Number(prev?.tipHeight || 0);
+        const mergedTip = Math.max(prevTip, Number(nextTipHeight || 0)) || null;
+        const keepPrevTipMeta = prevTip > Number(nextTipHeight || 0) && prev?.tipProvider;
+        const updated = {
+          version: WOLFY_CACHE_VERSION,
+          tipHeight: mergedTip,
+          tipTimestampMs: keepPrevTipMeta ? prev.tipTimestampMs : nextTipTsMs,
+          tipProvider: keepPrevTipMeta ? prev.tipProvider : nextTipProvider,
+          tipFetchedMs: keepPrevTipMeta ? prev.tipFetchedMs : nextTipFetchedMs,
+          candles: nextCandles,
+          candleProvider: nextCandleProvider,
+          candleGranularity: nextCandleGranularity,
+          candlesFetchedMs: nextCandlesFetchedMs,
+        };
+        writeWolfyCache(updated);
+        return updated;
       };
-      writeWolfyCache(updated);
-      return updated;
-    });
-    refreshInflightRef.current = false;
-    setLoading(false);
+
+      if (mountedRef.current) {
+        setLiveData(applyCached);
+      } else {
+        applyCached(cached);
+      }
+    } finally {
+      refreshInflightRef.current = false;
+      if (mountedRef.current) setLoading(false);
+    }
   }, []);
 
   useEffect(() => {
@@ -549,7 +566,14 @@ export default function WolfyWaveTab({ prices, privacyMode }) {
       closed = true;
       if (retryTimer) clearTimeout(retryTimer);
       try {
-        if (ws && ws.readyState < 2) ws.close();
+        if (ws) {
+          ws.onopen = null;
+          ws.onmessage = null;
+          ws.onerror = null;
+          ws.onclose = null;
+          if (ws.readyState < 2) ws.close();
+          ws = null;
+        }
       } catch {
         // ignore
       }
@@ -652,8 +676,8 @@ export default function WolfyWaveTab({ prices, privacyMode }) {
     let minP = Infinity;
     let maxP = -Infinity;
     for (const p of visPrices) {
-      if (p.low < minP) minP = p.low;
-      if (p.high > maxP) maxP = p.high;
+      if (Number.isFinite(p.low) && p.low > 0 && p.low < minP) minP = p.low;
+      if (Number.isFinite(p.high) && p.high > 0 && p.high > maxP) maxP = p.high;
     }
     if (!privacyMode && showAvgCost && btcAvgCost > 0 && rangeId !== 'c1' && rangeId !== 'c2') {
       minP = Math.min(minP, btcAvgCost);

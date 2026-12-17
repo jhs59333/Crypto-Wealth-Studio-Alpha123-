@@ -41,9 +41,15 @@ function parseCliArgs(argv) {
       const n = Number(argv[i + 1]);
       if (Number.isFinite(n) && n >= 15) args.intervalSec = Math.round(n);
       i += 1;
+    } else if (a.startsWith('--interval=')) {
+      const n = Number(a.slice('--interval='.length).trim());
+      if (Number.isFinite(n) && n >= 15) args.intervalSec = Math.round(n);
     } else if (a === '--state' && argv[i + 1]) {
       args.statePath = argv[i + 1];
       i += 1;
+    } else if (a.startsWith('--state=')) {
+      const val = a.slice('--state='.length).trim();
+      if (val) args.statePath = val;
     }
   }
   return args;
@@ -79,14 +85,14 @@ export async function writeWatcherState(stateFile, nextState) {
 
 function buildWebhookBody(hostname, title, body, url) {
   if (hostname === 'api.telegram.org') {
-    return { text: `${title}\n${body}`, disable_web_page_preview: false };
+    return { text: `${title}\n${body}`.slice(0, 4096), disable_web_page_preview: false };
   }
   if (hostname === 'api.day.app') {
     return { title, body, ...(url ? { url } : {}), group: 'BinanceAlpha' };
   }
   return {
-    content: `**${title}**\n${body}`,
-    text: `${title} - ${body}`,
+    content: `**${title}**\n${body}`.slice(0, 2000),
+    text: `${title} - ${body}`.slice(0, 2000),
   };
 }
 
@@ -132,39 +138,53 @@ export async function dispatchMultiChannelPush(
     deliveries.push({ channel: 'windows-toast', ok: true });
   }
 
+  let sentWebhookUrl = '';
+  let sentTelegramToken = '';
   const webhookUrl = String(env.ALPHA_WEBHOOK_URL || '').trim();
   if (webhookUrl) {
     const check = validateAllowedWebhookUrl(webhookUrl);
     if (!check.ok) {
       deliveries.push({ channel: 'webhook', ok: false, error: check.error });
-    } else if (dryRun) {
-      deliveries.push({ channel: `webhook(${check.hostname})`, ok: true, dryRun: true });
     } else {
-      try {
-        const res = await fetchImpl(check.url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(buildWebhookBody(check.hostname, title, body, url)),
-          signal: AbortSignal.timeout(6000),
-        });
-        deliveries.push({
-          channel: `webhook(${check.hostname})`,
-          ok: res.ok,
-          status: res.status,
-        });
-      } catch (err) {
-        deliveries.push({
-          channel: `webhook(${check.hostname})`,
-          ok: false,
-          error: err?.message || 'request failed',
-        });
+      sentWebhookUrl = check.url;
+      if (check.hostname === 'api.telegram.org') {
+        const m = check.url.match(/\/bot([^/]+)/i);
+        if (m) sentTelegramToken = m[1];
+      }
+      if (dryRun) {
+        deliveries.push({ channel: `webhook(${check.hostname})`, ok: true, dryRun: true });
+      } else {
+        try {
+          const res = await fetchImpl(check.url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(buildWebhookBody(check.hostname, title, body, url)),
+            signal: AbortSignal.timeout(6000),
+          });
+          deliveries.push({
+            channel: `webhook(${check.hostname})`,
+            ok: res.ok,
+            status: res.status,
+          });
+        } catch (err) {
+          deliveries.push({
+            channel: `webhook(${check.hostname})`,
+            ok: false,
+            error: err?.message || 'request failed',
+          });
+        }
       }
     }
   }
 
-  const tgToken = String(env.TELEGRAM_BOT_TOKEN || '').trim();
+  const rawTgToken = String(env.TELEGRAM_BOT_TOKEN || '').trim();
+  const tgToken = rawTgToken.replace(/^bot(?=\d+:)/i, '');
   const tgChatId = String(env.TELEGRAM_CHAT_ID || '').trim();
-  if (tgToken && tgChatId) {
+  if (tgToken && !tgChatId) {
+    deliveries.push({ channel: 'telegram', ok: false, error: 'Missing TELEGRAM_CHAT_ID' });
+  } else if (!tgToken && tgChatId) {
+    deliveries.push({ channel: 'telegram', ok: false, error: 'Missing TELEGRAM_BOT_TOKEN' });
+  } else if (tgToken && tgChatId && tgToken !== sentTelegramToken) {
     if (dryRun) {
       deliveries.push({ channel: 'telegram', ok: true, dryRun: true });
     } else {
@@ -174,7 +194,7 @@ export async function dispatchMultiChannelPush(
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             chat_id: tgChatId,
-            text: `${title}\n${body}`,
+            text: `${title}\n${body}`.slice(0, 4096),
             disable_web_page_preview: false,
           }),
           signal: AbortSignal.timeout(6000),
@@ -191,6 +211,8 @@ export async function dispatchMultiChannelPush(
     const check = validateAllowedWebhookUrl(barkUrl);
     if (!check.ok || check.hostname !== 'api.day.app') {
       deliveries.push({ channel: 'bark', ok: false, error: check.error || 'Must use https://api.day.app/<key>' });
+    } else if (check.url === sentWebhookUrl) {
+      // Avoid duplicate Bark push when ALPHA_WEBHOOK_URL targets the exact same Bark URL
     } else if (dryRun) {
       deliveries.push({ channel: 'bark', ok: true, dryRun: true });
     } else {
@@ -314,20 +336,15 @@ export async function runWatchPass({
   };
 }
 
-function resolveDailyBriefSlotLabel(slot, nowMs = Date.now()) {
+export function resolveDailyBriefSlotLabel(slot, nowMs = Date.now()) {
   const norm = String(slot || 'auto').toLowerCase();
   if (norm === 'morning') return '早盤 09:30 空投預報';
   if (norm === 'afternoon') return '午盤 15:00 空投預報';
   if (norm === 'manual') return '即時空投預報';
-  const cstHour = Number(
-    new Date(nowMs).toLocaleString('en-US', {
-      timeZone: 'Asia/Taipei',
-      hour: 'numeric',
-      hour12: false,
-    })
-  );
-  if (Number.isFinite(cstHour) && cstHour < 12) return '早盤 09:30 空投預報';
-  if (Number.isFinite(cstHour) && cstHour >= 14 && cstHour < 17) return '午盤 15:00 空投預報';
+  const safeNow = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const cstHour = new Date(safeNow + 8 * 3600_000).getUTCHours();
+  if (cstHour < 12) return '早盤 09:30 空投預報';
+  if (cstHour >= 13 && cstHour < 18) return '午盤 15:00 空投預報';
   return '今日空投預報';
 }
 
@@ -348,11 +365,21 @@ export async function runDailyAlphaBrief({
 
   const forecast = fetched.forecast || buildTodayAlphaForecast(fetched.items || [], nowMs);
   const slotLabel = resolveDailyBriefSlotLabel(slot, nowMs);
-  const payload = formatAlphaDailyBriefNotification(forecast, {
-    slotLabel,
-    sources: fetched.sources || [],
-    officialAvailable: Boolean(fetched.officialAvailable),
-  });
+  const payload = fetched.ok
+    ? formatAlphaDailyBriefNotification(forecast, {
+        slotLabel,
+        sources: fetched.sources || [],
+        officialAvailable: Boolean(fetched.officialAvailable),
+      })
+    : {
+        title: `⚠️ Alpha ${slotLabel} (${forecast.todayDateCst})｜來源連線異常（無法確認空投）`,
+        body: [
+          '• 警告：本次巡檢所有 Binance CMS / Binance News / Alpha 官方清單與 RSS 來源皆無法連線（0 個來源可用）。',
+          '• 請勿誤判今日無空投，請手動開啟 Binance App「Alpha Events」或 alpha123.uk 確認當日空投排程。',
+          '• 自動盯盤：GitHub Actions 每 5 分鐘將持續重試巡檢。',
+        ].join('\n'),
+        url: 'https://www.binance.com/en/alpha',
+      };
   const deliveries = await dispatchMultiChannelPush(payload, { env, fetchImpl, dryRun, winNotify });
 
   return {
@@ -451,9 +478,16 @@ async function main() {
     }
   }
   if (args.watch) {
+    let inFlight = false;
     console.log(`[alpha-watch] Polling every ${args.intervalSec}s (state: ${args.statePath})...`);
     setInterval(() => {
-      execPass().catch((err) => console.error('[alpha-watch] pass error:', err?.message || err));
+      if (inFlight) return;
+      inFlight = true;
+      execPass()
+        .catch((err) => console.error('[alpha-watch] pass error:', err?.message || err))
+        .finally(() => {
+          inFlight = false;
+        });
     }, args.intervalSec * 1000);
   }
 }

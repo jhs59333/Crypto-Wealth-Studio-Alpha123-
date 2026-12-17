@@ -148,10 +148,10 @@ export function applyCloudSyncData(cloudPayload) {
     } else if (d.cws_v17_alpha_utc_cutoff === 'true' || d.cws_v17_alpha_utc_cutoff === 'false') {
       localStorage.setItem('cws_v17_alpha_utc_cutoff', d.cws_v17_alpha_utc_cutoff);
     }
-    if (d.cws_v17_portfolio_state && typeof d.cws_v17_portfolio_state === 'object') {
+    if (d.cws_v17_portfolio_state && typeof d.cws_v17_portfolio_state === 'object' && !Array.isArray(d.cws_v17_portfolio_state)) {
       localStorage.setItem('cws_v17_portfolio_state', JSON.stringify(d.cws_v17_portfolio_state));
     }
-    if (d.cws_v17_alert_config && typeof d.cws_v17_alert_config === 'object') {
+    if (d.cws_v17_alert_config && typeof d.cws_v17_alert_config === 'object' && !Array.isArray(d.cws_v17_alert_config)) {
       localStorage.setItem('cws_v17_alert_config', JSON.stringify(d.cws_v17_alert_config));
     }
     if (typeof d.cws_v17_theme === 'string' && d.cws_v17_theme) {
@@ -160,7 +160,7 @@ export function applyCloudSyncData(cloudPayload) {
     if (typeof d.cws_v17_privacy_mode === 'boolean') {
       localStorage.setItem('cws_v17_privacy_mode', String(d.cws_v17_privacy_mode));
     }
-    if (d.cws_v17_currency_prefs && typeof d.cws_v17_currency_prefs === 'object') {
+    if (d.cws_v17_currency_prefs && typeof d.cws_v17_currency_prefs === 'object' && !Array.isArray(d.cws_v17_currency_prefs)) {
       localStorage.setItem('cws_v17_currency_prefs', JSON.stringify(d.cws_v17_currency_prefs));
     }
     if (d.cws_v17_dual_invest && typeof d.cws_v17_dual_invest === 'object' && !Array.isArray(d.cws_v17_dual_invest)) {
@@ -377,9 +377,17 @@ export function mergeSyncPayloads(localPayload, cloudPayload) {
     }
   }
 
-  // 1. Idempotent ID-based merge for Dual Invest records (prefer settled over open, then newer settledAt/openedAt)
-  const localDi = localPayload?.data?.cws_v17_dual_invest;
-  const cloudDi = cloudPayload?.data?.cws_v17_dual_invest;
+  // 1. Idempotent ID-based merge for Dual Invest records (normalize each side first so legacy schema <3 migrates cleanly)
+  const rawLocalDi = localPayload?.data?.cws_v17_dual_invest;
+  const rawCloudDi = cloudPayload?.data?.cws_v17_dual_invest;
+  const localDi =
+    rawLocalDi && typeof rawLocalDi === 'object' && !Array.isArray(rawLocalDi)
+      ? normalizeDualInvestState(rawLocalDi)
+      : null;
+  const cloudDi =
+    rawCloudDi && typeof rawCloudDi === 'object' && !Array.isArray(rawCloudDi)
+      ? normalizeDualInvestState(rawCloudDi)
+      : null;
   if (localDi || cloudDi) {
     const primaryDi = preferLocal ? (localDi || {}) : (cloudDi || {});
     const secondaryDi = preferLocal ? (cloudDi || {}) : (localDi || {});
@@ -394,12 +402,17 @@ export function mergeSyncPayloads(localPayload, cloudPayload) {
         }
         const prevSettled = prev.outcome && prev.outcome !== 'open';
         const currSettled = r.outcome && r.outcome !== 'open';
+        const synced = Boolean(prev.syncedToPortfolio || r.syncedToPortfolio);
         if (currSettled && !prevSettled) {
-          recMap.set(r.id, r);
+          recMap.set(r.id, { ...r, syncedToPortfolio: synced });
         } else if (currSettled === prevSettled) {
           const prevTs = parseTimestampMs(prev.settledAt || prev.openedAt || prev.createdAt);
           const currTs = parseTimestampMs(r.settledAt || r.openedAt || r.createdAt);
-          if (currTs > prevTs) recMap.set(r.id, r);
+          if (currTs >= prevTs) {
+            recMap.set(r.id, { ...r, syncedToPortfolio: synced });
+          } else if (synced && !prev.syncedToPortfolio) {
+            recMap.set(r.id, { ...prev, syncedToPortfolio: true });
+          }
         }
       }
     };
@@ -474,6 +487,26 @@ export function mergeSyncPayloads(localPayload, cloudPayload) {
       }
     }
     mergedData.cws_v17_alpha_accounts = Array.from(accMap.values());
+  }
+
+  // 4. Union seenIds & initialized flag for Alpha announcements
+  const localAnn = localPayload?.data?.cws_v17_alpha_announcements;
+  const cloudAnn = cloudPayload?.data?.cws_v17_alpha_announcements;
+  const hasLocalAnn = localAnn && typeof localAnn === 'object' && !Array.isArray(localAnn);
+  const hasCloudAnn = cloudAnn && typeof cloudAnn === 'object' && !Array.isArray(cloudAnn);
+  if (hasLocalAnn || hasCloudAnn) {
+    const priAnn = preferLocal ? (hasLocalAnn ? localAnn : {}) : (hasCloudAnn ? cloudAnn : {});
+    const secAnn = preferLocal ? (hasCloudAnn ? cloudAnn : {}) : (hasLocalAnn ? localAnn : {});
+    mergedData.cws_v17_alpha_announcements = {
+      initialized: Boolean(priAnn.initialized || secAnn.initialized),
+      seenIds: [
+        ...new Set([
+          ...(Array.isArray(secAnn.seenIds) ? secAnn.seenIds : []),
+          ...(Array.isArray(priAnn.seenIds) ? priAnn.seenIds : []),
+        ].filter((id) => typeof id === 'string' && id)),
+      ].slice(-300),
+      lastCheckedAt: priAnn.lastCheckedAt || secAnn.lastCheckedAt || '',
+    };
   }
 
   return {

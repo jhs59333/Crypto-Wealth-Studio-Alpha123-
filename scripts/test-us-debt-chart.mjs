@@ -163,6 +163,18 @@ test('4. Cache write/read respects cws_us_debt_cache key, 12h TTL, and corrupt J
   // Corrupt JSON does not throw
   storage.setItem(US_DEBT_CACHE_KEY, '{not-valid-json');
   assert.equal(readUsDebtCache(t0, storage), null);
+
+  // Non-finite debtT rows are safely filtered without throwing in writeUsDebtCache
+  const filteredWrite = writeUsDebtCache(
+    [
+      { date: '2026-12-09', debtT: NaN },
+      { date: '2026-12-10', debtT: 40.8 },
+    ],
+    t0,
+    storage
+  );
+  assert.equal(filteredWrite.rows.length, 1);
+  assert.equal(filteredWrite.rows[0].debtT, 40.8);
 });
 
 test('5. alignYieldToDebtRows aligns weekly 10Y yield series to daily debt dates', () => {

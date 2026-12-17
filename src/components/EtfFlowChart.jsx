@@ -5,8 +5,17 @@ function shortDay(dateStr) {
   return m ? `${m[1]}/${m[2]}` : String(dateStr || '');
 }
 
+function isMissingFlowVal(val) {
+  return (
+    val === null ||
+    val === undefined ||
+    typeof val === 'boolean' ||
+    (typeof val === 'string' && val.trim() === '')
+  );
+}
+
 function defaultFormatFlowM(val) {
-  if (val === null || val === undefined || !Number.isFinite(Number(val))) return '待公布';
+  if (isMissingFlowVal(val) || !Number.isFinite(Number(val))) return '待公布';
   const n = Number(val);
   if (n === 0) return '$0.0M';
   const sign = n > 0 ? '+' : '-';
@@ -14,7 +23,7 @@ function defaultFormatFlowM(val) {
 }
 
 function defaultFlowColor(val) {
-  if (val === null || val === undefined || !Number.isFinite(Number(val))) return 'var(--text-muted)';
+  if (isMissingFlowVal(val) || !Number.isFinite(Number(val))) return 'var(--text-muted)';
   const n = Number(val);
   if (n > 0) return 'var(--positive)';
   if (n < 0) return 'var(--negative)';
@@ -23,7 +32,7 @@ function defaultFlowColor(val) {
 
 function formatFlowLabel(val, status) {
   if (status === '休市') return '休市';
-  if (val === null || val === undefined || !Number.isFinite(Number(val))) {
+  if (isMissingFlowVal(val) || !Number.isFinite(Number(val))) {
     return status === '待確認' ? '待確認' : '待結算';
   }
   const n = Number(val);
@@ -147,7 +156,7 @@ export default function EtfFlowChart({
   const col3 = activeRow ? (etfTab === 'btc' ? activeRow.grayscaleM : activeRow.etheM) : null;
 
   const fmtIssuerVal = (val) => {
-    if (val === null || val === undefined || !Number.isFinite(Number(val))) return '待公布';
+    if (isMissingFlowVal(val) || !Number.isFinite(Number(val))) return '待公布';
     return formatFlowM(val);
   };
 
@@ -278,7 +287,7 @@ export default function EtfFlowChart({
         <div className="overflow-x-auto pb-1">
           <div style={{ minWidth: `${Math.max(540, chronoRows.length * 48)}px` }}>
             <div className="grid gap-1.5 sm:gap-2" style={{ gridTemplateColumns: `repeat(${chronoRows.length}, minmax(0, 1fr))` }}>
-              {chronoRows.map((row) => {
+              {chronoRows.map((row, idx) => {
                 const isHoliday = row.status === '休市';
                 const val = row.totalM;
                 const isPending = !isHoliday && (typeof val !== 'number' || !Number.isFinite(val));
@@ -296,7 +305,7 @@ export default function EtfFlowChart({
 
                 return (
                   <button
-                    key={row.date}
+                    key={row.date || idx}
                     type="button"
                     onClick={() => setSelectedDate(row.date)}
                     onMouseEnter={() => setSelectedDate(row.date)}

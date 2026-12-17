@@ -123,8 +123,13 @@ export function buildDailyAutopilotActions({
     const livePrice = Number(quote?.price || 0);
     if (!Number.isFinite(livePrice) || livePrice <= 0) continue;
     // Allow live ticks or valid prices to detect deep-water hit
-    if (livePrice <= Number(order.limitPrice || 0)) {
-      const limitCost = Number(order.limitPrice) * Number(order.qty);
+    const limitPrice = Number(order.limitPrice);
+    const qty = Number(order.qty);
+    if (!Number.isFinite(limitPrice) || limitPrice <= 0 || !Number.isFinite(qty) || qty <= 0) {
+      continue;
+    }
+    if (livePrice <= limitPrice) {
+      const limitCost = limitPrice * qty;
       actions.push({
         id: `deep-hit-${order.id}`,
         kind: 'deep_water_hit',

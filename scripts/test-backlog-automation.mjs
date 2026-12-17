@@ -10,6 +10,7 @@ import { createDefaultDualInvestState } from '../src/utils/dualInvestEngine.js';
 import { createDefaultPortfolioState } from '../src/utils/portfolioStore.js';
 import {
   buildDualInvestDigestMessage,
+  fetchDigestGistLedger,
   parseCliArgs,
   resolveDigestWindow,
   runDualDigest,
@@ -304,4 +305,48 @@ test('4. Binance REST mock fetch vs unreachable network graceful fallback to COI
   });
   assert.ok(testMsg.title.startsWith('[測試]'));
   assert.ok(testMsg.title.includes('16:05 CST 結算覆盤'));
+});
+
+test('5. fetchDigestGistLedger rejects null binanceAvailableUsdt and normalizes partial Gist portfolio safely', async () => {
+  const nullCashRes = await fetchDigestGistLedger({
+    env: { CWS_GIST_TOKEN: 't', CWS_GIST_ID: 'g1' },
+    fetchImpl: async () => ({
+      ok: true,
+      json: async () => ({
+        files: {
+          'cws_v17_cloud_sync.json': {
+            content: JSON.stringify({
+              data: { cws_v17_portfolio_state: { binanceAvailableUsdt: null } },
+            }),
+          },
+        },
+      }),
+    }),
+  });
+  assert.equal(nullCashRes.portfolio.binanceAvailableUsdt, PORTFOLIO_BASELINE.binanceAvailableUsdt);
+
+  const partialRes = await fetchDigestGistLedger({
+    env: { CWS_GIST_TOKEN: 't', CWS_GIST_ID: 'g2' },
+    fetchImpl: async () => ({
+      ok: true,
+      json: async () => ({
+        files: {
+          'cws_v17_cloud_sync.json': {
+            content: JSON.stringify({
+              data: {
+                cws_v17_portfolio_state: {
+                  binanceAvailableUsdt: 2100,
+                  positions: { ETH: { held: 0.8, avgPrice: 1500 } },
+                },
+              },
+            }),
+          },
+        },
+      }),
+    }),
+  });
+  assert.equal(partialRes.ledgerSource, 'gist');
+  assert.equal(partialRes.portfolio.binanceAvailableUsdt, 2100);
+  assert.equal(partialRes.portfolio.positions.ETH.held, 0.8);
+  assert.ok(partialRes.portfolio.positions.BTC, 'normalizePortfolioState preserves all 6 coin entries');
 });

@@ -182,7 +182,27 @@ function parseSettlementWindow(settlementDate) {
   const y = Number(match[1]);
   const m = Number(match[2]);
   const d = Number(match[3]);
-  if (!Number.isFinite(y) || !Number.isFinite(m) || !Number.isFinite(d)) return null;
+  if (
+    !Number.isInteger(y) ||
+    !Number.isInteger(m) ||
+    !Number.isInteger(d) ||
+    y < 2020 ||
+    y > 2099 ||
+    m < 1 ||
+    m > 12 ||
+    d < 1 ||
+    d > 31
+  ) {
+    return null;
+  }
+  const checkDate = new Date(Date.UTC(y, m - 1, d));
+  if (
+    checkDate.getUTCFullYear() !== y ||
+    checkDate.getUTCMonth() !== m - 1 ||
+    checkDate.getUTCDate() !== d
+  ) {
+    return null;
+  }
   const startMs = Date.UTC(y, m - 1, d, 15, 30, 0, 0) - CST_OFFSET_MS;
   const endMs = Date.UTC(y, m - 1, d, 16, 0, 0, 0) - CST_OFFSET_MS;
   return {
@@ -223,7 +243,7 @@ async function handleDualMode(req, res, isForce) {
     Object.keys(coins.BTC).length > 0 || Object.keys(coins.ETH).length > 0;
   res.setHeader(
     'Cache-Control',
-    !ok || isForce ? 'no-store' : 'public, s-maxage=30, stale-while-revalidate=60'
+    !ok || isForce ? 'no-store' : 'public, max-age=0, s-maxage=30, stale-while-revalidate=60'
   );
   return res.status(200).json({
     ok,
@@ -333,7 +353,7 @@ async function handleTwapMode(req, res, isForce) {
 
   res.setHeader(
     'Cache-Control',
-    isForce ? 'no-store' : 'public, s-maxage=3600, stale-while-revalidate=7200'
+    isForce ? 'no-store' : 'public, max-age=0, s-maxage=3600, stale-while-revalidate=7200'
   );
   return res.status(200).json({
     ok: true,
@@ -351,53 +371,78 @@ async function handleTwapMode(req, res, isForce) {
 }
 
 export default async function handler(req, res) {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+
+  const method = req?.method ? String(req.method).toUpperCase() : 'GET';
+  if (method === 'OPTIONS') {
+    res.setHeader('Cache-Control', 'no-store');
+    return typeof res.end === 'function' ? res.status(204).end() : res.status(204).json({});
+  }
+  if (method !== 'GET' && method !== 'HEAD') {
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(405).json({ ok: false, error: 'Method not allowed' });
+  }
+
   const mode = String(req?.query?.mode || '').trim().toLowerCase();
   const isForce = String(req?.query?.force || '') === '1';
 
-  if (mode === 'dual') {
-    return handleDualMode(req, res, isForce);
-  }
-  if (mode === 'twap') {
-    return handleTwapMode(req, res, isForce);
-  }
-
-  const bar = normalizeBar(req?.query?.bar);
-  const limit = normalizeLimit(req?.query?.limit);
-  const rawSymbol = String(req?.query?.symbol || 'ALL').trim().toUpperCase();
-
-  const targetSymbols =
-    !rawSymbol || rawSymbol === 'ALL'
-      ? SUPPORTED_COINS
-      : SUPPORTED_COINS.includes(rawSymbol)
-        ? [rawSymbol]
-        : [];
-
-  const coins = {};
-
-  for (let i = 0; i < targetSymbols.length; i += BATCH_SIZE) {
-    if (i > 0) {
-      await sleep(BATCH_DELAY_MS);
+  try {
+    if (mode === 'dual') {
+      return await handleDualMode(req, res, isForce);
     }
-    const batch = targetSymbols.slice(i, i + BATCH_SIZE);
-    const results = await Promise.all(batch.map((sym) => fetchCoinCandles(sym, bar, limit)));
-    for (const item of results) {
-      if (item && item.candles.length > 0) {
-        coins[item.symbol] = item;
+    if (mode === 'twap') {
+      return await handleTwapMode(req, res, isForce);
+    }
+
+    const bar = normalizeBar(req?.query?.bar);
+    const limit = normalizeLimit(req?.query?.limit);
+    const rawSymbol = String(req?.query?.symbol || 'ALL').trim().toUpperCase();
+
+    const targetSymbols =
+      !rawSymbol || rawSymbol === 'ALL'
+        ? SUPPORTED_COINS
+        : SUPPORTED_COINS.includes(rawSymbol)
+          ? [rawSymbol]
+          : [];
+
+    const coins = {};
+
+    for (let i = 0; i < targetSymbols.length; i += BATCH_SIZE) {
+      if (i > 0) {
+        await sleep(BATCH_DELAY_MS);
+      }
+      const batch = targetSymbols.slice(i, i + BATCH_SIZE);
+      const results = await Promise.all(batch.map((sym) => fetchCoinCandles(sym, bar, limit)));
+      for (const item of results) {
+        if (item && item.candles.length > 0) {
+          coins[item.symbol] = item;
+        }
       }
     }
+
+    const ok = Object.keys(coins).length > 0;
+    res.setHeader(
+      'Cache-Control',
+      !ok || isForce ? 'no-store' : 'public, max-age=0, s-maxage=30, stale-while-revalidate=60'
+    );
+
+    return res.status(200).json({
+      ok,
+      bar,
+      limit,
+      fetchedAt: new Date().toISOString(),
+      coins,
+    });
+  } catch (err) {
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(200).json({
+      ok: false,
+      mode: mode || 'spot',
+      fetchedAt: new Date().toISOString(),
+      coins: {},
+      error: err?.message || 'Failed to fetch klines',
+    });
   }
-
-  const ok = Object.keys(coins).length > 0;
-  res.setHeader(
-    'Cache-Control',
-    !ok || isForce ? 'no-store' : 'public, s-maxage=30, stale-while-revalidate=60'
-  );
-
-  return res.status(200).json({
-    ok,
-    bar,
-    limit,
-    fetchedAt: new Date().toISOString(),
-    coins,
-  });
 }

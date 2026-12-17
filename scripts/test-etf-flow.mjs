@@ -367,6 +367,28 @@ test('5. Vite SSR renders EtfFlowChart and MarketStructureTab cleanly with ETF f
     assert.ok(ethChartHtml.includes('ETHA'));
     assert.equal(ethChartHtml.includes('NaN'), false);
 
+    // Blank string / NaN issuer fields must render 待公布 / 待結算 rather than $0.0M or NaN
+    const blankRowChartHtml = renderToStaticMarkup(
+      React.createElement(chartMod.default, {
+        rows: [
+          {
+            date: '2026-12-10 (週四)',
+            status: '交易日',
+            totalM: '',
+            ibitM: '',
+            fbtcM: NaN,
+            grayscaleM: null,
+            note: '',
+          },
+        ],
+        etfTab: 'btc',
+      })
+    );
+    assert.ok(blankRowChartHtml.includes('待結算'));
+    assert.ok(blankRowChartHtml.includes('待公布'));
+    assert.equal(blankRowChartHtml.includes('$0.0M'), false);
+    assert.equal(blankRowChartHtml.includes('NaN'), false);
+
     const memStore = new Map();
     const prevStorage = globalThis.localStorage;
     globalThis.localStorage = {

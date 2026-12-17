@@ -9,16 +9,19 @@ import { createDefaultPortfolioState } from '../src/utils/portfolioStore.js';
 import { computeDualMarketSignals } from '../src/utils/taMetrics.js';
 import { buildDailyAutopilotActions } from '../src/utils/autopilotEngine.js';
 import { applyReconciledDualRows } from '../src/utils/exchangeCsvReconciler.js';
+import { mergeSyncPayloads } from '../src/utils/gistSync.js';
 import { runDualDigest } from './notify-dual-invest-digest.mjs';
 import {
   DUAL_INVEST_STORAGE_KEY,
   applyDualSettlementToPortfolio,
   buildSellHighExecutionTicket,
   computeDailyDualDecision,
+  computeSellHighGuard,
   computeSellHighMinFairApr,
   createDefaultDualInvestState,
   evaluateCycle16hTrend,
   evaluateTwapSettlement,
+  getPostExerciseStatus,
   normalizeDualInvestState,
   settleDualInvestRecord,
 } from '../src/utils/dualInvestEngine.js';
@@ -530,4 +533,146 @@ test('6. Regression guards: negative summaryText sign, proceedsUsd persistence, 
   assert.equal(csvRes.nextDualState.records[0].side, 'sell_high');
   assert.equal(csvRes.nextDualState.records[0].coinQty, 0.005);
   assert.ok(csvRes.nextDualState.records[0].earnedCoinQty > 0);
+});
+
+test('7. Bugfix regressions: null RSI/EMA guard, Sell-High post-exercise isolation, empty-string APR, single-strike budget & Gist legacy merge', () => {
+  // (a) Null RSI/EMA must not coerce via Number(null) -> 0 and inject -7 bear bias
+  const emptySig = computeDualMarketSignals({}, {}, 'BTC', { nowMs: Date.now() });
+  const emptyTrend = evaluateCycle16hTrend({ sym: 'BTC', spot: 0, change24h: 0, signal: emptySig });
+  assert.equal(emptyTrend.rsi1h, null);
+  assert.equal(emptyTrend.rsi4h, null);
+  assert.equal(emptyTrend.ema1hSpreadPct, null);
+  assert.equal(emptyTrend.ema4hSpreadPct, null);
+  assert.equal(emptyTrend.trendScore, 0);
+
+  // (b) Exercised Sell-High record must NOT poison Buy-Low post-exercise cooldown or costFloorPrice
+  const nowMs = Date.parse('2026-12-17T22:45:00+08:00');
+  const portfolio = createDefaultPortfolioState();
+  portfolio.positions.BTC = { held: 0.01, avgPrice: 58000, target: 0.03 };
+  const shExRecord = {
+    id: 'sh-ex-high-70k',
+    symbol: 'BTC',
+    side: 'sell_high',
+    outcome: 'exercised',
+    settledAt: '2026-12-17T08:05:00Z',
+    targetPrice: 70000,
+    effectiveEntryPrice: 70000,
+  };
+  const postEx = getPostExerciseStatus([shExRecord], 'BTC', nowMs, portfolio);
+  assert.equal(postEx.inCooldown48h, false);
+  assert.equal(postEx.lastExercisedEffectivePrice, 0);
+  const shGuard = computeSellHighGuard({
+    sym: 'BTC',
+    spot: 65000,
+    avgPrice: postEx.avgPrice,
+    lastExercisedEffectivePrice: postEx.lastExercisedEffectivePrice,
+  });
+  assert.equal(shGuard.costFloorPrice, 58000);
+  assert.equal(shGuard.isUnlocked, true);
+
+  // (c) Empty-string / null APR & open earnedInterestUsd must not coerce to 0
+  const normState = normalizeDualInvestState({
+    schemaVersion: 3,
+    btc: { aprPct: '', sellHighAprPct: null },
+    records: [
+      {
+        id: 'open-empty-int',
+        symbol: 'BTC',
+        outcome: 'open',
+        principalUsd: 365,
+        targetPrice: 55000,
+        aprPct: 100,
+        earnedInterestUsd: '',
+        dateKey: '2026-12-18',
+      },
+    ],
+  });
+  assert.equal(normState.btc.aprPct, 150);
+  assert.equal(normState.btc.sellHighAprPct, 150);
+  assert.ok(normState.records[0].earnedInterestUsd > 0.99);
+
+  // (d) Single-strike Tier-1 deep override sizes budget using farStrike (<= 52750), not unused nearStrike
+  const richPortfolio = createDefaultPortfolioState();
+  richPortfolio.binanceAvailableUsdt = 50000;
+  richPortfolio.positions.BTC = { held: 0, avgPrice: 0, target: 0.1 };
+  richPortfolio.positions.ETH = { held: 0, avgPrice: 0, target: 0 };
+  const tier1Dec = computeDailyDualDecision({
+    prices: {
+      BTC: { price: 64000, change24h: 0.5, high24h: 64500, low24h: 63200, source: 'ws' },
+      ETH: { price: 1800, change24h: 0.4, high24h: 1820, low24h: 1770, source: 'ws' },
+    },
+    portfolio: richPortfolio,
+    radarEvents: RADAR_EVENTS,
+    nowMs: Date.parse('2026-12-04T16:05:00+08:00'),
+    allowTier1DeepOverride: true,
+  });
+  const expectedBtcBudget = Math.floor(0.1 * tier1Dec.coins.BTC.strikePrice * 0.15 * 100) / 100;
+  assert.equal(tier1Dec.coins.BTC.principalUsd, expectedBtcBudget);
+
+  // (e) Gist mergeSyncPayloads migrates legacy v2 8H records from secondary, preserves newer tie edits, and unions alpha seenIds
+  const merged = mergeSyncPayloads(
+    {
+      updatedAt: '2026-12-17T10:00:00Z',
+      data: {
+        cws_v17_dual_invest: {
+          schemaVersion: 3,
+          records: [
+            {
+              id: 'shared-1',
+              symbol: 'BTC',
+              outcome: 'interest',
+              principalUsd: 200,
+              targetPrice: 55000,
+              aprPct: 140,
+              earnedInterestUsd: 0.77,
+              settledAt: '2026-12-17T08:00:00Z',
+              syncedToPortfolio: true,
+              note: 'updated-primary',
+            },
+          ],
+        },
+        cws_v17_alpha_announcements: { initialized: true, seenIds: ['ann-2'], lastCheckedAt: '2026-12-17T10:00:00Z' },
+      },
+    },
+    {
+      updatedAt: '2026-12-17T09:00:00Z',
+      data: {
+        cws_v17_dual_invest: {
+          schemaVersion: 2,
+          records: [
+            {
+              id: 'shared-1',
+              symbol: 'BTC',
+              outcome: 'interest',
+              principalUsd: 200,
+              targetPrice: 55000,
+              aprPct: 140,
+              earnedInterestUsd: 0.77,
+              settledAt: '2026-12-17T08:00:00Z',
+              syncedToPortfolio: false,
+              note: 'stale-secondary',
+            },
+            {
+              id: 'legacy-v2-rec',
+              symbol: 'ETH',
+              dateKey: '2026-12-01',
+              outcome: 'interest',
+              principalUsd: 300,
+              targetPrice: 1550,
+              aprPct: 24,
+              earnedInterestUsd: 0.65,
+            },
+          ],
+        },
+        cws_v17_alpha_announcements: { initialized: false, seenIds: ['ann-1', 'ann-2'], lastCheckedAt: '' },
+      },
+    }
+  );
+  const shared = merged.data.cws_v17_dual_invest.records.find((r) => r.id === 'shared-1');
+  const legV2 = merged.data.cws_v17_dual_invest.records.find((r) => r.id === 'legacy-v2-rec');
+  assert.equal(shared.note, 'updated-primary');
+  assert.equal(shared.syncedToPortfolio, true);
+  assert.equal(legV2.migratedFrom8h, true);
+  assert.equal(legV2.tenorDays, 8 / 24);
+  assert.deepEqual(merged.data.cws_v17_alpha_announcements.seenIds.sort(), ['ann-1', 'ann-2']);
 });

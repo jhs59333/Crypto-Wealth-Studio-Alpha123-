@@ -756,12 +756,24 @@ export function computeSellHighGuard({ sym, spot = 0, avgPrice = 0, lastExercise
   };
 }
 
+function toFiniteOrNull(val) {
+  if (val === null || val === undefined || val === '') return null;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : null;
+}
+
 export function getPostExerciseStatus(allRecords = [], sym, nowMs = Date.now(), portfolio = null) {
   const s = String(sym || 'BTC').toUpperCase();
   const safeNow = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
   const list = Array.isArray(allRecords) ? allRecords : [];
   const exercised = list
-    .filter((r) => r && String(r.symbol || '').toUpperCase() === s && r.outcome === 'exercised')
+    .filter(
+      (r) =>
+        r &&
+        String(r.symbol || '').toUpperCase() === s &&
+        r.outcome === 'exercised' &&
+        String(r.side || '').trim().toLowerCase() !== 'sell_high'
+    )
     .map((r) => {
       const ts = Date.parse(r.settledAt || r.openedAt || '');
       return {
@@ -1010,43 +1022,43 @@ export function evaluateCycle16hTrend({
 
   // 1. 4H Trend & Swing Structure [-35, +35]
   let score4h = 0;
-  const ema4hSpread = Number(signal?.ema4h?.spreadPct);
-  const ema4hSlope = Number(signal?.ema4h?.slopePct);
-  const rsi4h = Number(signal?.rsi4h);
+  const ema4hSpread = toFiniteOrNull(signal?.ema4h?.spreadPct);
+  const ema4hSlope = toFiniteOrNull(signal?.ema4h?.slopePct);
+  const rsi4h = toFiniteOrNull(signal?.rsi4h);
   const structure4h = signal?.structure4h || 'unknown';
-  if (Number.isFinite(ema4hSpread)) score4h += clamp(ema4hSpread * 6, -15, 15);
-  if (Number.isFinite(ema4hSlope)) score4h += clamp(ema4hSlope * 8, -8, 8);
+  if (ema4hSpread !== null) score4h += clamp(ema4hSpread * 6, -15, 15);
+  if (ema4hSlope !== null) score4h += clamp(ema4hSlope * 8, -8, 8);
   if (structure4h === 'hh_hl') score4h += 8;
   else if (structure4h === 'lh_ll') score4h -= 8;
-  if (Number.isFinite(rsi4h)) score4h += clamp((rsi4h - 50) * 0.25, -4, 4);
+  if (rsi4h !== null) score4h += clamp((rsi4h - 50) * 0.25, -4, 4);
   score4h = round2(clamp(score4h, -35, 35));
 
   // 2. 1H Momentum & Since-16:00 CST Cycle Drift [-25, +25]
   let score1h = 0;
-  const ema1hSpread = Number(signal?.ema1h?.spreadPct);
-  const since16hReturnPct = signal?.cycle16h?.since16hReturnPct;
-  const prevCycleReturnPct = signal?.cycle16h?.prevCycleReturnPct;
-  const since16hPosition = signal?.cycle16h?.since16hPosition;
-  const change1hPct = signal?.change1hPct;
-  const rsi1h = Number(signal?.rsi1h);
-  if (Number.isFinite(ema1hSpread)) score1h += clamp(ema1hSpread * 6, -10, 10);
-  if (Number.isFinite(since16hReturnPct)) {
+  const ema1hSpread = toFiniteOrNull(signal?.ema1h?.spreadPct);
+  const since16hReturnPct = toFiniteOrNull(signal?.cycle16h?.since16hReturnPct);
+  const prevCycleReturnPct = toFiniteOrNull(signal?.cycle16h?.prevCycleReturnPct);
+  const since16hPosition = toFiniteOrNull(signal?.cycle16h?.since16hPosition);
+  const change1hPct = toFiniteOrNull(signal?.change1hPct);
+  const rsi1h = toFiniteOrNull(signal?.rsi1h);
+  if (ema1hSpread !== null) score1h += clamp(ema1hSpread * 6, -10, 10);
+  if (since16hReturnPct !== null) {
     const returnPart = clamp(since16hReturnPct * 2.5, -8, 8);
     // Right after 16:00 CST rollover when since16hReturnPct is near zero, softly blend prior 16:00->16:00 cycle carry
     const carryPart =
-      Math.abs(since16hReturnPct) < 0.2 && Number.isFinite(prevCycleReturnPct)
+      Math.abs(since16hReturnPct) < 0.2 && prevCycleReturnPct !== null
         ? clamp(prevCycleReturnPct * 0.6, -2.5, 2.5)
         : 0;
     score1h += clamp(returnPart + carryPart, -8, 8);
   }
-  if (Number.isFinite(since16hPosition)) {
+  if (since16hPosition !== null) {
     score1h += clamp((since16hPosition - 0.5) * 4, -2, 2);
   }
-  if (Number.isFinite(change1hPct)) score1h += clamp(change1hPct * 2.5, -4, 4);
-  if (Number.isFinite(rsi1h)) score1h += clamp((rsi1h - 50) * 0.15, -3, 3);
+  if (change1hPct !== null) score1h += clamp(change1hPct * 2.5, -4, 4);
+  if (rsi1h !== null) score1h += clamp((rsi1h - 50) * 0.15, -3, 3);
   score1h = round2(clamp(score1h, -25, 25));
 
-  // 3. 24H / 7D Range & Position [-20, +20]
+  // 3. 24H / 7D Range & Position [-20, +20] (amplified when 1H/4H klines are unavailable in ticker_only mode)
   let scoreRange = 0;
   scoreRange += clamp(chg24 * 2.2, -12, 12);
   if (Number.isFinite(signal?.position24h)) {
@@ -1055,7 +1067,11 @@ export function evaluateCycle16hTrend({
   if (Number.isFinite(signal?.rangePosition7d)) {
     scoreRange += clamp((signal.rangePosition7d - 0.5) * 6, -3, 3);
   }
-  scoreRange = round2(clamp(scoreRange, -20, 20));
+  if (signal?.signalQuality === 'ticker_only') {
+    scoreRange = round2(clamp(scoreRange * 1.7, -28, 28));
+  } else {
+    scoreRange = round2(clamp(scoreRange, -20, 20));
+  }
 
   // 4. Derivatives Sentiment [-10, +10]
   let scoreDeriv = 0;
@@ -1120,13 +1136,14 @@ export function evaluateCycle16hTrend({
   const confidencePct = Math.round(clamp(baseConf + alignedCount + Math.abs(trendScore) * 0.12, 25, 92));
 
   const factors = [];
-  if (Number.isFinite(since16hReturnPct)) {
+  if (since16hReturnPct !== null) {
     factors.push(`自 16:00 CST 起 ${since16hReturnPct >= 0 ? '+' : ''}${since16hReturnPct.toFixed(2)}%`);
   }
   if (structure4h !== 'unknown') {
-    const ema4hTxt = Number.isFinite(ema4hSpread)
-      ? ` · EMA9/21 ${ema4hSpread >= 0 ? '+' : ''}${ema4hSpread.toFixed(2)}%`
-      : '';
+    const ema4hTxt =
+      ema4hSpread !== null
+        ? ` · EMA9/21 ${ema4hSpread >= 0 ? '+' : ''}${ema4hSpread.toFixed(2)}%`
+        : '';
     factors.push(`4H ${STRUCTURE_4H_LABELS[structure4h] || structure4h}${ema4hTxt}`);
   } else {
     factors.push(`24H 漲跌 ${chg24 >= 0 ? '+' : ''}${chg24.toFixed(2)}%`);
@@ -1168,10 +1185,10 @@ export function evaluateCycle16hTrend({
     prevCycleReturnPct: signal?.cycle16h?.prevCycleReturnPct ?? null,
     structure4h,
     structure4hLabel: STRUCTURE_4H_LABELS[structure4h] || STRUCTURE_4H_LABELS.unknown,
-    ema1hSpreadPct: Number.isFinite(ema1hSpread) ? ema1hSpread : null,
-    ema4hSpreadPct: Number.isFinite(ema4hSpread) ? ema4hSpread : null,
-    rsi1h: Number.isFinite(rsi1h) ? rsi1h : null,
-    rsi4h: Number.isFinite(rsi4h) ? rsi4h : null,
+    ema1hSpreadPct: ema1hSpread,
+    ema4hSpreadPct: ema4hSpread,
+    rsi1h,
+    rsi4h,
     fundingRatePct: Number.isFinite(fr) ? fr : null,
     longShortRatio: Number.isFinite(lsr) ? lsr : null,
     expectedRange16h: {
@@ -1588,12 +1605,12 @@ export function computeDailyDualDecision({
   const btcRawBudget = rawCoinBudget(
     'BTC',
     btcGapQty,
-    btcStrikes.isLowGapDeepUnlocked ? btcStrikes.farStrike : btcStrikes.nearStrike
+    btcStrikes.isSingleStrike ? btcStrikes.farStrike : btcStrikes.nearStrike
   );
   const ethRawBudget = rawCoinBudget(
     'ETH',
     ethGapQty,
-    ethStrikes.isLowGapDeepUnlocked ? ethStrikes.farStrike : ethStrikes.nearStrike
+    ethStrikes.isSingleStrike ? ethStrikes.farStrike : ethStrikes.nearStrike
   );
 
   const btcUnlockDeep = btcStrikes.farStrike <= BTC_DEEP_WATER_TICK;
@@ -2030,15 +2047,15 @@ function normalizeCoinConfig(raw, sym, isLegacySchema = false) {
   const def = createDefaultCoinConfig(sym);
   if (!raw || typeof raw !== 'object') return def;
   const validTiers = new Set(['conservative', 'balanced', 'aggressive', 'deepwater', 'custom']);
-  const targetPrice = Number(raw.targetPrice);
-  const rawApr = Number(raw.aprPct);
-  let aprPct = Number.isFinite(rawApr) && rawApr >= 0 ? rawApr : def.aprPct;
+  const targetPrice = toFiniteOrNull(raw.targetPrice);
+  const rawApr = toFiniteOrNull(raw.aprPct);
+  let aprPct = rawApr !== null && rawApr >= 0 ? rawApr : def.aprPct;
   if (isLegacySchema && LEGACY_8H_DEFAULT_APRS.has(aprPct)) {
     aprPct = DEFAULT_REFERENCE_APR;
   }
-  const rawSellApr = Number(raw.sellHighAprPct);
+  const rawSellApr = toFiniteOrNull(raw.sellHighAprPct);
   const sellHighAprPct =
-    Number.isFinite(rawSellApr) && rawSellApr >= 0 ? rawSellApr : aprPct;
+    rawSellApr !== null && rawSellApr >= 0 ? rawSellApr : aprPct;
   return {
     enabled: raw.enabled !== false,
     principalMode: raw.principalMode === 'custom' ? 'custom' : 'pending',
@@ -2047,7 +2064,7 @@ function normalizeCoinConfig(raw, sym, isLegacySchema = false) {
         ? ''
         : String(raw.customPrincipalUsd),
     tier: validTiers.has(raw.tier) ? raw.tier : def.tier,
-    targetPrice: Number.isFinite(targetPrice) && targetPrice > 0 ? targetPrice : 0,
+    targetPrice: targetPrice !== null && targetPrice > 0 ? targetPrice : 0,
     aprPct,
     sellHighAprPct,
     autoSyncToPortfolio: raw.autoSyncToPortfolio !== false,
@@ -2102,9 +2119,13 @@ function normalizeDualInvestRecord(rec, isLegacySchema = false) {
     ? `${dateKey} (${roundLabel || nodeLabel || '8H 遷移'})`
     : `${dateKey} 16:00 CST`;
 
-  const rawInterest = Number(rec.earnedInterestUsd ?? rec.interest);
+  const rawInterest = toFiniteOrNull(
+    rec.earnedInterestUsd !== undefined && rec.earnedInterestUsd !== null && rec.earnedInterestUsd !== ''
+      ? rec.earnedInterestUsd
+      : rec.interest
+  );
   const earnedInterestUsd =
-    Number.isFinite(rawInterest) && rawInterest >= 0
+    rawInterest !== null && rawInterest >= 0
       ? rawInterest
       : outcome === 'open'
       ? Number((principalUsd * (aprPct / 100) * (tenorDays / DAYS_PER_YEAR)).toFixed(6))
@@ -2237,7 +2258,9 @@ export function settleDualInvestRecord(record, outcome, nowIso = new Date().toIS
         ? principalUsd / Number(record.targetPrice)
         : 0;
     const rate = (Number(record.aprPct || 0) / 100) * (tenorDays / DAYS_PER_YEAR);
-    const earnedCoinQty = coinQty * rate;
+    const storedEarnedCoin = Number(record.earnedCoinQty);
+    const earnedCoinQty =
+      Number.isFinite(storedEarnedCoin) && storedEarnedCoin > 0 ? storedEarnedCoin : coinQty * rate;
     const targetPrice = Number(record.targetPrice || 0);
     const earnedInterestUsd =
       Number(record.earnedInterestUsd) > 0

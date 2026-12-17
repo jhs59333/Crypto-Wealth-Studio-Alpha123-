@@ -254,10 +254,13 @@ export function readUsDebtCache(nowMs = Date.now(), storage = typeof localStorag
 
 export function writeUsDebtCache(rows, nowMs = Date.now(), storage = typeof localStorage !== 'undefined' ? localStorage : null) {
   if (!storage || !Array.isArray(rows) || rows.length === 0) return null;
-  const compactRows = rows.map((r) => ({
-    date: r.date,
-    debtT: Number(r.debtT.toFixed(6)),
-  }));
+  const compactRows = rows
+    .filter((r) => r && typeof r.date === 'string' && Number.isFinite(Number(r.debtT)))
+    .map((r) => ({
+      date: r.date,
+      debtT: Number(Number(r.debtT).toFixed(6)),
+    }));
+  if (compactRows.length === 0) return null;
   const updatedDate = formatIsoDateTaipei(nowMs);
   const payload = {
     fetchedAtMs: nowMs,

@@ -1,5 +1,28 @@
 import { decodeEntities, sanitizeHttpUrl } from './live-news.js';
-import { analyzeBuzzDiscussion, BUZZ_BINANCE_LEADERS, rankCryptoBuzz } from '../src/utils/cryptoBuzzEngine.js';
+import {
+  analyzeBuzzDiscussion,
+  BUZZ_BINANCE_LEADERS,
+  protectCashtagsForTranslation,
+  rankCryptoBuzz,
+  restoreCashtagsAfterTranslation,
+} from '../src/utils/cryptoBuzzEngine.js';
+
+function toNonNegInt(val) {
+  if (val === null || val === undefined || (typeof val === 'string' && val.trim() === '')) return 0;
+  const n = Number(val);
+  return Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
+}
+
+function isSafePttUrl(raw) {
+  const safe = sanitizeHttpUrl(raw);
+  if (!safe) return false;
+  try {
+    const u = new URL(safe);
+    return u.protocol === 'https:' && u.hostname === 'www.ptt.cc' && u.pathname.startsWith('/bbs/DigiCurrency/');
+  } catch {
+    return false;
+  }
+}
 
 const RSS_FEEDS = [
   { name: 'PANews', sourceType: 'zh_media', url: 'https://www.panewslab.com/rss.xml', maxCount: 6 },
@@ -70,8 +93,9 @@ function parseRssFeed(xml, sourceName, sourceType, maxCount = 6) {
     const rawDesc = extractTag(b, 'description') || extractTag(b, 'content:encoded');
     const excerpt = cleanExcerptText(rawDesc, 420);
     if (!title) continue;
-    const parsedTs = pubDate ? Date.parse(pubDate) : Date.now();
-    const publishedTs = Number.isFinite(parsedTs) ? parsedTs : Date.now();
+    const parsedTs = pubDate ? Date.parse(pubDate) : NaN;
+    const publishedTs =
+      Number.isFinite(parsedTs) && parsedTs > 0 && parsedTs < 8.64e15 ? parsedTs : Date.now();
     items.push({
       id: `rss-${sourceName}-${i}-${publishedTs}`,
       source: sourceName,
@@ -93,41 +117,38 @@ function hasChinese(text) {
   return /[\u4e00-\u9fff]/.test(String(text || ''));
 }
 
-async function translateTextZhTw(fetchImpl, text) {
+export async function translateTextZhTw(fetchImpl, text) {
   const raw = String(text || '').trim();
   if (!raw || hasChinese(raw)) return raw;
+  const { maskedText, tokens } = protectCashtagsForTranslation(raw);
   try {
-    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=zh-TW&dt=t&q=${encodeURIComponent(raw)}`;
+    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=zh-TW&dt=t&q=${encodeURIComponent(maskedText)}`;
     const res = await fetchImpl(url, { signal: AbortSignal.timeout(2400) });
     if (!res.ok) return raw;
     const json = await res.json();
     const translated = Array.isArray(json?.[0])
       ? json[0].map((seg) => seg?.[0] || '').join('').trim()
       : '';
-    return translated || raw;
+    return translated ? restoreCashtagsAfterTranslation(translated, tokens, raw) : raw;
   } catch {
     return raw;
   }
 }
 
-async function translateTitleAndExcerptZhTw(fetchImpl, title, excerpt = '') {
+export async function translateTitleAndExcerptZhTw(fetchImpl, title, excerpt = '') {
   const rawTitle = String(title || '').trim();
   const rawExcerpt = String(excerpt || '').trim().slice(0, 260);
-  if (!rawExcerpt || rawExcerpt === rawTitle) {
-    return { title: await translateTextZhTw(fetchImpl, rawTitle), excerpt: rawExcerpt };
-  }
-  const combined = `${rawTitle}\n---\n${rawExcerpt}`;
-  const translated = await translateTextZhTw(fetchImpl, combined);
-  const parts = translated.split(/\n?\s*---\s*\n?/);
-  if (parts.length >= 2) {
-    return {
-      title: parts[0].trim() || rawTitle,
-      excerpt: parts.slice(1).join(' ').trim() || rawExcerpt,
-    };
-  }
+  const needTitle = Boolean(rawTitle) && !hasChinese(rawTitle);
+  const needExcerpt = Boolean(rawExcerpt) && rawExcerpt !== rawTitle && !hasChinese(rawExcerpt);
+
+  const [translatedTitle, translatedExcerpt] = await Promise.all([
+    needTitle ? translateTextZhTw(fetchImpl, rawTitle) : Promise.resolve(rawTitle),
+    needExcerpt ? translateTextZhTw(fetchImpl, rawExcerpt) : Promise.resolve(rawExcerpt),
+  ]);
+
   return {
-    title: translated || rawTitle,
-    excerpt: rawExcerpt,
+    title: translatedTitle || rawTitle,
+    excerpt: rawExcerpt === rawTitle ? (translatedTitle || rawTitle) : (translatedExcerpt || rawExcerpt),
   };
 }
 
@@ -171,9 +192,10 @@ export function parsePttDigiCurrencyHtml(html, nowMs = Date.now()) {
     const author = authorMatch ? stripHtmlTags(authorMatch[1]) : '';
     if (author === '-') continue;
 
-    const fullUrl = sanitizeHttpUrl(
-      hrefRaw.startsWith('http') ? hrefRaw : `https://www.ptt.cc${hrefRaw.startsWith('/') ? '' : '/'}${hrefRaw}`
-    );
+    const candidateUrl = hrefRaw.startsWith('http')
+      ? hrefRaw
+      : `https://www.ptt.cc${hrefRaw.startsWith('/') ? '' : '/'}${hrefRaw}`;
+    const fullUrl = isSafePttUrl(candidateUrl) ? sanitizeHttpUrl(candidateUrl) : '';
     const tsMatch = hrefRaw.match(/M\.(\d+)\.A\./i);
     const publishedTs = tsMatch ? Number(tsMatch[1]) * 1000 : nowMs;
     const postIdMatch = hrefRaw.match(/\/(M\.[^/.]+\.A\.[A-Za-z0-9]+)\.html/i);
@@ -236,7 +258,7 @@ function parseV2exTopics(items, { maxCount = 6, nowMs = Date.now() } = {}) {
     const rawTs = Number(item.last_touched || item.created || 0);
     const publishedTs = rawTs > 0 ? rawTs * 1000 : nowMs;
     const url = sanitizeHttpUrl(item.url || `https://www.v2ex.com/t/${item.id}`);
-    const comments = Math.max(0, Number(item.replies || 0));
+    const comments = toNonNegInt(item.replies);
     const author = String(item.member?.username || '').trim();
     const excerpt = cleanExcerptText(item.content || '', 420);
     posts.push({
@@ -275,8 +297,8 @@ function parseDiscourseTopics(json, { baseUrl, sourceName, idPrefix, maxCount = 
     const publishedTs = Number.isFinite(rawTs) ? rawTs : nowMs;
     const opPoster = Array.isArray(topic.posters) ? topic.posters[0] : null;
     const author = opPoster?.user_id ? String(usersById.get(opPoster.user_id) || '') : '';
-    const upvotes = Math.max(0, Number(topic.like_count || 0));
-    const comments = Math.max(0, Number(topic.posts_count || 1) - 1);
+    const upvotes = toNonNegInt(topic.like_count);
+    const comments = Math.max(0, toNonNegInt(topic.posts_count) - 1);
     const excerpt = cleanExcerptText(topic.excerpt || '', 420);
     posts.push({
       id: `${idPrefix}-${topic.id}`,
@@ -379,14 +401,15 @@ export function parseTelegramChannelHtml(
 }
 
 export async function collectCryptoBuzz({ fetchImpl = fetch, translate = true, nowMs = Date.now() } = {}) {
-  const reqOpts = {
-    headers: {
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36',
-      Accept: 'text/html, application/json, application/rss+xml, application/xml, text/xml;q=0.9',
-      'Accept-Language': 'zh-TW,zh;q=0.9,en;q=0.8',
-    },
-    signal: AbortSignal.timeout(5500),
+  const baseHeaders = {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36',
+    Accept: 'text/html, application/json, application/rss+xml, application/xml, text/xml;q=0.9',
+    'Accept-Language': 'zh-TW,zh;q=0.9,en;q=0.8',
   };
+  const makeReqOpts = (timeoutMs = 5500) => ({
+    headers: baseHeaders,
+    signal: AbortSignal.timeout(timeoutMs),
+  });
 
   const cgTrendingUrl = 'https://api.coingecko.com/api/v3/search/trending';
   const cgCategoriesUrl = 'https://api.coingecko.com/api/v3/coins/categories?order=market_cap_desc';
@@ -418,24 +441,24 @@ export async function collectCryptoBuzz({ fetchImpl = fetch, translate = true, n
     hnRes,
     ...tailResults
   ] = await Promise.allSettled([
-    fetchImpl(cgTrendingUrl, reqOpts).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`CG trending ${r.status}`)))),
-    fetchImpl(cgCategoriesUrl, reqOpts).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`CG categories ${r.status}`)))),
-    fetchImpl(binanceTickerUrl, reqOpts).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`Binance ${r.status}`)))),
-    fetchImpl(binanceSquareUrl, reqOpts).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`Square ${r.status}`)))),
-    fetchImpl(pttUrl, reqOpts).then((r) => (r.ok ? r.text() : Promise.reject(new Error(`PTT ${r.status}`)))),
-    fetchImpl(v2exCryptoUrl, reqOpts).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`V2EX crypto ${r.status}`)))),
-    fetchImpl(v2exBtcUrl, reqOpts).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`V2EX bitcoin ${r.status}`)))),
-    fetchImpl(ethResearchUrl, reqOpts).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`EthResearch ${r.status}`)))),
-    fetchImpl(ethMagiciansUrl, reqOpts).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`EthMagicians ${r.status}`)))),
-    fetchImpl(aaveGovUrl, reqOpts).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`AaveGov ${r.status}`)))),
-    fetchImpl(hnCryptoUrl, reqOpts).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HN ${r.status}`)))),
+    fetchImpl(cgTrendingUrl, makeReqOpts()).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`CG trending ${r.status}`)))),
+    fetchImpl(cgCategoriesUrl, makeReqOpts()).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`CG categories ${r.status}`)))),
+    fetchImpl(binanceTickerUrl, makeReqOpts()).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`Binance ${r.status}`)))),
+    fetchImpl(binanceSquareUrl, makeReqOpts()).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`Square ${r.status}`)))),
+    fetchImpl(pttUrl, makeReqOpts()).then((r) => (r.ok ? r.text() : Promise.reject(new Error(`PTT ${r.status}`)))),
+    fetchImpl(v2exCryptoUrl, makeReqOpts()).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`V2EX crypto ${r.status}`)))),
+    fetchImpl(v2exBtcUrl, makeReqOpts()).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`V2EX bitcoin ${r.status}`)))),
+    fetchImpl(ethResearchUrl, makeReqOpts()).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`EthResearch ${r.status}`)))),
+    fetchImpl(ethMagiciansUrl, makeReqOpts()).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`EthMagicians ${r.status}`)))),
+    fetchImpl(aaveGovUrl, makeReqOpts()).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`AaveGov ${r.status}`)))),
+    fetchImpl(hnCryptoUrl, makeReqOpts()).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HN ${r.status}`)))),
     ...TELEGRAM_CROWD_CHANNELS.map((ch) =>
-      fetchImpl(`https://t.me/s/${ch.handle}`, reqOpts).then((r) =>
+      fetchImpl(`https://t.me/s/${ch.handle}`, makeReqOpts()).then((r) =>
         r.ok ? r.text() : Promise.reject(new Error(`${ch.name} ${r.status}`))
       )
     ),
     ...RSS_FEEDS.map((f) =>
-      fetchImpl(f.url, reqOpts).then((r) => (r.ok ? r.text() : Promise.reject(new Error(`${f.name} ${r.status}`))))
+      fetchImpl(f.url, makeReqOpts()).then((r) => (r.ok ? r.text() : Promise.reject(new Error(`${f.name} ${r.status}`))))
     ),
   ]);
 
@@ -493,7 +516,7 @@ export async function collectCryptoBuzz({ fetchImpl = fetch, translate = true, n
     const combinedPtt = [...parsedPtt.posts];
     if (combinedPtt.length < 10 && parsedPtt.prevPageHref) {
       try {
-        const prevRes = await fetchImpl(`https://www.ptt.cc${parsedPtt.prevPageHref}`, reqOpts);
+        const prevRes = await fetchImpl(`https://www.ptt.cc${parsedPtt.prevPageHref}`, makeReqOpts(3000));
         if (prevRes.ok) {
           const prevHtml = await prevRes.text();
           const prevParsed = parsePttDigiCurrencyHtml(prevHtml, nowMs);
@@ -595,8 +618,8 @@ export async function collectCryptoBuzz({ fetchImpl = fetch, translate = true, n
         url: postUrl,
         publishedTs,
         publishedAt: formatTaipeiTime(publishedTs),
-        upvotes: Number(post.likeCount || post.totalReactionCount || post.reactionCount || 0),
-        comments: Number(post.commentCount || post.replyCount || 0),
+        upvotes: toNonNegInt(post.likeCount || post.totalReactionCount || post.reactionCount),
+        comments: toNonNegInt(post.commentCount || post.replyCount),
       });
       added += 1;
       if (added >= 8) break;
@@ -625,8 +648,8 @@ export async function collectCryptoBuzz({ fetchImpl = fetch, translate = true, n
         url,
         publishedTs,
         publishedAt: formatTaipeiTime(publishedTs),
-        upvotes: Number(hit.points || 0),
-        comments: Number(hit.num_comments || 0),
+        upvotes: toNonNegInt(hit.points),
+        comments: toNonNegInt(hit.num_comments),
       });
       added += 1;
       if (added >= 3) break;
@@ -656,12 +679,12 @@ export async function collectCryptoBuzz({ fetchImpl = fetch, translate = true, n
 
   // Enrich top 4 PTT DigiCurrency posts with real OP body & top push comments
   const pttTargets = rankedInitial.discussions
-    .filter((d) => d.source === 'PTT 數位貨幣板' && d.url && !d.excerpt)
+    .filter((d) => d.source === 'PTT 數位貨幣板' && isSafePttUrl(d.url) && !d.excerpt)
     .slice(0, 4);
   if (pttTargets.length > 0) {
     const pttBodies = await Promise.allSettled(
       pttTargets.map((item) =>
-        fetchImpl(item.url, { ...reqOpts, signal: AbortSignal.timeout(2200) }).then((r) =>
+        fetchImpl(item.url, makeReqOpts(2200)).then((r) =>
           r.ok ? r.text() : ''
         )
       )
@@ -680,12 +703,12 @@ export async function collectCryptoBuzz({ fetchImpl = fetch, translate = true, n
 
   if (translate && rankedInitial.discussions.length > 0) {
     const targets = rankedInitial.discussions
-      .filter((d) => !hasChinese(d.title))
+      .filter((d) => !hasChinese(d.title) || (d.excerpt && !hasChinese(d.excerpt)))
       .slice(0, 10);
     if (targets.length > 0) {
       const translatedList = await Promise.all(
         targets.map((item) =>
-          translateTitleAndExcerptZhTw(fetchImpl, item.originalTitle, item.excerpt)
+          translateTitleAndExcerptZhTw(fetchImpl, item.originalTitle || item.title, item.excerpt)
         )
       );
       targets.forEach((item, idx) => {
@@ -725,12 +748,28 @@ export async function collectCryptoBuzz({ fetchImpl = fetch, translate = true, n
 }
 
 export default async function handler(req, res) {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+
+  const method = req?.method ? String(req.method).toUpperCase() : 'GET';
+  if (method === 'OPTIONS') {
+    res.setHeader('Cache-Control', 'no-store');
+    return typeof res.end === 'function' ? res.status(204).end() : res.status(204).json({});
+  }
+  if (method !== 'GET' && method !== 'HEAD') {
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(405).json({ ok: false, error: 'Method not allowed' });
+  }
+
   const isForce = String(req?.query?.force || '') === '1';
   try {
     const payload = await collectCryptoBuzz({ translate: true });
     res.setHeader(
       'Cache-Control',
-      isForce || !payload.ok ? 'no-store' : 'public, s-maxage=120, stale-while-revalidate=240'
+      isForce || !payload.ok
+        ? 'no-store'
+        : 'public, max-age=0, s-maxage=120, stale-while-revalidate=240'
     );
     return res.status(200).json(payload);
   } catch (err) {

@@ -74,7 +74,15 @@ export function decodeXmlEntities(str) {
 
 function sanitizeHttpUrl(raw) {
   const s = String(raw || '').trim();
-  return /^https?:\/\//i.test(s) ? s : '';
+  if (!s || /[\s\u0000-\u001f\u007f]/.test(s)) return '';
+  try {
+    const parsed = new URL(s);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    if (parsed.username || parsed.password) return '';
+    return parsed.toString();
+  } catch {
+    return '';
+  }
 }
 
 function extractXmlTag(block, tag) {
@@ -376,6 +384,15 @@ export function normalizeAndFilterAnnouncements(
       ) {
         continue;
       }
+      if (existingByFp.sourceTier === item.sourceTier) {
+        if (item.pointsThreshold === null && existingByFp.pointsThreshold !== null) {
+          item.pointsThreshold = existingByFp.pointsThreshold;
+        }
+        if (item.scheduledTimeMs === null && existingByFp.scheduledTimeMs !== null) {
+          item.scheduledTimeMs = existingByFp.scheduledTimeMs;
+          item.scheduledAt = existingByFp.scheduledAt;
+        }
+      }
       byId.delete(existingByFp.id);
     }
 
@@ -498,7 +515,7 @@ async function fetchBinanceCmsCatalog(endpointBase, catalogId, fetchImpl, timeou
         code: String(art.code),
         title: String(art.title),
         summary: '',
-        url: `${ALPHA_ANNOUNCEMENT_URL_BASE}${String(art.code)}`,
+        url: `${ALPHA_ANNOUNCEMENT_URL_BASE}${encodeURIComponent(String(art.code).trim())}`,
         publishedTs: Number(art.releaseDate || Date.now()),
       });
     }
@@ -538,7 +555,7 @@ async function fetchBinanceNewsFeed(lang, pages, fetchImpl, timeoutMs) {
           code: vo.id ? `news-${vo.id}` : '',
           title: String(vo.title),
           summary: String(vo.subTitle || '').slice(0, 320),
-          url: sanitizeHttpUrl(vo.webLink) || (vo.id ? `https://www.binance.com/en/square/post/${vo.id}` : ''),
+          url: sanitizeHttpUrl(vo.webLink) || (vo.id ? `https://www.binance.com/en/square/post/${encodeURIComponent(String(vo.id))}` : ''),
           publishedTs,
         });
       }
@@ -627,6 +644,10 @@ export async function fetchBinanceAlphaAnnouncements({
   timeoutMs = 5500,
   nowMs = Date.now(),
 } = {}) {
+  const safeTimeoutMs =
+    Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0
+      ? Math.trunc(Number(timeoutMs))
+      : 5500;
   const compositeEndpoint =
     'https://www.binance.com/bapi/composite/v1/public/cms/article/list/query';
   const apexEndpoint =
@@ -641,27 +662,27 @@ export async function fetchBinanceAlphaAnnouncements({
     ...BINANCE_CMS_CATALOGS.map((cid) => ({
       label: `Binance官方(${cid})`,
       isOfficial: true,
-      run: () => fetchBinanceCmsCatalog(compositeEndpoint, cid, fetchImpl, timeoutMs),
+      run: () => fetchBinanceCmsCatalog(compositeEndpoint, cid, fetchImpl, safeTimeoutMs),
     })),
     ...[48, 128].map((cid) => ({
       label: `BinanceApex(${cid})`,
       isOfficial: true,
-      run: () => fetchBinanceCmsCatalog(apexEndpoint, cid, fetchImpl, timeoutMs),
+      run: () => fetchBinanceCmsCatalog(apexEndpoint, cid, fetchImpl, safeTimeoutMs),
     })),
     {
       label: 'BinanceNews快訊(EN)',
       isOfficial: true,
-      run: () => fetchBinanceNewsFeed('en', [1, 2, 3], fetchImpl, timeoutMs),
+      run: () => fetchBinanceNewsFeed('en', [1, 2, 3], fetchImpl, safeTimeoutMs),
     },
     {
       label: 'BinanceNews快訊(ZH)',
       isOfficial: true,
-      run: () => fetchBinanceNewsFeed('zh-TC', [1, 2], fetchImpl, timeoutMs),
+      run: () => fetchBinanceNewsFeed('zh-TC', [1, 2], fetchImpl, safeTimeoutMs),
     },
     {
       label: 'Alpha官方代幣清單',
       isOfficial: true,
-      run: () => fetchBinanceAlphaTokenSchedule(fetchImpl, timeoutMs, nowMs),
+      run: () => fetchBinanceAlphaTokenSchedule(fetchImpl, safeTimeoutMs, nowMs),
     },
     {
       label: 'GoogleNews(EN)',
@@ -671,7 +692,7 @@ export async function fetchBinanceAlphaAnnouncements({
           `https://news.google.com/rss/search?q=${enQuery}&hl=en-US&gl=US&ceid=US:en`,
           'Google News (EN)',
           fetchImpl,
-          timeoutMs,
+          safeTimeoutMs,
           15
         ),
     },
@@ -683,7 +704,7 @@ export async function fetchBinanceAlphaAnnouncements({
           `https://news.google.com/rss/search?q=${zhQuery}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant`,
           'Google 新聞 (繁中)',
           fetchImpl,
-          timeoutMs,
+          safeTimeoutMs,
           15
         ),
     },
@@ -695,7 +716,7 @@ export async function fetchBinanceAlphaAnnouncements({
           'https://www.blocktempo.com/feed/',
           '動區動趨 BlockTempo',
           fetchImpl,
-          timeoutMs,
+          safeTimeoutMs,
           15
         ),
     },
@@ -703,7 +724,7 @@ export async function fetchBinanceAlphaAnnouncements({
       label: '鏈新聞',
       isOfficial: false,
       run: () =>
-        fetchRssSource('https://abmedia.io/feed', '鏈新聞 ABMedia', fetchImpl, timeoutMs, 15),
+        fetchRssSource('https://abmedia.io/feed', '鏈新聞 ABMedia', fetchImpl, safeTimeoutMs, 15),
     },
   ];
 

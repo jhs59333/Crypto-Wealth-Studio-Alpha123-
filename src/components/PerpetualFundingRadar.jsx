@@ -88,12 +88,15 @@ function PerpetualFundingRadar({ syncTrigger = 0 }) {
   wsStateRef.current = wsState;
   const lastCacheWriteRef = useRef(0);
   const reconnectTimerRef = useRef(null);
+  const connectTimeoutRef = useRef(null);
   const reconnectAttemptRef = useRef(0);
   const inflightSyncRef = useRef(false);
+  const syncSeqRef = useRef(0);
 
   const syncRestSnapshot = useCallback(async (force = false) => {
     if (inflightSyncRef.current && !force) return;
     inflightSyncRef.current = true;
+    const seq = ++syncSeqRef.current;
     setSyncing(true);
     try {
       let json = null;
@@ -127,7 +130,7 @@ function PerpetualFundingRadar({ syncTrigger = 0 }) {
         json = await fetchOkxDirectFallbackSnapshot();
       }
 
-      if (!mountedRef.current || !json?.coins) return;
+      if (!mountedRef.current || seq !== syncSeqRef.current || !json?.coins) return;
 
       // Update per-symbol funding interval map (e.g. ONDO 4H vs BTC/ETH/ADA/HBAR/LINK 8H)
       const nextIntervals = { ...intervalMapRef.current };
@@ -182,12 +185,14 @@ function PerpetualFundingRadar({ syncTrigger = 0 }) {
         setWsState('polling');
       }
     } catch {
-      if (mountedRef.current) {
+      if (mountedRef.current && seq === syncSeqRef.current) {
         setErrorMsg('永續合約即時端點暫時無回應');
       }
     } finally {
-      inflightSyncRef.current = false;
-      if (mountedRef.current) setSyncing(false);
+      if (seq === syncSeqRef.current) {
+        inflightSyncRef.current = false;
+        if (mountedRef.current) setSyncing(false);
+      }
     }
   }, []);
 
@@ -197,6 +202,10 @@ function PerpetualFundingRadar({ syncTrigger = 0 }) {
     if (reconnectTimerRef.current) {
       clearTimeout(reconnectTimerRef.current);
       reconnectTimerRef.current = null;
+    }
+    if (connectTimeoutRef.current) {
+      clearTimeout(connectTimeoutRef.current);
+      connectTimeoutRef.current = null;
     }
 
     const prevWs = wsRef.current;
@@ -209,7 +218,22 @@ function PerpetualFundingRadar({ syncTrigger = 0 }) {
       const ws = new WebSocket(BINANCE_MARK_PRICE_WS_URL);
       wsRef.current = ws;
 
+      connectTimeoutRef.current = setTimeout(() => {
+        connectTimeoutRef.current = null;
+        if (ws.readyState !== WebSocket.OPEN) {
+          try {
+            ws.close();
+          } catch {
+            // ignore close error
+          }
+        }
+      }, 6000);
+
       ws.onopen = () => {
+        if (connectTimeoutRef.current) {
+          clearTimeout(connectTimeoutRef.current);
+          connectTimeoutRef.current = null;
+        }
         if (!mountedRef.current) {
           ws.close();
           return;
@@ -229,6 +253,10 @@ function PerpetualFundingRadar({ syncTrigger = 0 }) {
       };
 
       const scheduleReconnect = () => {
+        if (connectTimeoutRef.current) {
+          clearTimeout(connectTimeoutRef.current);
+          connectTimeoutRef.current = null;
+        }
         if (!mountedRef.current) return;
         if (wsRef.current === ws) {
           wsRef.current = null;
@@ -272,6 +300,10 @@ function PerpetualFundingRadar({ syncTrigger = 0 }) {
       if (reconnectTimerRef.current) {
         clearTimeout(reconnectTimerRef.current);
         reconnectTimerRef.current = null;
+      }
+      if (connectTimeoutRef.current) {
+        clearTimeout(connectTimeoutRef.current);
+        connectTimeoutRef.current = null;
       }
       const ws = wsRef.current;
       wsRef.current = null;

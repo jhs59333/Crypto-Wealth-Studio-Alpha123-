@@ -32,10 +32,13 @@ export function validateAllowedWebhookUrl(raw) {
     };
   }
   if (hostname === 'api.day.app') {
-    if (parsed.pathname.length <= 1) {
+    if (!/^\/[^\s?#]+/.test(parsed.pathname) || parsed.pathname.length <= 1) {
       return { ok: false, error: 'Invalid Bark device path' };
     }
-  } else if (!parsed.pathname.startsWith(rule.prefix)) {
+  } else if (
+    !parsed.pathname.startsWith(rule.prefix) ||
+    parsed.pathname.length <= rule.prefix.length
+  ) {
     return {
       ok: false,
       error: `Path for "${hostname}" must start with ${rule.prefix}`,
@@ -65,7 +68,8 @@ function buildWebhookPayload(hostname, title, body) {
 
 export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
-  if (req.method !== 'POST') {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  if (req?.method !== 'POST') {
     return res.status(405).json({ ok: false, error: 'Method not allowed' });
   }
 
@@ -77,7 +81,7 @@ export default async function handler(req, res) {
       return res.status(400).json({ ok: false, error: 'Invalid JSON body' });
     }
   }
-  if (!bodyObj || typeof bodyObj !== 'object') {
+  if (!bodyObj || typeof bodyObj !== 'object' || Array.isArray(bodyObj)) {
     return res.status(400).json({ ok: false, error: 'Invalid request body' });
   }
 
@@ -86,8 +90,12 @@ export default async function handler(req, res) {
     return res.status(400).json({ ok: false, error: check.error });
   }
 
-  const title = String(bodyObj.title || 'Crypto Wealth Studio Alert').slice(0, 240);
-  const body = String(bodyObj.body || '').slice(0, 1800);
+  const title = (
+    typeof bodyObj.title === 'string' && bodyObj.title.trim()
+      ? bodyObj.title.trim()
+      : 'Crypto Wealth Studio Alert'
+  ).slice(0, 240);
+  const body = (typeof bodyObj.body === 'string' ? bodyObj.body : '').slice(0, 1800);
   const payload = buildWebhookPayload(check.hostname, title, body);
 
   try {

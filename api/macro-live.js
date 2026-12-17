@@ -447,10 +447,15 @@ async function fetchFearAndGreed() {
     .slice(0, 30)
     .reverse()
     .map((r) => {
-      const v = Number(r?.value);
+      const rv = r?.value;
+      const v =
+        rv === null || rv === undefined || String(rv).trim() === '' ? NaN : Number(rv);
       const t = Number(r?.timestamp || 0);
       return {
-        date: t > 0 ? new Date(t * 1000).toISOString().slice(5, 10) : '',
+        date:
+          Number.isFinite(t) && t > 0 && t < 8.64e12
+            ? new Date(t * 1000).toISOString().slice(5, 10)
+            : '',
         value: Number.isFinite(v) ? v : null,
         classification: String(r?.value_classification || ''),
       };
@@ -466,7 +471,10 @@ async function fetchFearAndGreed() {
         : null,
     classification,
     zhLabel: FNG_ZH_MAP[classification] || classification,
-    updatedAtIso: tsSec > 0 ? new Date(tsSec * 1000).toISOString() : new Date().toISOString(),
+    updatedAtIso:
+      Number.isFinite(tsSec) && tsSec > 0 && tsSec < 8.64e12
+        ? new Date(tsSec * 1000).toISOString()
+        : new Date().toISOString(),
     history30,
   };
 }
@@ -615,8 +623,10 @@ async function fetchUs10yHistory() {
   const points = [];
   for (let i = 0; i < timestamps.length; i += 1) {
     const ts = Number(timestamps[i]);
-    const raw = Number(closes[i]);
-    if (!Number.isFinite(ts) || ts <= 0 || !Number.isFinite(raw) || raw <= 0) continue;
+    const rawVal = closes[i];
+    if (rawVal === null || rawVal === undefined || String(rawVal).trim() === '') continue;
+    const raw = Number(rawVal);
+    if (!Number.isFinite(ts) || ts <= 0 || ts >= 8.64e12 || !Number.isFinite(raw) || raw <= 0) continue;
     const yieldPct = raw > 15 ? raw / 10 : raw;
     const date = new Date(ts * 1000).toISOString().slice(0, 10);
     points.push({ date, yieldPct: Number(yieldPct.toFixed(3)) });
@@ -625,6 +635,20 @@ async function fetchUs10yHistory() {
 }
 
 export default async function handler(req, res) {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+
+  const method = req?.method ? String(req.method).toUpperCase() : 'GET';
+  if (method === 'OPTIONS') {
+    res.setHeader('Cache-Control', 'no-store');
+    return typeof res.end === 'function' ? res.status(204).end() : res.status(204).json({});
+  }
+  if (method !== 'GET' && method !== 'HEAD') {
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(405).json({ ok: false, error: 'Method not allowed' });
+  }
+
   const isForce = String(req?.query?.force || '') === '1';
 
   if (String(req?.query?.us10yHistory || '') === '1') {
@@ -632,7 +656,9 @@ export default async function handler(req, res) {
       const points = await fetchUs10yHistory();
       res.setHeader(
         'Cache-Control',
-        isForce || points.length === 0 ? 'no-store' : 'public, s-maxage=300, stale-while-revalidate=600'
+        isForce || points.length === 0
+          ? 'no-store'
+          : 'public, max-age=0, s-maxage=300, stale-while-revalidate=600'
       );
       return res.status(200).json({
         ok: points.length > 0,
@@ -650,35 +676,50 @@ export default async function handler(req, res) {
     }
   }
 
-  const tasks = await Promise.allSettled([
-    fetchFearAndGreed(),
-    fetchStablecoins(),
-    fetchLiveMacroAnchors(),
-    fetchFarsideEtfFlows(),
-  ]);
-  const fearGreed = tasks[0].status === 'fulfilled' ? tasks[0].value : null;
-  const stablecoins = tasks[1].status === 'fulfilled' ? tasks[1].value : null;
-  const anchors = tasks[2].status === 'fulfilled' ? tasks[2].value : null;
-  const etfFlows = tasks[3].status === 'fulfilled' ? tasks[3].value : null;
-  const sources = [];
-  if (fearGreed) sources.push('Alternative.me');
-  if (stablecoins) sources.push('DefiLlama');
-  if (anchors) sources.push('Yahoo Finance');
-  if (etfFlows && ((etfFlows.btc?.length || 0) > 0 || (etfFlows.eth?.length || 0) > 0)) {
-    sources.push('Farside ETF');
+  try {
+    const tasks = await Promise.allSettled([
+      fetchFearAndGreed(),
+      fetchStablecoins(),
+      fetchLiveMacroAnchors(),
+      fetchFarsideEtfFlows(),
+    ]);
+    const fearGreed = tasks[0].status === 'fulfilled' ? tasks[0].value : null;
+    const stablecoins = tasks[1].status === 'fulfilled' ? tasks[1].value : null;
+    const anchors = tasks[2].status === 'fulfilled' ? tasks[2].value : null;
+    const etfFlows = tasks[3].status === 'fulfilled' ? tasks[3].value : null;
+    const sources = [];
+    if (fearGreed) sources.push('Alternative.me');
+    if (stablecoins) sources.push('DefiLlama');
+    if (anchors) sources.push('Yahoo Finance');
+    if (etfFlows && ((etfFlows.btc?.length || 0) > 0 || (etfFlows.eth?.length || 0) > 0)) {
+      sources.push('Farside ETF');
+    }
+
+    res.setHeader(
+      'Cache-Control',
+      isForce || sources.length === 0
+        ? 'no-store'
+        : 'public, max-age=0, s-maxage=60, stale-while-revalidate=120'
+    );
+
+    return res.status(200).json({
+      fetchedAt: new Date().toISOString(),
+      sources,
+      fearGreed,
+      stablecoins,
+      anchors,
+      etfFlows,
+    });
+  } catch (err) {
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(200).json({
+      fetchedAt: new Date().toISOString(),
+      sources: [],
+      fearGreed: null,
+      stablecoins: null,
+      anchors: null,
+      etfFlows: null,
+      error: err?.message || 'Failed to fetch macro data',
+    });
   }
-
-  res.setHeader(
-    'Cache-Control',
-    isForce || sources.length === 0 ? 'no-store' : 'public, s-maxage=60, stale-while-revalidate=120'
-  );
-
-  return res.status(200).json({
-    fetchedAt: new Date().toISOString(),
-    sources,
-    fearGreed,
-    stablecoins,
-    anchors,
-    etfFlows,
-  });
 }

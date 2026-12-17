@@ -205,11 +205,15 @@ export async function pollAlphaAnnouncements({ force = false, alertConfig = null
           body: alertPayload.body,
         },
       ]);
-      await sendAlertNotification({
-        title: alertPayload.title,
-        body: alertPayload.body,
-        config: { ...cfg, enabled: true },
-      });
+      try {
+        await sendAlertNotification({
+          title: alertPayload.title,
+          body: alertPayload.body,
+          config: { ...cfg, enabled: true },
+        });
+      } catch {
+        // Non-blocking: always persist seenIds so a webhook failure does not re-trigger alert storms
+      }
     }
 
     const mergedUnread = [

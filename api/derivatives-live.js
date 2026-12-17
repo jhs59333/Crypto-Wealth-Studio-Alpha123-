@@ -25,6 +25,12 @@ function toFiniteOrNull(val) {
   return Number.isFinite(n) ? n : null;
 }
 
+function safeIsoFromMs(ms) {
+  const n = toFiniteOrNull(ms);
+  if (n === null || n <= 0 || n >= 8.64e15) return '';
+  return new Date(n).toISOString();
+}
+
 function computeAnnualizedPct(fundingRatePct, fundingIntervalHours = 8) {
   if (!Number.isFinite(fundingRatePct)) return null;
   const interval =
@@ -101,7 +107,11 @@ async function fetchBinanceFuturesAll(targetSymbols) {
         const fundingRatePct = rawRate !== null ? rawRate * 100 : null;
         const markPrice = toFiniteOrNull(pRow.markPrice);
         const indexPrice = toFiniteOrNull(pRow.indexPrice);
-        const nextFundingTimeMs = toFiniteOrNull(pRow.nextFundingTime);
+        const rawNextFundingMs = toFiniteOrNull(pRow.nextFundingTime);
+        const nextFundingTimeMs =
+          rawNextFundingMs !== null && rawNextFundingMs > 0 && rawNextFundingMs < 8.64e15
+            ? rawNextFundingMs
+            : null;
         const fundingIntervalHours = intervalByPair[pair] ?? 8;
 
         const [oiRes, lsRes] = await Promise.allSettled([
@@ -154,7 +164,7 @@ async function fetchBinanceFuturesAll(targetSymbols) {
           markPrice,
           indexPrice,
           nextFundingTimeMs,
-          nextFundingTime: nextFundingTimeMs ? new Date(nextFundingTimeMs).toISOString() : '',
+          nextFundingTime: safeIsoFromMs(nextFundingTimeMs),
           openInterestUsd,
           openInterestCoin,
           longShortRatio,
@@ -196,9 +206,9 @@ async function fetchOkxDerivativesForCoin({ symbol, instId, ccy }) {
       if (row && r !== null) {
         fundingRatePct = r * 100;
         const nft = toFiniteOrNull(row?.nextFundingTime);
-        if (nft !== null && nft > 0) {
+        if (nft !== null && nft > 0 && nft < 8.64e15) {
           nextFundingTimeMs = nft;
-          nextFundingTime = new Date(nft).toISOString();
+          nextFundingTime = safeIsoFromMs(nft);
         }
       }
     } catch {
@@ -234,7 +244,12 @@ async function fetchOkxDerivativesForCoin({ symbol, instId, ccy }) {
     }
   }
 
-  if (fundingRatePct === null && openInterestUsd === null && longShortRatio === null) {
+  if (
+    fundingRatePct === null &&
+    openInterestUsd === null &&
+    openInterestCoin === null &&
+    longShortRatio === null
+  ) {
     return null;
   }
 
@@ -255,48 +270,76 @@ async function fetchOkxDerivativesForCoin({ symbol, instId, ccy }) {
 }
 
 export default async function handler(req, res) {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+
+  const method = req?.method ? String(req.method).toUpperCase() : 'GET';
+  if (method === 'OPTIONS') {
+    res.setHeader('Cache-Control', 'no-store');
+    return typeof res.end === 'function' ? res.status(204).end() : res.status(204).json({});
+  }
+  if (method !== 'GET' && method !== 'HEAD') {
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(405).json({ ok: false, error: 'Method not allowed' });
+  }
+
   const isForce = String(req?.query?.force || '') === '1';
   const scope = String(req?.query?.scope || 'major').trim().toLowerCase() === 'all' ? 'all' : 'major';
   const targetSymbols = scope === 'all' ? ALL_SYMBOLS : MAJOR_SYMBOLS;
 
-  const coins = {};
-  const sourceSet = new Set();
+  try {
+    const coins = {};
+    const sourceSet = new Set();
 
-  // Primary source: Binance USDⓈ-M Futures (matches user's Binance trading desk)
-  const binanceCoins = await fetchBinanceFuturesAll(targetSymbols);
-  for (const [sym, data] of Object.entries(binanceCoins)) {
-    coins[sym] = data;
-    sourceSet.add(data.provider);
-  }
-
-  // Fallback for any missing symbol (e.g. Vercel geo-restriction on fapi.binance.com)
-  const missingSymbols = targetSymbols.filter((item) => !coins[item.symbol]);
-  for (let i = 0; i < missingSymbols.length; i += BATCH_SIZE) {
-    if (i > 0) {
-      await sleep(BATCH_DELAY_MS);
+    // Primary source: Binance USDⓈ-M Futures (matches user's Binance trading desk)
+    const binanceCoins = await fetchBinanceFuturesAll(targetSymbols);
+    for (const [sym, data] of Object.entries(binanceCoins)) {
+      coins[sym] = data;
+      sourceSet.add(data.provider);
     }
-    const batch = missingSymbols.slice(i, i + BATCH_SIZE);
-    const results = await Promise.all(batch.map((item) => fetchOkxDerivativesForCoin(item)));
-    for (const data of results) {
-      if (data) {
-        coins[data.symbol] = data;
-        sourceSet.add(data.provider);
+
+    // Fallback for any missing symbol (e.g. Vercel geo-restriction on fapi.binance.com)
+    const missingSymbols = targetSymbols.filter((item) => !coins[item.symbol]);
+    for (let i = 0; i < missingSymbols.length; i += BATCH_SIZE) {
+      if (i > 0) {
+        await sleep(BATCH_DELAY_MS);
+      }
+      const batch = missingSymbols.slice(i, i + BATCH_SIZE);
+      const results = await Promise.all(batch.map((item) => fetchOkxDerivativesForCoin(item)));
+      for (const data of results) {
+        if (data) {
+          coins[data.symbol] = data;
+          sourceSet.add(data.provider);
+        }
       }
     }
+
+    const sources = [...sourceSet];
+    const ok = Object.keys(coins).length > 0;
+    res.setHeader(
+      'Cache-Control',
+      isForce || !ok
+        ? 'no-store'
+        : 'public, max-age=0, s-maxage=15, stale-while-revalidate=30'
+    );
+
+    return res.status(200).json({
+      ok,
+      scope,
+      fetchedAt: new Date().toISOString(),
+      sources,
+      coins,
+    });
+  } catch (err) {
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(200).json({
+      ok: false,
+      scope,
+      fetchedAt: new Date().toISOString(),
+      sources: [],
+      coins: {},
+      error: err?.message || 'Failed to fetch derivatives data',
+    });
   }
-
-  const sources = [...sourceSet];
-  const ok = Object.keys(coins).length > 0;
-  res.setHeader(
-    'Cache-Control',
-    isForce || !ok ? 'no-store' : 'public, s-maxage=15, stale-while-revalidate=30'
-  );
-
-  return res.status(200).json({
-    ok,
-    scope,
-    fetchedAt: new Date().toISOString(),
-    sources,
-    coins,
-  });
 }

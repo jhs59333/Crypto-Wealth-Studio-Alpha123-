@@ -6,6 +6,7 @@ import {
   applyDeepWaterOrderFill,
   createDefaultPortfolioState,
   executeDailyDca,
+  summarizeDeepWaterOrders,
   undoLatestDcaRecord,
 } from '../src/utils/portfolioStore.js';
 import { createDefaultDualInvestState } from '../src/utils/dualInvestEngine.js';
@@ -131,4 +132,32 @@ test('3. Detects overdue 16:00 CST Dual Investment settlement, TWAP readiness, T
   assert.ok(actions.some((a) => a.kind === 'take_profit_hit'));
   assert.ok(actions.some((a) => a.kind === 'alpha_airdrop_unread'));
   assert.ok(actions.some((a) => a.kind === 'alpha_checkin_pending'));
+});
+
+test('4. Bugfix regressions: malformed deepWaterOrders never emit NaN in autopilot or summarizeDeepWaterOrders', () => {
+  const base = createDefaultPortfolioState();
+  const portfolio = {
+    ...base,
+    deepWaterOrders: [
+      { id: 'bad-order-nan', symbol: 'BTC', exchange: 'binance', label: '壞掉的掛單', limitPrice: 50000, qty: 'NaN' },
+      ...base.deepWaterOrders,
+    ],
+  };
+  const actions = buildDailyAutopilotActions({
+    portfolio,
+    dualState: createDefaultDualInvestState(),
+    prices: makePrices({ BTC: { price: 44000 }, ETH: { price: 1450 } }),
+    radarEvents: [],
+    nowMs: Date.parse('2026-12-06T14:00:00+08:00'),
+    privacyMode: false,
+  });
+  assert.equal(actions.some((a) => a.id === 'deep-hit-bad-order-nan'), false);
+  assert.equal(actions.some((a) => String(a.detail).includes('NaN')), false);
+
+  const summary = summarizeDeepWaterOrders(base, {
+    BTC: { price: 0 },
+    ETH: { price: Number.NaN },
+  });
+  assert.ok(Number.isFinite(summary.totalMarketCost) && summary.totalMarketCost > 0);
+  assert.ok(Number.isFinite(summary.totalSavings));
 });

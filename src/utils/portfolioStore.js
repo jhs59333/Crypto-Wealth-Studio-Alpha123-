@@ -587,11 +587,11 @@ export function applyDeepWaterOrderFill(prevPortfolio, order, dateKey) {
   const todayStr = resolvedDateKey.replace(/-/g, '/');
   const ex = order.exchange === 'okx' ? 'okx' : getDefaultExchangeForSymbol(sym);
   const cashField = ex === 'okx' ? 'okxAvailableUsdt' : 'binanceAvailableUsdt';
-  const prevCash = Number(prev[cashField] || 0);
+  const prevCash = Number.isFinite(Number(prev[cashField])) ? Math.max(0, Number(prev[cashField])) : 0;
   const nextCash = Math.max(0, Number((prevCash - limitCost).toFixed(2)));
   const prevPos = prev.positions?.[sym] || { held: 0, avgPrice: 0, target: null, note: '' };
-  const prevHeld = Number(prevPos.held || 0);
-  const prevAvgPrice = Number(prevPos.avgPrice || 0);
+  const prevHeld = Number.isFinite(Number(prevPos.held)) ? Math.max(0, Number(prevPos.held)) : 0;
+  const prevAvgPrice = Number.isFinite(Number(prevPos.avgPrice)) ? Math.max(0, Number(prevPos.avgPrice)) : 0;
   const nextHeld = Number((prevHeld + qty).toFixed(8));
   const totalCost = prevHeld * prevAvgPrice + limitCost;
   const nextAvg = nextHeld > 0 ? totalCost / nextHeld : limitPrice;
@@ -712,8 +712,8 @@ export function recordRealSell(prevPortfolio, { symbol, exchange, qty, price, fe
   }
 
   const prevPos = prev.positions?.[sym] || { held: 0, avgPrice: 0, target: null, note: '' };
-  const prevHeld = Number(prevPos.held || 0);
-  const prevAvgPrice = Number(prevPos.avgPrice || 0);
+  const prevHeld = Number.isFinite(Number(prevPos.held)) ? Math.max(0, Number(prevPos.held)) : 0;
+  const prevAvgPrice = Number.isFinite(Number(prevPos.avgPrice)) ? Math.max(0, Number(prevPos.avgPrice)) : 0;
   const actualQty = Math.min(prevHeld, reqQty);
   if (actualQty <= 0) return prevPortfolio;
 
@@ -727,7 +727,7 @@ export function recordRealSell(prevPortfolio, { symbol, exchange, qty, price, fe
 
   const ex = exchange === 'okx' || exchange === 'binance' ? exchange : getDefaultExchangeForSymbol(sym);
   const cashField = ex === 'okx' ? 'okxAvailableUsdt' : 'binanceAvailableUsdt';
-  const prevCash = Number(prev[cashField] || 0);
+  const prevCash = Number.isFinite(Number(prev[cashField])) ? Math.max(0, Number(prev[cashField])) : 0;
   const nextCash = Number((prevCash + netProceeds).toFixed(2));
   const resolvedDateKey = resolveDateKey(dateKey);
   const asOfStr = resolvedDateKey.replace(/-/g, '/');
@@ -905,7 +905,14 @@ export function summarizeDeepWaterOrders(portfolio, prices = {}, fallbackPrices 
         ? o.exchange
         : getDefaultExchangeForSymbol(o.symbol);
     const limitCost = Number(o.limitPrice || 0) * Number(o.qty || 0);
-    const marketPrice = prices[o.symbol]?.price ?? resolvedFallback[o.symbol] ?? Number(o.limitPrice || 0);
+    const livePx = Number(prices?.[o.symbol]?.price);
+    const fbPx = Number(resolvedFallback[o.symbol]);
+    const marketPrice =
+      Number.isFinite(livePx) && livePx > 0
+        ? livePx
+        : Number.isFinite(fbPx) && fbPx > 0
+        ? fbPx
+        : Number(o.limitPrice || 0);
     const marketCost = marketPrice * Number(o.qty || 0);
     const savings = marketCost - limitCost;
     const realFill = safePortfolio.realFilledOrderIds?.[o.id] || null;
