@@ -57,7 +57,8 @@ export function parseCliArgs(argv = []) {
 export function resolveDigestWindow(windowFlag = 'auto', nowMs = Date.now()) {
   const raw = String(windowFlag || 'auto').trim().toLowerCase();
   if (raw === '1605' || raw === '2230') return raw;
-  const safeNow = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const rawNum = nowMs === null || nowMs === undefined || nowMs === '' ? NaN : Number(nowMs);
+  const safeNow = Number.isFinite(rawNum) && rawNum > 0 ? rawNum : Date.now();
   const taipeiDate = new Date(safeNow + CST_OFFSET_MS);
   const minsOfDay = taipeiDate.getUTCHours() * 60 + taipeiDate.getUTCMinutes();
   return minsOfDay >= 15 * 60 && minsOfDay < 20 * 60 ? '1605' : '2230';
@@ -440,7 +441,8 @@ export async function runDualDigest({
   fetchImpl = fetch,
   env = process.env,
 } = {}) {
-  const safeNow = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const rawNum = nowMs === null || nowMs === undefined || nowMs === '' ? NaN : Number(nowMs);
+  const safeNow = Number.isFinite(rawNum) && rawNum > 0 ? rawNum : Date.now();
   const windowMode = resolveDigestWindow(window, safeNow);
 
   const shouldSkipNetwork =

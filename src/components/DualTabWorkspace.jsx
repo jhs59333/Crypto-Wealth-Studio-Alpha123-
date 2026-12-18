@@ -22,7 +22,7 @@ export default function DualTabWorkspace({
   dualInvestBanner = null,
   onDismissDualBanner,
   onShowDualBanner,
-  nowMsOverride = null,
+  nowMsOverride = undefined,
 }) {
   const [portfolio, setPortfolio] = useState(readPortfolioState);
   const mountedRef = useRef(false);

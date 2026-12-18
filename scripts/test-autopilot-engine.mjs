@@ -1,7 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { buildDailyAutopilotActions } from '../src/utils/autopilotEngine.js';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { createServer as createViteServer } from 'vite';
+
+import {
+  buildDailyAutopilotActions,
+  computeDailyRitualProgress,
+} from '../src/utils/autopilotEngine.js';
 import {
   applyDeepWaterOrderFill,
   createDefaultPortfolioState,
@@ -160,4 +167,82 @@ test('4. Bugfix regressions: malformed deepWaterOrders never emit NaN in autopil
   });
   assert.ok(Number.isFinite(summary.totalMarketCost) && summary.totalMarketCost > 0);
   assert.ok(Number.isFinite(summary.totalSavings));
+});
+
+test('5. P0-3 computeDailyRitualProgress & DailyAutopilotBar SSR render 60s daily loop badges cleanly', async () => {
+  const nowMs = Date.parse('2026-12-17T22:45:00+08:00');
+  const portfolio0 = createDefaultPortfolioState();
+  const dual0 = createDefaultDualInvestState();
+  const alpha0 = [{ id: 'a1', entries: { '2026-12-16': { actualVolume: 1024 } } }];
+
+  const prog0 = computeDailyRitualProgress({
+    portfolio: portfolio0,
+    dualState: dual0,
+    alphaAccounts: alpha0,
+    radarEvents: [],
+    nowMs,
+  });
+  assert.equal(prog0.completedCount, 0);
+  assert.equal(prog0.totalCount, 3);
+  assert.equal(prog0.allDone, false);
+
+  const afterDca = executeDailyDca(portfolio0, makePrices(), '2026-12-17').portfolio;
+  const prog2 = computeDailyRitualProgress({
+    portfolio: afterDca,
+    dualState: dual0,
+    alphaAccounts: [{ id: 'a1', entries: { '2026-12-17': { actualVolume: 1024 } } }],
+    radarEvents: [],
+    nowMs,
+  });
+  assert.equal(prog2.completedCount, 2);
+
+  const dualDoneState = {
+    ...dual0,
+    records: [
+      {
+        id: 'di-tomorrow',
+        symbol: 'BTC',
+        side: 'buy_low',
+        outcome: 'open',
+        dateKey: '2026-12-18',
+        settlementTime: '2026-12-18 16:00 CST',
+      },
+    ],
+  };
+  const prog3 = computeDailyRitualProgress({
+    portfolio: afterDca,
+    dualState: dualDoneState,
+    alphaAccounts: [{ id: 'a1', entries: { '2026-12-17': { actualVolume: 1024 } } }],
+    radarEvents: [],
+    nowMs,
+  });
+  assert.equal(prog3.completedCount, 3);
+  assert.equal(prog3.allDone, true);
+
+  const vite = await createViteServer({
+    server: { middlewareMode: true },
+    appType: 'custom',
+    logLevel: 'silent',
+  });
+  try {
+    const barMod = await vite.ssrLoadModule('/src/components/DailyAutopilotBar.jsx');
+    const htmlPending = renderToStaticMarkup(
+      React.createElement(barMod.default, {
+        actions: [{ id: 'dca-pending', kind: 'dca_pending', severity: 'medium', title: '今日定投待執行', detail: '詳情', actionLabel: '執行' }],
+        ritualProgress: prog2,
+      })
+    );
+    assert.ok(htmlPending.includes('今日閉環 2/3'));
+    assert.ok(htmlPending.includes('✓ 今日定投'));
+    assert.ok(htmlPending.includes('○ 16:00 雙幣'));
+    assert.equal(htmlPending.includes('NaN'), false);
+
+    const htmlAllDone = renderToStaticMarkup(
+      React.createElement(barMod.default, { actions: [], ritualProgress: prog3 })
+    );
+    assert.ok(htmlAllDone.includes('今日閉環 3/3'));
+    assert.ok(htmlAllDone.includes('✓ 16:00 雙幣'));
+  } finally {
+    await vite.close();
+  }
 });

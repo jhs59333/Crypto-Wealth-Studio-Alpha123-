@@ -37,6 +37,9 @@ import {
   ALPHA_STORAGE_KEY,
   ALPHA_UTC_CUTOFF_KEY,
   ALPHA_UPDATED_EVENT,
+  calcTradePts,
+  computeAccountRolling15,
+  computeEntryDayNet,
   extractAlphaTokenSymbol,
   getEntryAirdrops,
 } from '../utils/alphaStore';
@@ -114,48 +117,6 @@ function NumericCellInput({
   );
 }
 
-function computeEntryDayNet(acc, dateKey, entry, autoBalanceUnlogged) {
-  const hasAnyEntry = Object.keys(acc?.entries || {}).length > 0;
-  let dayGross = 0;
-  let dayDeduct = 0;
-  if (entry) {
-    const eff = safeNum(entry.actualVolume) * (safeNum(entry.multiplier, 1) || 1);
-    const tPts = calcTradePts(eff);
-    const bPts = safeNum(entry.balancePts ?? acc.defaultBalancePts, 0);
-    dayGross = eff > 0 ? tPts + bPts : bPts;
-    dayDeduct = safeNum(entry.claimDeductPts);
-  } else if (autoBalanceUnlogged && hasAnyEntry) {
-    dayGross = safeNum(acc.defaultBalancePts);
-  }
-  return { dayGross, dayDeduct };
-}
-
-function computeAccountRolling15(acc, anchorDate, autoBalanceUnlogged) {
-  const entries = acc?.entries || {};
-  let grossPts = 0;
-  let totalDeducted = 0;
-  let expiringTomorrowPts = 0;
-
-  for (let offset = 0; offset < 15; offset += 1) {
-    const d = new Date(anchorDate);
-    d.setDate(anchorDate.getDate() - offset);
-    const key = formatDateKey(d.getFullYear(), d.getMonth() + 1, d.getDate());
-    const { dayGross, dayDeduct } = computeEntryDayNet(acc, key, entries[key], autoBalanceUnlogged);
-    grossPts += dayGross;
-    totalDeducted += dayDeduct;
-    if (offset === 14) {
-      expiringTomorrowPts = dayGross - dayDeduct;
-    }
-  }
-
-  return {
-    netPts: grossPts - totalDeducted,
-    grossPts,
-    totalDeducted,
-    expiringTomorrowPts,
-  };
-}
-
 function getLatestNonZeroEntry(acc) {
   const entries = acc?.entries || {};
   const keys = Object.keys(entries).sort((a, b) => b.localeCompare(a));
@@ -205,11 +166,6 @@ function computeRecent7dAvg(acc) {
 
 function getDaysInMonth(year, month1Based) {
   return new Date(year, month1Based, 0).getDate();
-}
-
-function calcTradePts(effectiveVol) {
-  if (!effectiveVol || effectiveVol < 2) return 0;
-  return Math.floor(Math.log2(effectiveVol));
 }
 
 function pad2(n) {

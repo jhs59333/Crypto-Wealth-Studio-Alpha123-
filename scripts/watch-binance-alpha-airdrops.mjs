@@ -10,6 +10,8 @@ import {
   formatAlphaDailyBriefNotification,
 } from '../src/utils/alphaAnnouncementCore.js';
 import { validateAllowedWebhookUrl } from '../api/send-alert.js';
+import { evaluateAlphaAccountsForAirdrop } from '../src/utils/alphaStore.js';
+import { fetchOptionalGistLedger } from './notify-wealth-loop.mjs';
 
 function parseCliArgs(argv) {
   const args = {
@@ -296,8 +298,29 @@ export async function runWatchPass({
 
   let deliveries = [];
   let payload = null;
+  let accountReadiness = null;
   if (alertNewItems.length > 0) {
     payload = formatAlphaAirdropNotification(alertNewItems);
+    const gist = await fetchOptionalGistLedger({ env, fetchImpl, timeoutMs: 4000 });
+    if (gist.alphaAccounts?.length > 0) {
+      const detectedThreshold =
+        alertNewItems.map((it) => Number(it.pointsThreshold)).find((n) => Number.isFinite(n) && n > 0) ||
+        200;
+      const anchorCst = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+      accountReadiness = evaluateAlphaAccountsForAirdrop({
+        accounts: gist.alphaAccounts,
+        pointsThreshold: detectedThreshold,
+        anchorDate: anchorCst,
+        autoBalanceUnlogged: gist.autoBalanceUnlogged,
+        privacyMode: String(env.WEALTH_LOOP_PRIVACY || '').toLowerCase() === 'true',
+      });
+      if (accountReadiness.summaryLine) {
+        payload = {
+          ...payload,
+          body: `${payload.body}\n${accountReadiness.summaryLine}`,
+        };
+      }
+    }
     deliveries = await dispatchMultiChannelPush(payload, { env, fetchImpl, dryRun, winNotify });
   }
 
@@ -331,6 +354,7 @@ export async function runWatchPass({
     officialAvailable: fetched.officialAvailable,
     sources: fetched.sources,
     forecast: fetched.forecast,
+    accountReadiness,
     deliveries,
     payload,
   };
@@ -341,7 +365,8 @@ export function resolveDailyBriefSlotLabel(slot, nowMs = Date.now()) {
   if (norm === 'morning') return '早盤 09:30 空投預報';
   if (norm === 'afternoon') return '午盤 15:00 空投預報';
   if (norm === 'manual') return '即時空投預報';
-  const safeNow = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const rawNum = nowMs === null || nowMs === undefined || nowMs === '' ? NaN : Number(nowMs);
+  const safeNow = Number.isFinite(rawNum) && rawNum > 0 ? rawNum : Date.now();
   const cstHour = new Date(safeNow + 8 * 3600_000).getUTCHours();
   if (cstHour < 12) return '早盤 09:30 空投預報';
   if (cstHour >= 13 && cstHour < 18) return '午盤 15:00 空投預報';
@@ -380,6 +405,27 @@ export async function runDailyAlphaBrief({
         ].join('\n'),
         url: 'https://www.binance.com/en/alpha',
       };
+  let accountReadiness = null;
+  if (fetched.ok && forecast?.hasAirdropTodayOrUpcoming && payload) {
+    const gist = await fetchOptionalGistLedger({ env, fetchImpl, timeoutMs: 4000 });
+    if (gist.alphaAccounts?.length > 0) {
+      const activeItems = [...(forecast.todayItems || []), ...(forecast.upcomingItems || [])];
+      const detectedThreshold =
+        activeItems.map((it) => Number(it.pointsThreshold)).find((n) => Number.isFinite(n) && n > 0) ||
+        200;
+      const anchorCst = forecast.todayDateCst || new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+      accountReadiness = evaluateAlphaAccountsForAirdrop({
+        accounts: gist.alphaAccounts,
+        pointsThreshold: detectedThreshold,
+        anchorDate: anchorCst,
+        autoBalanceUnlogged: gist.autoBalanceUnlogged,
+        privacyMode: String(env.WEALTH_LOOP_PRIVACY || '').toLowerCase() === 'true',
+      });
+      if (accountReadiness.summaryLine) {
+        payload.body = `${payload.body}\n${accountReadiness.summaryLine}`;
+      }
+    }
+  }
   const deliveries = await dispatchMultiChannelPush(payload, { env, fetchImpl, dryRun, winNotify });
 
   return {

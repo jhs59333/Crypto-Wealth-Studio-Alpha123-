@@ -50,7 +50,13 @@ export async function fetchOptionalGistLedger({
   const token = String(env.CWS_GIST_TOKEN || '').trim();
   const gistId = String(env.CWS_GIST_ID || '').trim();
   if (skipNetwork || !token || !gistId) {
-    return { portfolio: PORTFOLIO_BASELINE, dualRecords: [], ledgerSource: 'snapshot' };
+    return {
+      portfolio: PORTFOLIO_BASELINE,
+      dualRecords: [],
+      alphaAccounts: [],
+      autoBalanceUnlogged: true,
+      ledgerSource: 'snapshot',
+    };
   }
   try {
     const res = await fetchImpl(`https://api.github.com/gists/${gistId}`, {
@@ -62,7 +68,13 @@ export async function fetchOptionalGistLedger({
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (!res.ok) {
-      return { portfolio: PORTFOLIO_BASELINE, dualRecords: [], ledgerSource: 'snapshot' };
+      return {
+        portfolio: PORTFOLIO_BASELINE,
+        dualRecords: [],
+        alphaAccounts: [],
+        autoBalanceUnlogged: true,
+        ledgerSource: 'snapshot',
+      };
     }
     const gistObj = await res.json();
     const targetFile = gistObj?.files?.[GIST_FILENAME];
@@ -75,12 +87,23 @@ export async function fetchOptionalGistLedger({
       if (rawRes.ok) rawContent = await rawRes.text();
     }
     if (!rawContent) {
-      return { portfolio: PORTFOLIO_BASELINE, dualRecords: [], ledgerSource: 'snapshot' };
+      return {
+        portfolio: PORTFOLIO_BASELINE,
+        dualRecords: [],
+        alphaAccounts: [],
+        autoBalanceUnlogged: true,
+        ledgerSource: 'snapshot',
+      };
     }
     const parsed = JSON.parse(rawContent);
     const portData = parsed?.data?.cws_v17_portfolio_state;
     const rawDual = parsed?.data?.cws_v17_dual_invest;
+    const rawAlphaAccounts = parsed?.data?.cws_v17_alpha_accounts;
     const normalizedDual = rawDual ? normalizeDualInvestState(rawDual) : null;
+    const alphaAccounts = Array.isArray(rawAlphaAccounts)
+      ? rawAlphaAccounts.filter((a) => a && typeof a === 'object')
+      : [];
+    const autoBalanceUnlogged = parsed?.data?.cws_v17_alpha_auto_balance !== false;
     const hasPortfolio =
       portData &&
       typeof portData === 'object' &&
@@ -90,10 +113,18 @@ export async function fetchOptionalGistLedger({
     return {
       portfolio: hasPortfolio ? normalizePortfolioState(portData) : PORTFOLIO_BASELINE,
       dualRecords: Array.isArray(normalizedDual?.records) ? normalizedDual.records : [],
-      ledgerSource: hasPortfolio || normalizedDual ? 'gist' : 'snapshot',
+      alphaAccounts,
+      autoBalanceUnlogged,
+      ledgerSource: hasPortfolio || normalizedDual || alphaAccounts.length > 0 ? 'gist' : 'snapshot',
     };
   } catch {
-    return { portfolio: PORTFOLIO_BASELINE, dualRecords: [], ledgerSource: 'snapshot' };
+    return {
+      portfolio: PORTFOLIO_BASELINE,
+      dualRecords: [],
+      alphaAccounts: [],
+      autoBalanceUnlogged: true,
+      ledgerSource: 'snapshot',
+    };
   }
 }
 
@@ -183,7 +214,8 @@ export function buildWealthLoopMessage({
   privacyMode = false,
   testMode = false,
 } = {}) {
-  const safeNow = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const rawNum = nowMs === null || nowMs === undefined || nowMs === '' ? NaN : Number(nowMs);
+  const safeNow = Number.isFinite(rawNum) && rawNum > 0 ? rawNum : Date.now();
   const dateKey = new Date(safeNow + CST_OFFSET_MS).toISOString().slice(0, 10);
   const bearDay = computeBearMarketDay(safeNow);
 
@@ -351,7 +383,8 @@ export async function runWealthLoopPush({
   fetchImpl = fetch,
   env = process.env,
 } = {}) {
-  const safeNow = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const rawNum = nowMs === null || nowMs === undefined || nowMs === '' ? NaN : Number(nowMs);
+  const safeNow = Number.isFinite(rawNum) && rawNum > 0 ? rawNum : Date.now();
   const resolvedPrivacy =
     privacyMode !== undefined
       ? Boolean(privacyMode)

@@ -16,6 +16,10 @@ import {
   formatAlphaAirdropNotification,
   normalizeAndFilterAnnouncements,
 } from '../src/utils/alphaAnnouncementCore.js';
+import {
+  computeAccountRolling15,
+  evaluateAlphaAccountsForAirdrop,
+} from '../src/utils/alphaStore.js';
 import alphaHandler from '../api/alpha-announcements.js';
 import { runDailyAlphaBrief, runWatchPass } from './watch-binance-alpha-airdrops.mjs';
 
@@ -511,4 +515,132 @@ test('7. Alpha core sanitizes URLs, preserves dedup metadata, handles invalid ti
   assert.equal(headers['cache-control'], 'no-store');
   assert.equal(headers['x-content-type-options'], 'nosniff');
   assert.equal(headers['access-control-allow-origin'], '*');
+});
+
+test('8. P0-2 Gist points-aware Alpha airdrop watch queries Gist ONLY on new airdrop alerts and masks money', async () => {
+  const entriesQual = {};
+  for (let i = 0; i < 15; i += 1) {
+    const dt = new Date(Date.UTC(2026, 11, 17 - i));
+    const key = dt.toISOString().slice(0, 10);
+    entriesQual[key] = { actualVolume: 16384, multiplier: 1, balancePts: 2, wearCost: 3.5 };
+  }
+  const acc1 = { id: 'acc-1', name: 'Main $5000 Secret', defaultBalancePts: 2, entries: entriesQual }; // 15*(14+2)=240 pts
+  const acc2 = {
+    id: 'acc-2',
+    name: 'Sub Secret',
+    defaultBalancePts: 2,
+    entries: {
+      '2026-12-17': { actualVolume: 4096, multiplier: 1, balancePts: 2 },
+      '2026-12-16': { actualVolume: 4096, multiplier: 1, balancePts: 2 },
+    },
+  };
+  const r15 = computeAccountRolling15(acc1, '2026-12-17', true);
+  assert.equal(r15.netPts, 240);
+
+  const evalRes = evaluateAlphaAccountsForAirdrop({
+    accounts: [acc1, acc2],
+    pointsThreshold: 235,
+    anchorDate: '2026-12-17',
+    autoBalanceUnlogged: true,
+    privacyMode: true,
+  });
+  assert.equal(evalRes.qualifiedCount, 1);
+  assert.equal(evalRes.totalAccounts, 2);
+  assert.equal(evalRes.tomorrowRiskCount, 1); // 240 - 15 - 16 = 209 < 235
+  assert.ok(evalRes.summaryLine.includes('1/2'));
+  assert.ok(evalRes.summaryLine.includes('續航風險'));
+  assert.equal(evalRes.summaryLine.includes('$5000'), false);
+  assert.equal(evalRes.summaryLine.includes('Main'), false);
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cws-alpha-gist-'));
+  const statePath = path.join(tmpDir, 'state.json');
+  await fs.writeFile(
+    statePath,
+    JSON.stringify({ initialized: true, seenIds: ['binance-cms-existing-1'], lastCheckedAt: '2026-12-17T00:00:00Z' }),
+    'utf8'
+  );
+
+  let gistFetchCount = 0;
+  const makeMockFetch = (withNewAirdrop) => async (url) => {
+    const u = String(url);
+    if (u.includes('api.github.com/gists/')) {
+      gistFetchCount += 1;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          files: {
+            'cws_v17_cloud_sync.json': {
+              content: JSON.stringify({
+                data: {
+                  cws_v17_alpha_accounts: [acc1, acc2],
+                  cws_v17_alpha_auto_balance: true,
+                },
+              }),
+            },
+          },
+        }),
+      };
+    }
+    if (u.includes('catalogId=128')) {
+      const articles = [
+        {
+          id: 1,
+          code: 'existing-1',
+          title: 'Binance Alpha Launches Beta (BETA) Airdrop',
+          releaseDate: Date.now() - 3600_000,
+        },
+      ];
+      if (withNewAirdrop) {
+        articles.unshift({
+          id: 2,
+          code: 'new-zeta-1',
+          title: 'Binance Alpha to Launch Zeta (ZETA) Airdrop threshold of 235 Alpha Points',
+          releaseDate: Date.now(),
+        });
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          code: '000000',
+          data: { catalogs: [{ catalogId: 128, catalogName: 'Crypto Airdrop', articles }] },
+        }),
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ code: '000000', data: { catalogs: [] } }),
+      text: async () => '<rss><channel></channel></rss>',
+    };
+  };
+
+  try {
+    // 1) Idle poll with no new airdrop -> MUST NOT call Gist API
+    const idlePass = await runWatchPass({
+      statePath,
+      dryRun: true,
+      fetchImpl: makeMockFetch(false),
+      env: { CWS_GIST_TOKEN: 'tok', CWS_GIST_ID: 'gid', WEALTH_LOOP_PRIVACY: 'true' },
+    });
+    assert.equal(idlePass.ok, true);
+    assert.equal(idlePass.newItems.length, 0);
+    assert.equal(gistFetchCount, 0, 'Gist API must NOT be polled when there are no new alerts');
+
+    // 2) New airdrop detected -> reads Gist on-demand & attaches account readiness
+    const newPass = await runWatchPass({
+      statePath,
+      dryRun: true,
+      fetchImpl: makeMockFetch(true),
+      env: { CWS_GIST_TOKEN: 'tok', CWS_GIST_ID: 'gid', WEALTH_LOOP_PRIVACY: 'true' },
+    });
+    assert.equal(newPass.ok, true);
+    assert.equal(newPass.newItems.length, 1);
+    assert.equal(gistFetchCount, 1);
+    assert.ok(newPass.payload.body.includes('1/2 達標'));
+    assert.equal(newPass.payload.body.includes('$5000'), false);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
 });

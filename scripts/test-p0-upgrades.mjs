@@ -17,6 +17,12 @@ import {
   buildDailyAutopilotActions,
   evaluateMacroCalendarStaleness,
 } from '../src/utils/autopilotEngine.js';
+import {
+  buildDailyDcaPreview,
+  createDefaultPortfolioState,
+  executeDailyDca,
+  undoLatestDcaRecord,
+} from '../src/utils/portfolioStore.js';
 import { mergeSyncPayloads } from '../src/utils/gistSync.js';
 
 test('1. computeBearMarketDay computes UTC+8 cycle days dynamically and post-12/10 macro calendar is not stale', () => {
@@ -187,4 +193,52 @@ test('5. mergeSyncPayloads merges desktop Dual Invest and mobile Alpha check-ins
 
   const tradeIds = merged.data.cws_v17_portfolio_state.tradeHistory.map((t) => t.id);
   assert.deepEqual(tradeIds, ['tr-cloud', 'tr-local']);
+});
+
+test('6. P0-1 Gap-Aware Daily DCA zeros out target-reached coins and pauses full exchanges cleanly', () => {
+  const prices = {
+    BTC: { price: 46000 },
+    ETH: { price: 1400 },
+    ADA: { price: 0.38 },
+    ONDO: { price: 0.25 },
+    HBAR: { price: 0.06 },
+    LINK: { price: 7.5 },
+  };
+  const base = createDefaultPortfolioState();
+  // Baseline BTC is 0.01958908 / 0.01959 (100% full), ETH 1.0164 / 1.1103 (has gap), ADA overweight at targetAllocation
+  const gapPreview = buildDailyDcaPreview({ ...base, gapAwareDca: true }, prices);
+  assert.equal(gapPreview.gapAwareMode, true);
+  assert.equal(gapPreview.effectiveWeights.binance.BTC, 0);
+  assert.equal(gapPreview.effectiveWeights.binance.ETH, 100);
+  assert.ok(gapPreview.zeroedSymbols.includes('BTC'));
+  assert.equal(gapPreview.bBudget, base.binanceDailyDca);
+
+  const execRes = executeDailyDca({ ...base, gapAwareDca: true }, prices, '2026-12-17');
+  assert.equal(execRes.changed, true);
+  assert.ok(execRes.record.note.includes('[缺口動態]'));
+  const btcItem = execRes.record.items.find((i) => i.symbol === 'BTC');
+  const ethItem = execRes.record.items.find((i) => i.symbol === 'ETH');
+  assert.equal(btcItem, undefined, '100% filled BTC must receive $0 in gap-aware mode');
+  assert.ok(ethItem && ethItem.cost === base.binanceDailyDca);
+
+  // Undo restores exact prior cash & positions
+  const undone = undoLatestDcaRecord(execRes.portfolio, execRes.record, '2026-12-17');
+  assert.equal(undone.portfolio.binanceAvailableUsdt, base.binanceAvailableUsdt);
+  assert.equal(undone.portfolio.positions.ETH.held, base.positions.ETH.held);
+
+  // When all Binance coins reach >= 100% target, Binance DCA pauses and preserves USDT
+  const fullBinance = {
+    ...base,
+    gapAwareDca: true,
+    positions: {
+      ...base.positions,
+      BTC: { ...base.positions.BTC, held: 0.02, target: 0.01959 },
+      ETH: { ...base.positions.ETH, held: 1.12, target: 1.1103 },
+      ADA: { ...base.positions.ADA, held: 6000, target: 5000 },
+    },
+  };
+  const pausedPreview = buildDailyDcaPreview(fullBinance, prices);
+  assert.ok(pausedPreview.pausedExchanges.includes('Binance'));
+  assert.equal(pausedPreview.bBudget, 0);
+  assert.equal(pausedPreview.bTotalW, 0);
 });

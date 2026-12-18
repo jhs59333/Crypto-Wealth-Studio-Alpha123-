@@ -541,7 +541,8 @@ function extractValidCandles(raw) {
 const TA_CST_OFFSET_MS = 8 * 3600 * 1000;
 
 function computeCycle16hAnchors(c1h, spot, nowMs) {
-  const safeNow = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const rawNum = nowMs === null || nowMs === undefined || nowMs === '' ? NaN : Number(nowMs);
+  const safeNow = Number.isFinite(rawNum) && rawNum > 0 ? rawNum : Date.now();
   const taipeiDate = new Date(safeNow + TA_CST_OFFSET_MS);
   const y = taipeiDate.getUTCFullYear();
   const m = taipeiDate.getUTCMonth();

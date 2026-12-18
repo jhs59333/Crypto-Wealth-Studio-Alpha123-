@@ -175,3 +175,151 @@ export function extractAlphaTokenSymbol(input = {}) {
   }
   return '';
 }
+
+function safeAlphaNum(v, fallback = 0) {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function pad2(n) {
+  return String(n).padStart(2, '0');
+}
+
+export function calcTradePts(effectiveVol) {
+  if (!effectiveVol || effectiveVol < 2) return 0;
+  return Math.floor(Math.log2(effectiveVol));
+}
+
+export function computeEntryDayNet(acc, dateKey, entry, autoBalanceUnlogged = true) {
+  const hasAnyEntry = Object.keys(acc?.entries || {}).length > 0;
+  let dayGross = 0;
+  let dayDeduct = 0;
+  if (entry) {
+    const eff = safeAlphaNum(entry.actualVolume) * (safeAlphaNum(entry.multiplier, 1) || 1);
+    const tPts = calcTradePts(eff);
+    const bPts = safeAlphaNum(entry.balancePts ?? acc?.defaultBalancePts, 0);
+    dayGross = eff > 0 ? tPts + bPts : bPts;
+    dayDeduct = safeAlphaNum(entry.claimDeductPts);
+  } else if (autoBalanceUnlogged && hasAnyEntry) {
+    dayGross = safeAlphaNum(acc?.defaultBalancePts);
+  }
+  return { dayGross, dayDeduct };
+}
+
+/**
+ * Compute 15-day rolling net points for an Alpha account.
+ * Accepts either a `YYYY-MM-DD` anchor string (timezone-safe UTC calendar math) or a `Date`.
+ */
+export function computeAccountRolling15(acc, anchorDate = new Date(), autoBalanceUnlogged = true) {
+  const entries = acc?.entries && typeof acc.entries === 'object' ? acc.entries : {};
+  let grossPts = 0;
+  let totalDeducted = 0;
+  let expiringTomorrowPts = 0;
+
+  const isIsoAnchor = typeof anchorDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(anchorDate.trim());
+  const parsedParts = isIsoAnchor ? anchorDate.trim().split('-').map(Number) : null;
+  const baseDate = isIsoAnchor
+    ? null
+    : anchorDate instanceof Date && Number.isFinite(anchorDate.getTime())
+    ? anchorDate
+    : new Date();
+
+  for (let offset = 0; offset < 15; offset += 1) {
+    let key = '';
+    if (parsedParts) {
+      const dt = new Date(Date.UTC(parsedParts[0], parsedParts[1] - 1, parsedParts[2] - offset));
+      key = `${dt.getUTCFullYear()}-${pad2(dt.getUTCMonth() + 1)}-${pad2(dt.getUTCDate())}`;
+    } else {
+      const d = new Date(baseDate);
+      d.setDate(baseDate.getDate() - offset);
+      key = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+    }
+    const { dayGross, dayDeduct } = computeEntryDayNet(acc, key, entries[key], autoBalanceUnlogged);
+    grossPts += dayGross;
+    totalDeducted += dayDeduct;
+    if (offset === 14) {
+      expiringTomorrowPts = dayGross - dayDeduct;
+    }
+  }
+
+  return {
+    netPts: grossPts - totalDeducted,
+    grossPts,
+    totalDeducted,
+    expiringTomorrowPts,
+  };
+}
+
+/**
+ * Evaluate multi-account readiness against an airdrop points threshold without leaking USD balances or private IDs.
+ */
+export function evaluateAlphaAccountsForAirdrop({
+  accounts = [],
+  pointsThreshold = 200,
+  anchorDate = new Date(),
+  autoBalanceUnlogged = true,
+  claimCostPts = 15,
+  privacyMode = false,
+} = {}) {
+  const validAccounts = Array.isArray(accounts)
+    ? accounts.filter((a) => a && typeof a === 'object' && !Array.isArray(a))
+    : [];
+  if (validAccounts.length === 0) {
+    return {
+      hasAccounts: false,
+      totalAccounts: 0,
+      qualifiedCount: 0,
+      minGapPts: null,
+      tomorrowRiskCount: 0,
+      summaryLine: '',
+    };
+  }
+
+  const threshold = Number.isFinite(Number(pointsThreshold)) && Number(pointsThreshold) > 0
+    ? Math.round(Number(pointsThreshold))
+    : 200;
+  const cost = Number.isFinite(Number(claimCostPts)) && Number(claimCostPts) >= 0
+    ? Math.round(Number(claimCostPts))
+    : 15;
+
+  let qualifiedCount = 0;
+  let minGapPts = null;
+  let tomorrowRiskCount = 0;
+
+  for (const acc of validAccounts) {
+    const r15 = computeAccountRolling15(acc, anchorDate, autoBalanceUnlogged);
+    if (r15.netPts >= threshold) {
+      qualifiedCount += 1;
+      const projectedTomorrow = r15.netPts - cost - r15.expiringTomorrowPts;
+      if (projectedTomorrow < threshold) {
+        tomorrowRiskCount += 1;
+      }
+    } else {
+      const gap = Math.max(1, Math.ceil(threshold - r15.netPts));
+      minGapPts = minGapPts === null ? gap : Math.min(minGapPts, gap);
+    }
+  }
+
+  const totalAccounts = validAccounts.length;
+  const gapText =
+    qualifiedCount === totalAccounts
+      ? '全員達標'
+      : minGapPts !== null
+      ? `最近還差 ${minGapPts} 分`
+      : '尚有帳號未達標';
+  const riskText =
+    tomorrowRiskCount > 0 ? `｜扣 ${cost} 分後明日 ${tomorrowRiskCount} 帳號有續航風險` : '';
+  const summaryLine = privacyMode
+    ? `🎯 帳號門檻（≥${threshold} 分）：${qualifiedCount}/${totalAccounts} 達標（${gapText}）${riskText}`
+    : `🎯 實盤帳號門檻（≥${threshold} 分）：${qualifiedCount}/${totalAccounts} 帳號達標（${gapText}）${riskText}`;
+
+  return {
+    hasAccounts: true,
+    totalAccounts,
+    qualifiedCount,
+    minGapPts,
+    tomorrowRiskCount,
+    threshold,
+    summaryLine,
+  };
+}

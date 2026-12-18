@@ -44,7 +44,7 @@ import {
   getOpenDualInvestSummary,
   readDualInvestState,
 } from '../utils/dualInvestEngine';
-import { buildDailyAutopilotActions } from '../utils/autopilotEngine';
+import { buildDailyAutopilotActions, computeDailyRitualProgress } from '../utils/autopilotEngine';
 import { readDualTwapCache } from '../utils/dualTwap';
 import { readAlphaAccounts } from '../utils/alphaStore';
 import DualInvestmentPanel, { DualInvestCountdownBadge } from './DualInvestmentPanel';
@@ -304,10 +304,28 @@ export default function OverviewTab({
     }));
   };
 
+  const dailyDcaPreview = useMemo(
+    () => buildDailyDcaPreview(portfolio, prices),
+    [portfolio, prices]
+  );
+
+  const handleToggleGapAwareDca = () => {
+    setPortfolio((prev) =>
+      normalizePortfolioState({
+        ...prev,
+        gapAwareDca: !prev.gapAwareDca,
+      })
+    );
+  };
+
   const handleExecuteDailyDca = (skipConfirm = false) => {
     const preview = buildDailyDcaPreview(portfolio, prices);
     if (!preview.executable) {
-      window.alert('目前沒有可執行的定投分配（請確認可用現金與定投權重皆大於 0）。');
+      window.alert(
+        preview.gapAwareMode && preview.pausedExchanges.length > 0
+          ? '缺口動態模式：目標顆數已補齊（已停扣保留 USDT 乾粉）。'
+          : '目前沒有可執行的定投分配（請確認可用現金與定投權重皆大於 0）。'
+      );
       return;
     }
 
@@ -427,6 +445,18 @@ export default function OverviewTab({
       privacyMode,
     });
   }, [portfolio, dualStateSnapshot, prices, radarEvents, alphaAnnState, privacyMode]);
+
+  const ritualProgress = useMemo(
+    () =>
+      computeDailyRitualProgress({
+        portfolio,
+        dualState: dualStateSnapshot,
+        alphaAccounts: readAlphaAccounts(),
+        radarEvents,
+        nowMs: Date.now(),
+      }),
+    [portfolio, dualStateSnapshot, radarEvents, alphaAnnState]
+  );
 
   const handleExecuteAutopilotAction = (action) => {
     if (!action) return;
@@ -592,6 +622,28 @@ export default function OverviewTab({
               </button>
               <button
                 type="button"
+                onClick={handleToggleGapAwareDca}
+                title={
+                  portfolio.gapAwareDca
+                    ? dailyDcaPreview.pausedExchanges.length > 0
+                      ? `已達標停扣：${dailyDcaPreview.pausedExchanges.join('/')}`
+                      : `已啟用缺口動態：自動把達標幣歸零，集中補齊缺口（點擊切回固定權重）`
+                    : '點擊啟用缺口動態配權：自動跳過已達標幣種並保留 USDT 乾粉'
+                }
+                className={`inline-flex items-center gap-1 px-2.5 py-2 rounded-xl font-semibold transition hover:opacity-85 ${
+                  portfolio.gapAwareDca ? 'cws-badge-pos' : 'cws-elevated'
+                }`}
+                style={portfolio.gapAwareDca ? undefined : { color: 'var(--text-secondary)' }}
+              >
+                <span>缺口動態：{portfolio.gapAwareDca ? '開' : '關'}</span>
+                {portfolio.gapAwareDca && dailyDcaPreview.zeroedSymbols.length > 0 && (
+                  <span className="font-num text-[10px] opacity-85">
+                    (-{dailyDcaPreview.zeroedSymbols.join('/')})
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
                 onClick={openEditPortfolioModal}
                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl font-semibold cws-elevated hover:opacity-85"
                 style={{ color: 'var(--text-primary)' }}
@@ -676,6 +728,7 @@ export default function OverviewTab({
         <div className="lg:col-span-5 flex flex-col justify-between gap-4">
           <DailyAutopilotBar
             actions={autopilotActions}
+            ritualProgress={ritualProgress}
             onExecuteAction={handleExecuteAutopilotAction}
           />
 

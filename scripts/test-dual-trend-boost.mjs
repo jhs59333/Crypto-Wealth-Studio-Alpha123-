@@ -21,6 +21,7 @@ import {
   createDefaultDualInvestState,
   evaluateCycle16hTrend,
   evaluateTwapSettlement,
+  getDailySettlementSlot,
   getPostExerciseStatus,
   normalizeDualInvestState,
   settleDualInvestRecord,
@@ -675,4 +676,48 @@ test('7. Bugfix regressions: null RSI/EMA guard, Sell-High post-exercise isolati
   assert.equal(legV2.migratedFrom8h, true);
   assert.equal(legV2.tenorDays, 8 / 24);
   assert.deepEqual(merged.data.cws_v17_alpha_announcements.seenIds.sort(), ['ann-1', 'ann-2']);
+});
+
+test('8. Regression: null/empty/zero nowMsOverride never reverts DualTabWorkspace or DualInvestmentPanel to 1970-01-02', async () => {
+  const slotNull = getDailySettlementSlot(null);
+  const slotEmpty = getDailySettlementSlot('');
+  const slotZero = getDailySettlementSlot(0);
+  const currentYear = String(new Date().getUTCFullYear());
+  assert.equal(slotNull.targetSettlementDateKey.startsWith('1970-'), false);
+  assert.equal(slotEmpty.targetSettlementDateKey.startsWith('1970-'), false);
+  assert.equal(slotZero.targetSettlementDateKey.startsWith('1970-'), false);
+  assert.ok(slotNull.targetSettlementLabel.startsWith(currentYear) || Number(slotNull.targetSettlementDateKey.slice(0, 4)) >= 2026);
+
+  const decNull = computeDailyDualDecision({ nowMs: null, portfolio: createDefaultPortfolioState() });
+  assert.equal(decNull.settlementDateKey.startsWith('1970-'), false);
+
+  const vite = await createViteServer({
+    server: { middlewareMode: true },
+    appType: 'custom',
+    logLevel: 'silent',
+  });
+  const mem = new Map();
+  const prevStorage = globalThis.localStorage;
+  globalThis.localStorage = {
+    getItem: (k) => (mem.has(k) ? mem.get(k) : null),
+    setItem: (k, v) => mem.set(k, String(v)),
+    removeItem: (k) => mem.delete(k),
+  };
+  try {
+    const workspaceMod = await vite.ssrLoadModule('/src/components/DualTabWorkspace.jsx');
+    const html = renderToStaticMarkup(
+      React.createElement(workspaceMod.default, {
+        prices: {
+          BTC: { price: 46000, change24h: -1.2, high24h: 47000, low24h: 45500, source: 'ws' },
+          ETH: { price: 1410, change24h: -0.8, high24h: 1440, low24h: 1380, source: 'ws' },
+        },
+        nowMsOverride: null,
+      })
+    );
+    assert.equal(html.includes('1970-'), false, 'null nowMsOverride must not render 1970-01-01/02');
+    assert.equal(html.includes('NaN'), false);
+  } finally {
+    globalThis.localStorage = prevStorage;
+    await vite.close();
+  }
 });

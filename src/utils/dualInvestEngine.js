@@ -226,11 +226,17 @@ export function classifyEntryWindowCst(taipeiDate, isBeforeToday16, remainingToT
   };
 }
 
+function resolveSafeNowMs(nowMs) {
+  if (nowMs === null || nowMs === undefined || nowMs === '') return Date.now();
+  const n = Number(nowMs);
+  return Number.isFinite(n) && n > 0 ? n : Date.now();
+}
+
 /**
  * Binance Dual Investment 1-Day Settlement Engine (16:00 CST daily, 23:59 CST cutoff awareness)
  */
 export function getDailySettlementSlot(nowMs = Date.now()) {
-  const safeNow = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const safeNow = resolveSafeNowMs(nowMs);
   const taipeiMs = safeNow + CST_OFFSET_MS;
   const taipeiDate = new Date(taipeiMs);
   const y = taipeiDate.getUTCFullYear();
@@ -365,7 +371,7 @@ function buildMacroSnapshot(ev, evMs, safeNow, tier) {
 }
 
 export function getNextMajorMacroEvent(radarEvents = RADAR_EVENTS, nowMs = Date.now()) {
-  const safeNow = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const safeNow = resolveSafeNowMs(nowMs);
   const candidates = [];
   for (const ev of Array.isArray(radarEvents) ? radarEvents : []) {
     const tier = classifyMacroEventTier(ev);
@@ -387,7 +393,7 @@ export function getNextMajorMacroEvent(radarEvents = RADAR_EVENTS, nowMs = Date.
  * - Tier-1 inside (targetSettlement + 2H, nextRoundSettlement + 2H] -> `nextRoundTier1` (15% downsize + yellow next-round warning)
  */
 export function evaluateMacroLockWindow(radarEvents = RADAR_EVENTS, slot, nowMs = Date.now()) {
-  const safeNow = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const safeNow = resolveSafeNowMs(nowMs);
   const lockEndMs = slot.lockWindowEndMs;
   const nextRoundEndMs = slot.nextRoundLockWindowEndMs;
 
@@ -657,7 +663,7 @@ export function parseSettlementTimeMs(settlementTime, dateKey = '') {
 }
 
 export function getOpenDualInvestSummary(openRecords = [], nowMs = Date.now()) {
-  const safeNow = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const safeNow = resolveSafeNowMs(nowMs);
   const list = Array.isArray(openRecords) ? openRecords.filter((r) => r && r.outcome === 'open') : [];
   let openLockedUsd = 0;
   const openPotentialQtyBySym = { BTC: 0, ETH: 0 };
@@ -764,7 +770,7 @@ function toFiniteOrNull(val) {
 
 export function getPostExerciseStatus(allRecords = [], sym, nowMs = Date.now(), portfolio = null) {
   const s = String(sym || 'BTC').toUpperCase();
-  const safeNow = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const safeNow = resolveSafeNowMs(nowMs);
   const list = Array.isArray(allRecords) ? allRecords : [];
   const exercised = list
     .filter(
@@ -1253,7 +1259,7 @@ export function computeDailyDualDecision({
   allowTier1DeepOverride = false,
   allowLowGapDeepOverride = false,
 } = {}) {
-  const safeNow = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const safeNow = resolveSafeNowMs(nowMs);
   const slot = getDailySettlementSlot(safeNow);
 
   const btcFallback = getFallbackCoinMeta('BTC');

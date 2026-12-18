@@ -42,6 +42,7 @@ const KIND_ICON = {
 
 export default function DailyAutopilotBar({
   actions = [],
+  ritualProgress = null,
   onExecuteAction,
 }) {
   const [expanded, setExpanded] = useState(() => actions.some((a) => a.severity === 'high'));
@@ -57,40 +58,6 @@ export default function DailyAutopilotBar({
     }
   }, [hasVisibleHigh]);
 
-  if (visibleActions.length === 0) {
-    return (
-      <div
-        className="cws-card rounded-2xl px-4 py-2.5 flex items-center justify-between gap-3 text-xs"
-        style={{ borderColor: 'var(--pos-border)' }}
-      >
-        <div className="flex items-center gap-2">
-          <CheckCircle2 className="w-4 h-4 shrink-0" style={{ color: 'var(--positive)' }} />
-          <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
-            今日自動化巡檢完成
-          </span>
-          <span style={{ color: 'var(--text-muted)' }}>
-            定投、深水限價單、16:00 雙幣結算與 Alpha 空投目前皆無待處理項目
-          </span>
-        </div>
-        {Object.keys(dismissedIds).length > 0 && (
-          <button
-            type="button"
-            onClick={() => setDismissedIds({})}
-            className="text-xs font-medium underline shrink-0"
-            style={{ color: 'var(--text-muted)' }}
-          >
-            重設略過項
-          </button>
-        )}
-      </div>
-    );
-  }
-
-  const warnCount = visibleActions.filter(
-    (a) => a.severity === 'high' || a.kind === 'macro_calendar_stale'
-  ).length;
-  const topAction = visibleActions[0];
-
   const handleActionClick = (act) => {
     if (!act) return;
     onExecuteAction?.(act);
@@ -105,6 +72,80 @@ export default function DailyAutopilotBar({
       }
     }
   };
+
+  const renderRitualBadges = () => {
+    if (!ritualProgress || !Array.isArray(ritualProgress.items) || ritualProgress.items.length === 0) {
+      return null;
+    }
+    return (
+      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+        <span
+          className={`px-2 py-0.5 rounded-full font-num font-bold ${
+            ritualProgress.allDone ? 'cws-badge-pos' : 'cws-badge-info'
+          }`}
+        >
+          今日閉環 {ritualProgress.completedCount}/{ritualProgress.totalCount}
+        </span>
+        {ritualProgress.items.map((step) =>
+          step.done ? (
+            <span
+              key={step.id}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-semibold cws-badge-pos"
+            >
+              ✓ {step.label}
+            </span>
+          ) : (
+            <button
+              key={step.id}
+              type="button"
+              onClick={() => handleActionClick({ kind: step.actionKind, section: 'overview' })}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-semibold cws-elevated hover:opacity-85 transition"
+              style={{ color: 'var(--text-secondary)' }}
+            >
+              ○ {step.label}
+            </button>
+          )
+        )}
+      </div>
+    );
+  };
+
+  if (visibleActions.length === 0) {
+    return (
+      <div
+        className="cws-card rounded-2xl px-4 py-2.5 flex flex-col gap-2 text-xs"
+        style={{ borderColor: 'var(--pos-border)' }}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0" style={{ color: 'var(--positive)' }} />
+            <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+              今日自動化巡檢完成
+            </span>
+            <span style={{ color: 'var(--text-muted)' }}>
+              定投、深水限價單、16:00 雙幣結算與 Alpha 空投目前皆無待處理項目
+            </span>
+          </div>
+          {Object.keys(dismissedIds).length > 0 && (
+            <button
+              type="button"
+              onClick={() => setDismissedIds({})}
+              className="text-xs font-medium underline shrink-0"
+              style={{ color: 'var(--text-muted)' }}
+            >
+              重設略過項
+            </button>
+          )}
+        </div>
+        {renderRitualBadges()}
+      </div>
+    );
+  }
+
+  const warnCount = visibleActions.filter(
+    (a) => a.severity === 'high' || a.kind === 'macro_calendar_stale'
+  ).length;
+  const topAction = visibleActions[0];
 
   return (
     <section
@@ -167,6 +208,8 @@ export default function DailyAutopilotBar({
           </button>
         </div>
       </div>
+
+      {renderRitualBadges()}
 
       {expanded && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5 pt-1">

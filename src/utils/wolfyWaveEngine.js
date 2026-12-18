@@ -293,7 +293,8 @@ export function timestampMsToHeight(tsMs, liveAnchor = null) {
 }
 
 export function estimateFallbackTipHeight(nowMs = Date.now()) {
-  const safeNow = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const rawNum = nowMs === null || nowMs === undefined || nowMs === '' ? NaN : Number(nowMs);
+  const safeNow = Number.isFinite(rawNum) && rawNum > 0 ? rawNum : Date.now();
   const latest = BLOCK_TIME_ANCHORS[BLOCK_TIME_ANCHORS.length - 1];
   if (safeNow < latest.tsMs) {
     return timestampMsToHeight(safeNow);

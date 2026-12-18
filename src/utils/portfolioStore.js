@@ -5,6 +5,7 @@ import {
   SETTLED_DUAL_SEED_RECORDS,
   SPOT_FILL_SEED_RECORDS,
 } from '../data/marketSnapshot.js';
+import { computeGapAdjustedDcaWeights } from './rebalanceDcaHelper.js';
 
 export const PORTFOLIO_STORAGE_KEY = 'cws_v17_portfolio_state';
 export const PORTFOLIO_UPDATED_EVENT = 'cws-portfolio-updated';
@@ -375,6 +376,7 @@ export function createDefaultPortfolioState() {
     deepWaterOrders: createDefaultDeepWaterOrders(),
     corridorThresholds: createDefaultCorridorThresholds(),
     dcaWeights: createDefaultDcaWeights(),
+    gapAwareDca: false,
     takeProfitPlans: {},
     targetAllocation: { ...DEFAULT_TARGET_ALLOCATION },
     realizedPnlTotal: 0,
@@ -427,6 +429,7 @@ export function normalizePortfolioState(raw) {
     deepWaterOrders: normalizeOrders(raw.deepWaterOrders, defaults.deepWaterOrders),
     corridorThresholds: normalizeCorridorThresholds(raw.corridorThresholds, defaults.corridorThresholds),
     dcaWeights: normalizeDcaWeights(raw.dcaWeights, defaults.dcaWeights),
+    gapAwareDca: Boolean(raw.gapAwareDca),
     takeProfitPlans: normalizeTakeProfitPlans(raw.takeProfitPlans),
     targetAllocation: normalizeTargetAllocation(raw.targetAllocation),
     realizedPnlTotal: Number.isFinite(rawRealized) ? rawRealized : defaults.realizedPnlTotal,
@@ -448,9 +451,11 @@ function resolveDateKey(dateKey) {
   return new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Taipei' });
 }
 
-export function buildDailyDcaPreview(portfolio, prices) {
+export function buildDailyDcaPreview(portfolio, prices, options = {}) {
   const safe = portfolio && typeof portfolio === 'object' ? portfolio : createDefaultPortfolioState();
-  const weights = safe.dcaWeights || createDefaultDcaWeights();
+  const staticWeights = safe.dcaWeights || createDefaultDcaWeights();
+  const gapAware =
+    options?.gapAware !== undefined ? Boolean(options.gapAware) : Boolean(safe.gapAwareDca);
   const fallbackMap = {};
   for (const c of COINS_CONFIG) {
     fallbackMap[c.symbol] = c.fallbackPrice;
@@ -460,11 +465,89 @@ export function buildDailyDcaPreview(portfolio, prices) {
     return Number.isFinite(p) && p > 0 ? p : Number(fallbackMap[sym] || 0);
   };
 
+  let effectiveWeights = {
+    binance: { ...(staticWeights.binance || {}) },
+    okx: { ...(staticWeights.okx || {}) },
+  };
+  const pausedExchanges = [];
+  const zeroedSymbols = [];
+
+  if (gapAware) {
+    const binanceSyms = ['BTC', 'ETH', 'ADA'];
+    const okxSyms = ['ONDO', 'HBAR', 'LINK'];
+    const allSyms = [...binanceSyms, ...okxSyms];
+    const currentUsdBySym = {};
+    let totalSpotUsd = 0;
+    for (const sym of allSyms) {
+      const held = Math.max(0, Number(safe.positions?.[sym]?.held || 0));
+      const px = getLivePrice(sym);
+      const val = held * px;
+      currentUsdBySym[sym] = val;
+      totalSpotUsd += val;
+    }
+
+    const gapUsdMap = {};
+    const gapRows = allSyms.map((sym) => {
+      const pos = safe.positions?.[sym] || {};
+      const held = Math.max(0, Number(pos.held || 0));
+      const px = getLivePrice(sym);
+      const targetQty = Number(pos.target);
+      if (Number.isFinite(targetQty) && targetQty > 0) {
+        const gapUsd = held >= targetQty * 0.9999 ? 0 : Math.max(0, (targetQty - held) * px);
+        gapUsdMap[sym] = gapUsd;
+        return { symbol: sym, currentUsd: held * px, targetUsd: targetQty * px };
+      }
+      const targetPct = Math.max(0, Number(safe.targetAllocation?.[sym] ?? DEFAULT_TARGET_ALLOCATION[sym] ?? 0));
+      if (totalSpotUsd > 0) {
+        const targetUsd = totalSpotUsd * (targetPct / 100);
+        const gapUsd = Math.max(0, targetUsd - currentUsdBySym[sym]);
+        gapUsdMap[sym] = gapUsd;
+        return { symbol: sym, currentUsd: currentUsdBySym[sym], targetUsd };
+      }
+      gapUsdMap[sym] = targetPct;
+      return { symbol: sym, currentPct: 0, targetPct };
+    });
+
+    const adj = computeGapAdjustedDcaWeights({
+      rows: gapRows,
+      currentWeights: staticWeights,
+      totalWeight: 100,
+    });
+
+    const binanceGapSum = binanceSyms.reduce((s, sym) => s + Math.max(0, Number(gapUsdMap[sym] || 0)), 0);
+    const okxGapSum = okxSyms.reduce((s, sym) => s + Math.max(0, Number(gapUsdMap[sym] || 0)), 0);
+
+    if (binanceGapSum > 0) {
+      effectiveWeights.binance = { ...adj.exchangeWeights.binance };
+    } else {
+      effectiveWeights.binance = { BTC: 0, ETH: 0, ADA: 0 };
+      pausedExchanges.push('Binance');
+    }
+
+    if (okxGapSum > 0) {
+      effectiveWeights.okx = { ...adj.exchangeWeights.okx };
+    } else {
+      effectiveWeights.okx = { ONDO: 0, HBAR: 0, LINK: 0 };
+      pausedExchanges.push('OKX');
+    }
+
+    for (const sym of binanceSyms) {
+      if (Number(staticWeights.binance?.[sym] || 0) > 0 && Number(effectiveWeights.binance?.[sym] || 0) <= 0) {
+        zeroedSymbols.push(sym);
+      }
+    }
+    for (const sym of okxSyms) {
+      if (Number(staticWeights.okx?.[sym] || 0) > 0 && Number(effectiveWeights.okx?.[sym] || 0) <= 0) {
+        zeroedSymbols.push(sym);
+      }
+    }
+  }
+
   const binancePlan = ['BTC', 'ETH', 'ADA']
-    .map((sym) => ({ sym, w: Number(weights.binance?.[sym] || 0), price: getLivePrice(sym) }))
+    .map((sym) => ({ sym, w: Number(effectiveWeights.binance?.[sym] || 0), price: getLivePrice(sym) }))
     .filter((x) => x.w > 0 && x.price > 0);
   const okxPlan = ['ONDO', 'HBAR', 'LINK']
-    .map((sym) => ({ sym, w: Number(weights.okx?.[sym] || 0), price: getLivePrice(sym) }))
+    .map((sym) => ({ sym, w: Number(effectiveWeights.okx?.[sym] || 0), price: getLivePrice(sym) }))
     .filter((x) => x.w > 0 && x.price > 0);
 
   const bTotalW = binancePlan.reduce((s, x) => s + x.w, 0);
@@ -473,10 +556,26 @@ export function buildDailyDcaPreview(portfolio, prices) {
   const oBudget = Math.min(Number(safe.okxAvailableUsdt || 0), Number(safe.okxDailyDca || 0));
 
   const lines = [];
-  if (bBudget > 0 && bTotalW > 0) lines.push(`• 幣安組扣 $${bBudget.toFixed(2)} U（依權重買入 ${binancePlan.map((x) => x.sym).join('/')}）`);
-  if (oBudget > 0 && oTotalW > 0) lines.push(`• OKX 組扣 $${oBudget.toFixed(2)} U（依權重買入 ${okxPlan.map((x) => x.sym).join('/')}）`);
+  if (bBudget > 0 && bTotalW > 0) {
+    lines.push(
+      `• 幣安組扣 $${bBudget.toFixed(2)} U（${gapAware ? '缺口動態' : '依權重'}買入 ${binancePlan.map((x) => `${x.sym} ${x.w}%`).join(' / ')}）`
+    );
+  } else if (pausedExchanges.includes('Binance')) {
+    lines.push('• 幣安組各幣已達標，暫停扣款保留 USDT 乾粉');
+  }
+  if (oBudget > 0 && oTotalW > 0) {
+    lines.push(
+      `• OKX 組扣 $${oBudget.toFixed(2)} U（${gapAware ? '缺口動態' : '依權重'}買入 ${okxPlan.map((x) => `${x.sym} ${x.w}%`).join(' / ')}）`
+    );
+  } else if (pausedExchanges.includes('OKX')) {
+    lines.push('• OKX 組各幣已達標，暫停扣款保留 USDT 乾粉');
+  }
 
   return {
+    gapAwareMode: gapAware,
+    effectiveWeights,
+    pausedExchanges,
+    zeroedSymbols,
     binancePlan,
     okxPlan,
     bTotalW,
@@ -488,9 +587,9 @@ export function buildDailyDcaPreview(portfolio, prices) {
   };
 }
 
-export function executeDailyDca(prevPortfolio, prices, dateKey) {
+export function executeDailyDca(prevPortfolio, prices, dateKey, options = {}) {
   const prev = prevPortfolio && typeof prevPortfolio === 'object' ? prevPortfolio : createDefaultPortfolioState();
-  const preview = buildDailyDcaPreview(prev, prices);
+  const preview = buildDailyDcaPreview(prev, prices, options);
   if (!preview.executable) {
     return { portfolio: prevPortfolio, record: null, changed: false };
   }
@@ -549,7 +648,7 @@ export function executeDailyDca(prevPortfolio, prices, dateKey) {
     bSpent,
     oSpent,
     items,
-    note: `雙線定投執行 (Binance $${bSpent.toFixed(2)} + OKX $${oSpent.toFixed(2)})`,
+    note: `雙線定投執行${preview.gapAwareMode ? ' [缺口動態]' : ''} (Binance $${bSpent.toFixed(2)} + OKX $${oSpent.toFixed(2)})`,
   };
 
   return {

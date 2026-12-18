@@ -3,6 +3,7 @@ import {
   CST_OFFSET_MS,
   classifyMacroEventTier,
   computeDailyDualDecision,
+  evaluateMacroLockWindow,
   getDailySettlementSlot,
   isLivePriceSource,
   parseSettlementTimeMs,
@@ -11,8 +12,14 @@ import { buildDailyDcaPreview } from './portfolioStore.js';
 
 const MS_PER_DAY = 86400_000;
 
+function resolveSafeNowMs(nowMs) {
+  if (nowMs === null || nowMs === undefined || nowMs === '') return Date.now();
+  const n = Number(nowMs);
+  return Number.isFinite(n) && n > 0 ? n : Date.now();
+}
+
 function getTaipeiDateKey(nowMs = Date.now()) {
-  const safe = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const safe = resolveSafeNowMs(nowMs);
   return new Date(safe + CST_OFFSET_MS).toISOString().slice(0, 10);
 }
 
@@ -25,7 +32,7 @@ export function evaluateMacroCalendarStaleness(
   nowMs = Date.now(),
   horizonDays = 14
 ) {
-  const safeNow = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const safeNow = resolveSafeNowMs(nowMs);
   const safeHorizonDays =
     Number.isFinite(Number(horizonDays)) && Number(horizonDays) > 0 ? Number(horizonDays) : 14;
   const horizonEndMs = safeNow + safeHorizonDays * MS_PER_DAY;
@@ -78,7 +85,7 @@ export function buildDailyAutopilotActions({
   nowMs = Date.now(),
   privacyMode = false,
 } = {}) {
-  const safeNow = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const safeNow = resolveSafeNowMs(nowMs);
   const todayKey = getTaipeiDateKey(safeNow);
   const slot = getDailySettlementSlot(safeNow);
   const actions = [];
@@ -343,6 +350,75 @@ export function buildDailyAutopilotActions({
   }
 
   return actions;
+}
+
+/**
+ * Computes today's 3-step 60-second daily wealth ritual progress:
+ * (1) Daily DCA done or paused due to 100% full targets, (2) Alpha check-in done, (3) 16:00 Dual Invest handled.
+ */
+export function computeDailyRitualProgress({
+  portfolio,
+  dualState,
+  alphaAccounts = [],
+  radarEvents = RADAR_EVENTS,
+  nowMs = Date.now(),
+} = {}) {
+  const safeNow = resolveSafeNowMs(nowMs);
+  const todayKey = getTaipeiDateKey(safeNow);
+  const slot = getDailySettlementSlot(safeNow);
+
+  const tradeHistory = Array.isArray(portfolio?.tradeHistory) ? portfolio.tradeHistory : [];
+  const dcaDoneToday = tradeHistory.some((t) => {
+    if (!t || t.type !== 'dca') return false;
+    const dk = String(t.dateKey || '').replace(/\//g, '-');
+    if (dk === todayKey) return true;
+    const ts = Date.parse(t.timestamp || '');
+    return Number.isFinite(ts) && getTaipeiDateKey(ts) === todayKey;
+  });
+  const dcaPreview = buildDailyDcaPreview(portfolio, {});
+  const dcaDone = dcaDoneToday || (Boolean(portfolio?.gapAwareDca) && !dcaPreview.executable);
+
+  const trackedAccounts = Array.isArray(alphaAccounts)
+    ? alphaAccounts.filter((acc) => acc && acc.entries && Object.keys(acc.entries).length > 0)
+    : [];
+  const alphaDone =
+    trackedAccounts.length === 0 || trackedAccounts.every((acc) => Boolean(acc.entries[todayKey]));
+
+  const records = Array.isArray(dualState?.records) ? dualState.records : [];
+  const openRecords = records.filter((r) => r && r.outcome === 'open');
+  const hasOverdueDual = openRecords.some((r) => {
+    const settleMs = parseSettlementTimeMs(r.settlementTime, r.dateKey);
+    return Number.isFinite(settleMs) && settleMs <= safeNow;
+  });
+  const targetOpenExists = openRecords.some((r) => {
+    const dk = String(r.dateKey || '').replace(/\//g, '-');
+    return dk === slot.targetSettlementDateKey;
+  });
+  const todayOpenExists = openRecords.some((r) => {
+    const dk = String(r.dateKey || '').replace(/\//g, '-');
+    return dk === todayKey;
+  });
+  const macroLock = evaluateMacroLockWindow(radarEvents, slot, safeNow);
+  const dualDone =
+    !hasOverdueDual &&
+    (targetOpenExists ||
+      (slot.isBeforeToday16 && todayOpenExists) ||
+      Boolean(macroLock?.currentRoundTier1));
+
+  const items = [
+    { id: 'dca', label: '今日定投', done: dcaDone, actionKind: 'dca_pending' },
+    { id: 'alpha', label: 'Alpha 打卡', done: alphaDone, actionKind: 'alpha_checkin_pending' },
+    { id: 'dual', label: '16:00 雙幣', done: dualDone, actionKind: 'dual_golden_window' },
+  ];
+  const completedCount = items.filter((it) => it.done).length;
+
+  return {
+    completedCount,
+    totalCount: items.length,
+    allDone: completedCount === items.length,
+    todayKey,
+    items,
+  };
 }
 
 /**

@@ -389,9 +389,15 @@ export default function DualInvestmentPanel({
   onShowDualBanner,
   nowMsOverride,
 }) {
+  const isValidOverride =
+    nowMsOverride !== null &&
+    nowMsOverride !== undefined &&
+    nowMsOverride !== '' &&
+    Number.isFinite(Number(nowMsOverride)) &&
+    Number(nowMsOverride) > 0;
   const [dualState, setDualState] = useState(readDualInvestState);
   const [nowMs, setNowMs] = useState(() =>
-    Number.isFinite(Number(nowMsOverride)) ? Number(nowMsOverride) : Date.now()
+    isValidOverride ? Number(nowMsOverride) : Date.now()
   );
   const [feedbackToast, setFeedbackToast] = useState('');
   const [ledgerFilter, setLedgerFilter] = useState('all');
@@ -424,7 +430,7 @@ export default function DualInvestmentPanel({
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
   }, []);
 
-  const hasNowOverride = Number.isFinite(Number(nowMsOverride));
+  const hasNowOverride = isValidOverride;
   const effectiveNowMs = hasNowOverride ? Number(nowMsOverride) : nowMs;
   const fmtMoney = (usd, opts) => maskValue(privacyMode, formatMoney(usd, currencyPrefs, opts));
 

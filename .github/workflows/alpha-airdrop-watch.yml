@@ -42,6 +42,9 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           BARK_URL: ${{ secrets.BARK_URL }}
+          CWS_GIST_TOKEN: ${{ secrets.CWS_GIST_TOKEN }}
+          CWS_GIST_ID: ${{ secrets.CWS_GIST_ID }}
+          WEALTH_LOOP_PRIVACY: ${{ secrets.WEALTH_LOOP_PRIVACY }}
         run: |
           if [ "${{ inputs.send_test }}" = "true" ]; then
             node scripts/watch-binance-alpha-airdrops.mjs --test
