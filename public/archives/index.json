@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-17T01:05:00.000Z",
+  "updatedAt": "2026-12-18T01:05:00.000Z",
   "inlineDates": [
     "2026-11-29",
     "2026-11-28",
@@ -10,6 +10,11 @@
     "2026-11"
   ],
   "dates": [
+    {
+      "date": "2026-12-18",
+      "month": "2026-12",
+      "headline": "科技晶片狂飆帶動 S&P +3.19%/Nasdaq +4.14%、BoE 意外按兵不動而 US 10Y 逼近 4.97%，幣市軋空反彈至 BTC $45.3K / ETH $1,455，今午 11:30 迎 BoJ 決議"
+    },
     {
       "date": "2026-12-17",
       "month": "2026-12",
@@ -268,6 +273,17 @@
       "hawkDims": 4,
       "doveDims": 0,
       "neutralDims": 2
+    },
+    {
+      "date": "2026-12-18",
+      "month": "2026-12",
+      "headline": "科技晶片狂飆帶動 S&P +3.19%/Nasdaq +4.14%、BoE 意外按兵不動而 US 10Y 逼近 4.97%，幣市軋空反彈至 BTC $45.3K / ETH $1,455，今午 11:30 迎 BoJ 決議",
+      "doveConf": 52,
+      "hawkConf": 84,
+      "neutralConf": 91,
+      "hawkDims": 2,
+      "doveDims": 0,
+      "neutralDims": 4
     }
   ]
 }
