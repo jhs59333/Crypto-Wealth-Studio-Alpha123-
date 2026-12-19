@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-18T01:05:00.000Z",
+  "updatedAt": "2026-12-19T01:05:00.000Z",
   "inlineDates": [
     "2026-11-29",
     "2026-11-28",
@@ -10,6 +10,11 @@
     "2026-11"
   ],
   "dates": [
+    {
+      "date": "2026-12-19",
+      "month": "2026-12",
+      "headline": "三巫日標普首破 7,300 (+1.46%) 與 VIX 崩至 17.39、BoJ 升息至 1.50% 卻令日圓貶破 161，ETH 強彈 +6.03% 站上 $1,544、BTC ETF 連 6 日流出 -$89.4M"
+    },
     {
       "date": "2026-12-18",
       "month": "2026-12",
@@ -280,6 +285,17 @@
       "headline": "科技晶片狂飆帶動 S&P +3.19%/Nasdaq +4.14%、BoE 意外按兵不動而 US 10Y 逼近 4.97%，幣市軋空反彈至 BTC $45.3K / ETH $1,455，今午 11:30 迎 BoJ 決議",
       "doveConf": 52,
       "hawkConf": 84,
+      "neutralConf": 91,
+      "hawkDims": 2,
+      "doveDims": 0,
+      "neutralDims": 4
+    },
+    {
+      "date": "2026-12-19",
+      "month": "2026-12",
+      "headline": "三巫日標普首破 7,300 (+1.46%) 與 VIX 崩至 17.39、BoJ 升息至 1.50% 卻令日圓貶破 161，ETH 強彈 +6.03% 站上 $1,544、BTC ETF 連 6 日流出 -$89.4M",
+      "doveConf": 56,
+      "hawkConf": 82,
       "neutralConf": 91,
       "hawkDims": 2,
       "doveDims": 0,
