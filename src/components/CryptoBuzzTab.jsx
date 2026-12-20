@@ -16,14 +16,17 @@ import {
   analyzeBuzzDiscussion,
   BUZZ_CACHE_TTL_MS,
   BUZZ_NARRATIVES,
+  computeFiveYearTrackSignals,
   rankCryptoBuzz,
   readCryptoBuzzCache,
   writeCryptoBuzzCache,
 } from '../utils/cryptoBuzzEngine';
+import FiveYearTrackSection from './FiveYearTrackSection';
 import { FORCE_REALTIME_SYNC_EVENT, isPageVisible } from '../utils/realtimeBus';
 
 const BUZZ_VIEW_TABS = [
   { id: 'all', label: '全部總覽' },
+  { id: 'outlook5y', label: '5年爆發推演' },
   { id: 'narratives', label: '熱門賽道' },
   { id: 'discussions', label: '百萬社群熱議' },
   { id: 'trending', label: '全球熱搜幣' },
@@ -205,6 +208,16 @@ export default function CryptoBuzzTab() {
     [activePayload.hotNarratives]
   );
 
+  const fiveYearTracks = useMemo(() => {
+    if (Array.isArray(activePayload.fiveYearTracks) && activePayload.fiveYearTracks.length > 0) {
+      return activePayload.fiveYearTracks;
+    }
+    return computeFiveYearTrackSignals({
+      hotNarratives: activePayload.hotNarratives,
+      discussions: activePayload.discussions,
+    });
+  }, [activePayload.fiveYearTracks, activePayload.hotNarratives, activePayload.discussions]);
+
   const filteredDiscussions = useMemo(() => {
     const list = Array.isArray(activePayload.discussions) ? activePayload.discussions : [];
     const q = searchQuery.trim().toLowerCase();
@@ -256,7 +269,7 @@ export default function CryptoBuzzTab() {
     setSelectedNarrativeId((prev) => {
       const next = prev === id ? 'all' : id;
       if (next !== 'all') {
-        if (viewMode === 'narratives' || viewMode === 'trending') {
+        if (viewMode === 'narratives' || viewMode === 'trending' || viewMode === 'outlook5y') {
           setViewMode('all');
         }
         scrollToDiscussions();
@@ -491,6 +504,16 @@ export default function CryptoBuzzTab() {
             );
           })}
         </section>
+      )}
+
+      {/* 2027-2031 5-Year Structural Breakout Tracks Thesis */}
+      {(viewMode === 'all' || viewMode === 'outlook5y') && (
+        <FiveYearTrackSection
+          tracks={fiveYearTracks}
+          selectedNarrativeId={selectedNarrativeId}
+          onSelectNarrative={handleToggleNarrative}
+          defaultExpanded={viewMode === 'outlook5y'}
+        />
       )}
 
       {/* Breakout Sub-Sectors Strip (CoinGecko Trending Categories) */}

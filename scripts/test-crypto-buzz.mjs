@@ -7,10 +7,16 @@ import { createServer as createViteServer } from 'vite';
 import {
   analyzeBuzzDiscussion,
   BUZZ_CACHE_KEY,
+  BUZZ_NARRATIVES,
   classifyBuzzText,
   computeFallbackSectorStatsFromBinanceTickers,
+  computeFiveYearTrackSignals,
   extractBuzzMetrics,
+  FIVE_YEAR_BREAKOUT_TRACKS,
+  FIVE_YEAR_SURVIVORSHIP_TRAPS,
+  FIVE_YEAR_THESIS_META,
   isCryptoRelevant,
+  PORTFOLIO_5Y_CAPTURE_MAP,
   protectCashtagsForTranslation,
   rankCryptoBuzz,
   readCryptoBuzzCache,
@@ -894,5 +900,134 @@ test('11. API endpoints enforce SSRF guards, input validation, CORS/CDN headers,
     assert.equal(r.headers['cache-control'], 'no-store');
     assert.equal(r.headers['x-content-type-options'], 'nosniff');
     assert.equal(r.headers['access-control-allow-origin'], '*');
+  }
+});
+
+test('12. 5-Year (2027-2031) structural breakout tracks engine, portfolio alignment, and SSR rendering', async () => {
+  const ALLOWED_PORTFOLIO = new Set(['BTC', 'ETH', 'ADA', 'ONDO', 'HBAR', 'LINK']);
+  const narrativeIds = new Set(BUZZ_NARRATIVES.map((n) => n.id));
+
+  // Metadata & pillars
+  assert.ok(FIVE_YEAR_THESIS_META && FIVE_YEAR_THESIS_META.title.includes('2027–2031'));
+  assert.equal(FIVE_YEAR_THESIS_META.pillars.length, 3);
+
+  // 6 structural tracks: 3 Tier S + 3 Tier A
+  assert.equal(FIVE_YEAR_BREAKOUT_TRACKS.length, 6);
+  assert.equal(FIVE_YEAR_BREAKOUT_TRACKS.filter((t) => t.tier === 'Tier S').length, 3);
+  assert.equal(FIVE_YEAR_BREAKOUT_TRACKS.filter((t) => t.tier === 'Tier A').length, 3);
+
+  for (const t of FIVE_YEAR_BREAKOUT_TRACKS) {
+    assert.ok(t.id && t.title && t.tagline && t.horizonWindow && t.coreThesis && t.riskAndInvalidation && t.portfolioCapture);
+    assert.ok(t.convictionScore >= 75 && t.convictionScore <= 98, `conviction out of range for ${t.id}`);
+    assert.ok(narrativeIds.has(t.primaryNarrativeId), `unknown primaryNarrativeId: ${t.primaryNarrativeId}`);
+    assert.equal(t.catalysts.length, 3);
+    assert.equal(t.leadingIndicators.length, 3);
+    assert.ok(Array.isArray(t.linkedPortfolio) && t.linkedPortfolio.length > 0);
+    for (const coin of t.linkedPortfolio) {
+      assert.ok(ALLOWED_PORTFOLIO.has(coin), `disallowed coin ${coin} in ${t.id}`);
+    }
+  }
+
+  // 3 survivorship traps + all 6 coins mapped
+  assert.equal(FIVE_YEAR_SURVIVORSHIP_TRAPS.length, 3);
+  for (const trap of FIVE_YEAR_SURVIVORSHIP_TRAPS) {
+    assert.ok(trap.id && trap.title && trap.reason && trap.defenseRule);
+  }
+  assert.equal(PORTFOLIO_5Y_CAPTURE_MAP.length, 6);
+  assert.deepEqual(
+    new Set(PORTFOLIO_5Y_CAPTURE_MAP.map((c) => c.symbol)),
+    ALLOWED_PORTFOLIO
+  );
+
+  // Signal joining & quadrant classification
+  const signals = computeFiveYearTrackSignals({
+    hotNarratives: [
+      { id: 'rwa', buzzScore: 78, change24hPct: 4.2, sentiment: '熱議偏多' },
+      { id: 'stablecoin_payfi', buzzScore: 30, change24hPct: -0.5, sentiment: '觀點交鋒' },
+      { id: 'btc_etf', buzzScore: 55, change24hPct: 1.1, sentiment: '熱議偏多' },
+      { id: 'ai_agents', buzzScore: 32, change24hPct: 0.4, sentiment: '觀點交鋒' },
+      { id: 'defi_perp', buzzScore: 40, change24hPct: -1.2, sentiment: '警覺偏空' },
+      { id: 'l2_zk', buzzScore: 22, change24hPct: -0.3, sentiment: '觀點交鋒' },
+    ],
+    discussions: [
+      { id: 'd-rwa-1', narrativeIds: ['rwa'] },
+      { id: 'd-rwa-2', narrativeIds: ['rwa', 'stablecoin_payfi'] },
+      { id: 'd-btc-1', narrativeIds: ['btc_etf'] },
+    ],
+  });
+  assert.equal(signals.length, 6);
+  const rwaSig = signals.find((s) => s.id === 'rwa_institutional_settlement');
+  assert.equal(rwaSig.quadrantKey, 'high_heat');
+  assert.equal(rwaSig.quadrantLabel, '長線主升 × 今日高熱');
+  assert.equal(rwaSig.matchedDiscussionsCount, 2, 'must deduplicate across relatedNarrativeIds');
+
+  const stableSig = signals.find((s) => s.id === 'stablecoin_payfi_rails');
+  assert.equal(stableSig.quadrantKey, 'quiet_accumulation');
+  assert.equal(stableSig.quadrantLabel, '高確信潛伏 × 低噪累積');
+
+  const ranked = rankCryptoBuzz({ discussions: [], cgTrendingCoins: [], cgCategories: [] });
+  assert.equal(ranked.fiveYearTracks.length, 6);
+  assert.equal(JSON.stringify(ranked.fiveYearTracks).includes('NaN'), false);
+
+  // SSR rendering: FiveYearTrackSection (compact & expanded) + legacy CryptoBuzzTab cache without fiveYearTracks
+  const vite = await createViteServer({
+    server: { middlewareMode: true },
+    appType: 'custom',
+    logLevel: 'silent',
+  });
+  const prevStorage = globalThis.localStorage;
+  const mem = createMemStorage();
+  globalThis.localStorage = mem;
+
+  try {
+    const [secMod, tabMod] = await Promise.all([
+      vite.ssrLoadModule('/src/components/FiveYearTrackSection.jsx'),
+      vite.ssrLoadModule('/src/components/CryptoBuzzTab.jsx'),
+    ]);
+
+    const compactHtml = renderToStaticMarkup(
+      React.createElement(secMod.default, {
+        tracks: signals,
+        selectedNarrativeId: 'all',
+        onSelectNarrative: () => {},
+        defaultExpanded: false,
+      })
+    );
+    assert.ok(compactHtml.includes('2027–2031 未來 5 年爆發賽道結構推演'));
+    for (const t of FIVE_YEAR_BREAKOUT_TRACKS) {
+      assert.ok(compactHtml.includes(t.title), `missing title in compactHtml: ${t.title}`);
+    }
+    assert.equal(/<button\b[^>]*>(?:(?!<\/button>).)*<button\b/is.test(compactHtml), false, 'nested button found in compactHtml');
+    assert.equal(compactHtml.includes('NaN'), false);
+
+    const expandedHtml = renderToStaticMarkup(
+      React.createElement(secMod.default, {
+        tracks: signals,
+        selectedNarrativeId: 'rwa',
+        onSelectNarrative: () => {},
+        defaultExpanded: true,
+      })
+    );
+    for (const trap of FIVE_YEAR_SURVIVORSHIP_TRAPS) {
+      assert.ok(expandedHtml.includes(trap.title), `missing trap title: ${trap.title}`);
+    }
+    for (const c of PORTFOLIO_5Y_CAPTURE_MAP) {
+      assert.ok(expandedHtml.includes(c.symbol), `missing coin in 6-coin matrix: ${c.symbol}`);
+    }
+    assert.equal(/<button\b[^>]*>(?:(?!<\/button>).)*<button\b/is.test(expandedHtml), false, 'nested button found in expandedHtml');
+    assert.equal(expandedHtml.includes('NaN'), false);
+
+    // Backwards compatibility: legacy cache without fiveYearTracks
+    const legacyPayload = { ...ranked, ok: true, updatedAt: '12/20 16:00', updatedAtMs: Date.now() };
+    delete legacyPayload.fiveYearTracks;
+    writeCryptoBuzzCache(legacyPayload, mem);
+    const tabHtml = renderToStaticMarkup(React.createElement(tabMod.default));
+    assert.ok(tabHtml.includes('5年爆發推演'));
+    assert.ok(tabHtml.includes('2027–2031 未來 5 年爆發賽道結構推演'));
+    assert.equal(/<button\b[^>]*>(?:(?!<\/button>).)*<button\b/is.test(tabHtml), false, 'nested button found in CryptoBuzzTab');
+    assert.equal(tabHtml.includes('NaN'), false);
+  } finally {
+    globalThis.localStorage = prevStorage;
+    await vite.close();
   }
 });
