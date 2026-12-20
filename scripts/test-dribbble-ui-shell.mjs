@@ -192,3 +192,164 @@ test('2. Vite SSR verifies App shell, DualTabWorkspace, OverviewTab, MarketStruc
     await vite.close();
   }
 });
+
+test('3. index.css includes WCAG focus-visible, skip-link, calm skeleton, and kbd tokens', () => {
+  const css = fs.readFileSync(path.resolve('src/index.css'), 'utf8');
+  assert.ok(css.includes(':focus-visible'), 'Global focus-visible ring missing');
+  assert.ok(css.includes('.cws-skip-link'), 'Skip-to-content link class missing');
+  assert.ok(css.includes('.cws-skeleton'), 'Calm static skeleton class missing');
+  assert.ok(css.includes('.cws-kbd'), 'Keyboard shortcut badge class missing');
+});
+
+test('4. CommandPaletteModal, DeepWaterOrdersCards, OverviewTab quick actions & App a11y SSR verification', async () => {
+  const vite = await createViteServer({
+    server: { middlewareMode: true },
+    appType: 'custom',
+    logLevel: 'silent',
+  });
+  const prevStorage = globalThis.localStorage;
+  const mem = createMemStorage();
+  mem.setItem('cws_v17_portfolio_state', JSON.stringify(createDefaultPortfolioState()));
+  globalThis.localStorage = mem;
+
+  const prices = buildSamplePrices();
+  const currencyPrefs = { currency: 'USD', usdTwdRate: 32.5, autoRate: true };
+  const sampleOrders = [
+    {
+      id: 'eth-deep-1',
+      symbol: 'ETH',
+      exchange: 'binance',
+      label: 'ETH 深水第一槍',
+      limitPrice: 1360,
+      marketPrice: 1500,
+      qty: 0.05,
+      limitCost: 68,
+      note: '極端插針低接',
+      isRealFilled: false,
+    },
+  ];
+
+  try {
+    const [cmdMod, cardsMod, overviewMod, appMod] = await Promise.all([
+      vite.ssrLoadModule('/src/components/CommandPaletteModal.jsx'),
+      vite.ssrLoadModule('/src/components/DeepWaterOrdersCards.jsx'),
+      vite.ssrLoadModule('/src/components/OverviewTab.jsx'),
+      vite.ssrLoadModule('/src/App.jsx'),
+    ]);
+
+    // A) CommandPaletteModal closed vs open
+    const closedHtml = renderToStaticMarkup(
+      React.createElement(cmdMod.default, { isOpen: false, onClose: () => {}, commands: [] })
+    );
+    assert.equal(closedHtml, '');
+
+    const openHtml = renderToStaticMarkup(
+      React.createElement(cmdMod.default, {
+        isOpen: true,
+        onClose: () => {},
+        commands: [
+          { id: 'go-dual', group: '分頁導覽', label: '前往 16:00 雙幣', hint: 'BTC & ETH', onSelect: () => {} },
+          { id: 'toggle-priv', group: '快捷設定', label: '切換隱私模式', hint: '遮罩金額', onSelect: () => {} },
+        ],
+      })
+    );
+    assert.ok(openHtml.includes('role="dialog"'));
+    assert.ok(openHtml.includes('aria-modal="true"'));
+    assert.ok(openHtml.includes('aria-label="搜尋分頁或指令"'));
+    assert.ok(openHtml.includes('前往 16:00 雙幣'));
+    assert.ok(openHtml.includes('切換隱私模式'));
+    assert.equal(/<button\b[^>]*>(?:(?!<\/button>).)*<button\b/is.test(openHtml), false, 'nested button in CommandPaletteModal');
+    assert.equal(openHtml.includes('NaN'), false);
+
+    // B) DeepWaterOrdersCards normal, empty, and privacyMode
+    const fmt = (usd) => `$${Number(usd).toFixed(2)}`;
+    const cardsNormal = renderToStaticMarkup(
+      React.createElement(cardsMod.default, {
+        orders: sampleOrders,
+        privacyMode: false,
+        fmtUsdOrTwd: fmt,
+        copiedId: null,
+        onCopyLimit: () => {},
+        onRealFill: () => {},
+        onUndoRealFill: () => {},
+        onDeleteOrder: () => {},
+        onAddOrderClick: () => {},
+      })
+    );
+    assert.ok(cardsNormal.includes('$1,360'));
+    assert.ok(cardsNormal.includes('複製限價'));
+    assert.ok(cardsNormal.includes('實盤成交'));
+    assert.ok(cardsNormal.includes('aria-label="刪除此掛單"'));
+    assert.equal(cardsNormal.includes('NaN'), false);
+
+    const cardsEmpty = renderToStaticMarkup(
+      React.createElement(cardsMod.default, {
+        orders: [],
+        privacyMode: false,
+        fmtUsdOrTwd: fmt,
+        copiedId: null,
+        onCopyLimit: () => {},
+        onRealFill: () => {},
+        onUndoRealFill: () => {},
+        onDeleteOrder: () => {},
+        onAddOrderClick: () => {},
+      })
+    );
+    assert.ok(cardsEmpty.includes('role="status"'));
+    assert.ok(cardsEmpty.includes('新增深水掛單'));
+
+    const cardsPriv = renderToStaticMarkup(
+      React.createElement(cardsMod.default, {
+        orders: sampleOrders,
+        privacyMode: true,
+        fmtUsdOrTwd: () => '•••••',
+        copiedId: null,
+        onCopyLimit: () => {},
+        onRealFill: () => {},
+        onUndoRealFill: () => {},
+        onDeleteOrder: () => {},
+        onAddOrderClick: () => {},
+      })
+    );
+    assert.ok(cardsPriv.includes('•••••'));
+    assert.equal(cardsPriv.includes('1,360'), false, 'limit price leaked in privacy mode');
+    assert.equal(cardsPriv.includes('0.0500'), false, 'qty leaked in privacy mode');
+    assert.equal(cardsPriv.includes('極端插針低接'), false, 'order note leaked in privacy mode');
+
+    // C) OverviewTab: exchange filters, 24h change, quick actions, mobile cards + desktop table
+    const overviewHtml = renderToStaticMarkup(
+      React.createElement(overviewMod.default, {
+        prices,
+        privacyMode: false,
+        currencyPrefs,
+        onJumpToDual: () => {},
+        onJumpToWealth: () => {},
+        onJumpToMarket: () => {},
+      })
+    );
+    assert.ok(overviewHtml.includes('全部 6 幣'));
+    assert.ok(overviewHtml.includes('Binance (3)'));
+    assert.ok(overviewHtml.includes('OKX RWA (3)'));
+    assert.ok(overviewHtml.includes('攤平試算'));
+    assert.ok(overviewHtml.includes('K線'));
+    assert.ok(overviewHtml.includes('md:hidden'));
+    assert.ok(overviewHtml.includes('hidden md:block'));
+    assert.equal(/<button\b[^>]*>(?:(?!<\/button>).)*<button\b/is.test(overviewHtml), false, 'nested button in OverviewTab');
+    assert.equal(overviewHtml.includes('NaN'), false);
+
+    // D) App a11y landmarks & command trigger
+    const appHtml = renderToStaticMarkup(React.createElement(appMod.default));
+    assert.ok(appHtml.includes('跳至主內容'));
+    assert.ok(appHtml.includes('id="main-content"'));
+    assert.ok(appHtml.includes('aria-current="page"'));
+    assert.ok(appHtml.includes('快速跳轉'));
+    assert.equal(appHtml.includes('NaN'), false);
+  } finally {
+    if (prevStorage === undefined) {
+      delete globalThis.localStorage;
+    } else {
+      globalThis.localStorage = prevStorage;
+    }
+    await vite.close();
+  }
+});

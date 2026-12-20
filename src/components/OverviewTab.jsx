@@ -49,6 +49,7 @@ import { readDualTwapCache } from '../utils/dualTwap';
 import { readAlphaAccounts } from '../utils/alphaStore';
 import DualInvestmentPanel, { DualInvestCountdownBadge } from './DualInvestmentPanel';
 import DailyAutopilotBar from './DailyAutopilotBar';
+import DeepWaterOrdersCards from './DeepWaterOrdersCards';
 
 function maskValue(privacyMode, formatted) {
   return privacyMode ? '•••••' : formatted;
@@ -73,8 +74,10 @@ export default function OverviewTab({
   onJumpToDual,
   onJumpToAlpha,
   onJumpToWealth,
+  onJumpToMarket,
 }) {
   const [copiedId, setCopiedId] = useState(null);
+  const [exchangeFilter, setExchangeFilter] = useState('all');
   const [portfolio, setPortfolio] = useState(readPortfolioState);
   const [isEditPortfolioOpen, setIsEditPortfolioOpen] = useState(false);
   const [portfolioDraft, setPortfolioDraft] = useState(null);
@@ -104,6 +107,16 @@ export default function OverviewTab({
   const skipNextPortfolioSaveRef = useRef(false);
   const emittingPortfolioSaveRef = useRef(false);
   const dualSectionRef = useRef(null);
+  const calcSectionRef = useRef(null);
+
+  useEffect(() => {
+    if (!isEditPortfolioOpen || typeof window === 'undefined') return;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') setIsEditPortfolioOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isEditPortfolioOpen]);
 
   useEffect(() => {
     if (dualJumpTick > 0) {
@@ -500,12 +513,12 @@ export default function OverviewTab({
   const posLink = portfolio.positions.LINK;
 
   const coinStats = [
-    { symbol: 'BTC', name: 'Bitcoin', exchange: 'Binance', pos: posBtc, price: btcPrice, qtyDecimals: 5, avgDecimals: 0, barColor: 'var(--accent)' },
-    { symbol: 'ETH', name: 'Ethereum', exchange: 'Binance', pos: posEth, price: ethPrice, qtyDecimals: 4, avgDecimals: 2, barColor: 'var(--info)' },
-    { symbol: 'ADA', name: 'Cardano', exchange: 'Binance', pos: posAda, price: adaPrice, qtyDecimals: 0, avgDecimals: 4, barColor: 'var(--positive)' },
-    { symbol: 'ONDO', name: 'Ondo Finance', exchange: 'OKX', pos: posOndo, price: ondoPrice, qtyDecimals: 4, avgDecimals: 4, barColor: 'var(--positive)' },
-    { symbol: 'HBAR', name: 'Hedera', exchange: 'OKX', pos: posHbar, price: hbarPrice, qtyDecimals: 4, avgDecimals: 4, barColor: 'var(--info)' },
-    { symbol: 'LINK', name: 'Chainlink', exchange: 'OKX', pos: posLink, price: linkPrice, qtyDecimals: 4, avgDecimals: 2, barColor: 'var(--accent)' },
+    { symbol: 'BTC', name: 'Bitcoin', exchange: 'Binance', pos: posBtc, price: btcPrice, change24h: Number(prices?.BTC?.change24h), qtyDecimals: 5, avgDecimals: 0, barColor: 'var(--accent)' },
+    { symbol: 'ETH', name: 'Ethereum', exchange: 'Binance', pos: posEth, price: ethPrice, change24h: Number(prices?.ETH?.change24h), qtyDecimals: 4, avgDecimals: 2, barColor: 'var(--info)' },
+    { symbol: 'ADA', name: 'Cardano', exchange: 'Binance', pos: posAda, price: adaPrice, change24h: Number(prices?.ADA?.change24h), qtyDecimals: 0, avgDecimals: 4, barColor: 'var(--positive)' },
+    { symbol: 'ONDO', name: 'Ondo Finance', exchange: 'OKX', pos: posOndo, price: ondoPrice, change24h: Number(prices?.ONDO?.change24h), qtyDecimals: 4, avgDecimals: 4, barColor: 'var(--positive)' },
+    { symbol: 'HBAR', name: 'Hedera', exchange: 'OKX', pos: posHbar, price: hbarPrice, change24h: Number(prices?.HBAR?.change24h), qtyDecimals: 4, avgDecimals: 4, barColor: 'var(--info)' },
+    { symbol: 'LINK', name: 'Chainlink', exchange: 'OKX', pos: posLink, price: linkPrice, change24h: Number(prices?.LINK?.change24h), qtyDecimals: 4, avgDecimals: 2, barColor: 'var(--accent)' },
   ].map((item) => {
     const held = Number(item.pos?.held || 0);
     const avg = Number(item.pos?.avgPrice || 0);
@@ -517,8 +530,10 @@ export default function OverviewTab({
     const gapQty = target ? Math.max(0, target - held) : 0;
     const gapCost = gapQty * item.price;
     const breakeven = formatBreakevenPct(held, avg, item.price);
+    const safeChg = Number.isFinite(item.change24h) ? item.change24h : null;
     return {
       ...item,
+      change24h: safeChg,
       held,
       avg,
       target,
@@ -531,6 +546,11 @@ export default function OverviewTab({
       breakeven,
     };
   });
+
+  const visibleCoinStats =
+    exchangeFilter === 'all'
+      ? coinStats
+      : coinStats.filter((c) => c.exchange.toLowerCase() === exchangeFilter);
 
   const binanceSpotTotal = coinStats.filter((c) => c.exchange === 'Binance').reduce((s, c) => s + c.value, 0);
   const okxSpotTotal = coinStats.filter((c) => c.exchange === 'OKX').reduce((s, c) => s + c.value, 0);
@@ -675,7 +695,7 @@ export default function OverviewTab({
           </div>
 
           {dcaToast && (
-            <div className="rounded-xl px-3.5 py-2 text-xs font-semibold cws-badge-pos">
+            <div role="status" aria-live="polite" className="rounded-xl px-3.5 py-2 text-xs font-semibold cws-badge-pos">
               ✓ {dcaToast}
             </div>
           )}
@@ -790,7 +810,7 @@ export default function OverviewTab({
 
       {/* Collapsible Averaging / Right-Side 30% Recovery Calculator */}
       {calcOpen && (
-        <section className="cws-bento p-5 space-y-3 border" style={{ borderColor: 'var(--border-strong)' }}>
+        <section ref={calcSectionRef} className="cws-bento p-5 space-y-3 border" style={{ borderColor: 'var(--border-strong)' }}>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="text-sm font-bold flex items-center gap-2">
               <Calculator className="w-4 h-4" style={{ color: 'var(--accent)' }} />
@@ -905,17 +925,37 @@ export default function OverviewTab({
 
       {/* Zone 2: Clean Unified 6-Coin Portfolio Bento Grid */}
       <section className="space-y-3">
-        <div className="flex items-center justify-between px-1">
-          <h2 className="text-sm font-bold tracking-wide" style={{ color: 'var(--text-secondary)' }}>
-            6 幣實盤底倉配置（零槓桿）
-          </h2>
+        <div className="flex flex-wrap items-center justify-between gap-2.5 px-1">
+          <div className="flex flex-wrap items-center gap-3">
+            <h2 className="text-sm font-bold tracking-wide" style={{ color: 'var(--text-secondary)' }}>
+              6 幣實盤底倉配置（零槓桿）
+            </h2>
+            <div className="cws-segment-bar" role="group" aria-label="篩選交易所幣種">
+              {[
+                { id: 'all', label: '全部 6 幣' },
+                { id: 'binance', label: 'Binance (3)' },
+                { id: 'okx', label: 'OKX RWA (3)' },
+              ].map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-active={exchangeFilter === opt.id}
+                  aria-pressed={exchangeFilter === opt.id}
+                  onClick={() => setExchangeFilter(opt.id)}
+                  className="cws-segment-btn !py-1 !px-2.5 !text-xs"
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
           <span className="text-xs font-num" style={{ color: 'var(--text-muted)' }}>
             Binance 主流＋ADA ｜ OKX RWA 鐵三角
           </span>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
-          {coinStats.map((item) => {
+          {visibleCoinStats.map((item) => {
             const qtyText =
               item.qtyDecimals === 0
                 ? item.held.toLocaleString('en-US', { maximumFractionDigits: 0 })
@@ -923,6 +963,7 @@ export default function OverviewTab({
             const avgText = item.held > 0
               ? `$${item.avg.toLocaleString('en-US', { minimumFractionDigits: item.avgDecimals, maximumFractionDigits: item.avgDecimals })}`
               : '—';
+            const canDual = item.symbol === 'BTC' || item.symbol === 'ETH';
 
             return (
               <div key={item.symbol} className="cws-bento p-5 flex flex-col justify-between gap-3.5">
@@ -936,10 +977,19 @@ export default function OverviewTab({
                       {item.exchange}
                     </span>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-1.5 shrink-0">
                     <span className="font-num text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
                       ${item.price.toLocaleString('en-US', { maximumFractionDigits: item.avgDecimals === 0 ? 0 : item.avgDecimals })}
                     </span>
+                    {item.change24h !== null && (
+                      <span
+                        className={`font-num text-[10px] font-bold px-1.5 py-0.5 rounded-full ${
+                          item.change24h >= 0 ? 'cws-badge-pos' : 'cws-badge-neg'
+                        }`}
+                      >
+                        {item.change24h >= 0 ? '▲' : '▼'} {Math.abs(item.change24h).toFixed(1)}%
+                      </span>
+                    )}
                     {item.progressPct !== null && (
                       <span
                         className="font-num text-[11px] font-bold px-2 py-0.5 rounded-full"
@@ -1002,6 +1052,65 @@ export default function OverviewTab({
                       <span className="ml-1 text-[11px] opacity-85">({item.breakeven})</span>
                     )}
                   </span>
+                </div>
+
+                {/* Contextual Quick Actions */}
+                <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCalcDraft((d) => ({
+                        symbol: item.symbol,
+                        budgetUsd: d.budgetUsd || '400',
+                        entryPrice: String(item.price),
+                      }));
+                      setCalcOpen(true);
+                      setTimeout(() => {
+                        calcSectionRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+                      }, 40);
+                    }}
+                    className="px-2.5 py-1 rounded-lg font-semibold cws-elevated hover:opacity-85 transition"
+                    style={{ color: 'var(--text-secondary)' }}
+                  >
+                    攤平試算
+                  </button>
+                  {canDual && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (onJumpToDual) {
+                          onJumpToDual();
+                        } else {
+                          setSection2Mode('dual');
+                          dualSectionRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+                        }
+                      }}
+                      className="px-2.5 py-1 rounded-lg font-semibold transition hover:opacity-85"
+                      style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+                    >
+                      雙幣
+                    </button>
+                  )}
+                  {item.held > 0 && onJumpToWealth && (
+                    <button
+                      type="button"
+                      onClick={() => onJumpToWealth({ symbol: item.symbol })}
+                      className="px-2.5 py-1 rounded-lg font-semibold cws-elevated hover:opacity-85 transition"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      止盈
+                    </button>
+                  )}
+                  {onJumpToMarket && (
+                    <button
+                      type="button"
+                      onClick={() => onJumpToMarket('kline')}
+                      className="px-2.5 py-1 rounded-lg font-semibold cws-elevated hover:opacity-85 transition"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      K線
+                    </button>
+                  )}
                 </div>
               </div>
             );
@@ -1171,7 +1280,42 @@ export default function OverviewTab({
               </form>
             )}
 
-            <div className="overflow-x-auto">
+            {/* Mobile Touch-Friendly Card List */}
+            <div className="md:hidden">
+              <DeepWaterOrdersCards
+                orders={orderCalculations.orders}
+                privacyMode={privacyMode}
+                fmtUsdOrTwd={fmtUsdOrTwd}
+                copiedId={copiedId}
+                onCopyLimit={handleCopyLimit}
+                onRealFill={handleRealFill}
+                onUndoRealFill={handleUndoRealFill}
+                onDeleteOrder={handleDeleteOrder}
+                onAddOrderClick={() => setShowAddOrder(true)}
+              />
+            </div>
+
+            {/* Desktop Data Table (or empty state) */}
+            <div className="hidden md:block overflow-x-auto">
+              {orderCalculations.orders.length === 0 ? (
+                <div
+                  role="status"
+                  className="cws-card rounded-2xl p-6 text-center space-y-2 text-xs"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  <p className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                    目前尚無深水限價單
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setShowAddOrder(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-bold"
+                    style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
+                  >
+                    <Plus className="w-3.5 h-3.5" /> 新增深水掛單
+                  </button>
+                </div>
+              ) : (
               <table className="w-full text-left border-collapse text-xs sm:text-sm">
                 <thead>
                   <tr className="border-b text-xs" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
@@ -1288,7 +1432,8 @@ export default function OverviewTab({
                             type="button"
                             onClick={() => handleDeleteOrder(order)}
                             title="刪除此掛單"
-                            className="p-1 rounded hover:opacity-75"
+                            aria-label="刪除此掛單"
+                            className="p-1.5 rounded-lg hover:opacity-75"
                             style={{ color: 'var(--text-muted)' }}
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -1299,6 +1444,7 @@ export default function OverviewTab({
                   })}
                 </tbody>
               </table>
+              )}
             </div>
 
             <div className="cws-elevated rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
@@ -1328,8 +1474,16 @@ export default function OverviewTab({
 
       {/* Portfolio & DCA Weights Edit Modal */}
       {isEditPortfolioOpen && portfolioDraft && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3 sm:p-4 backdrop-blur-sm">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3 sm:p-4 backdrop-blur-sm"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setIsEditPortfolioOpen(false);
+          }}
+        >
           <form
+            role="dialog"
+            aria-modal="true"
+            aria-label="編輯持倉與定投配比"
             onSubmit={saveEditPortfolioModal}
             className="cws-bento w-full max-w-2xl max-h-[92vh] overflow-y-auto p-5 space-y-4 shadow-2xl"
           >
@@ -1338,7 +1492,12 @@ export default function OverviewTab({
                 <Wallet className="w-4 h-4" style={{ color: 'var(--accent)' }} />
                 編輯雙帳戶真實持倉、可用現金與定投配比
               </h3>
-              <button type="button" onClick={() => setIsEditPortfolioOpen(false)} className="p-1 rounded hover:opacity-75">
+              <button
+                type="button"
+                onClick={() => setIsEditPortfolioOpen(false)}
+                aria-label="關閉編輯持倉視窗"
+                className="p-1 rounded hover:opacity-75"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>

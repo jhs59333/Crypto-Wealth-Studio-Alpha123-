@@ -19,6 +19,7 @@ import {
   Radio,
   RefreshCw,
   RotateCcw,
+  Search,
   ShieldCheck,
   SlidersHorizontal,
   Sun,
@@ -156,6 +157,7 @@ export default function HeaderAndRadar({
   openAlertModalTick = 0,
   currencyPrefs,
   onUpdateCurrencyPrefs,
+  onOpenCommandPalette,
 }) {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [radarExpanded, setRadarExpanded] = useState(() => {
@@ -214,6 +216,18 @@ export default function HeaderAndRadar({
     const timer = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    if (!isSettingsOpen && !isAlertModalOpen) return;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        setIsSettingsOpen(false);
+        setIsAlertModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isSettingsOpen, isAlertModalOpen]);
 
   useEffect(() => {
     if (openAlertModalTick > 0) {
@@ -382,6 +396,7 @@ export default function HeaderAndRadar({
             <button
               type="button"
               onClick={toggleRadarExpanded}
+              aria-expanded={radarExpanded}
               title={radarExpanded ? '收合 6 幣報價與走廊' : '展開 6 幣報價與戰術走廊'}
               className="inline-flex items-center gap-1.5 sm:gap-2.5 px-2 sm:px-2.5 py-1 rounded-xl text-[11px] sm:text-xs font-num cws-card hover:opacity-90 min-w-0 overflow-hidden"
             >
@@ -423,8 +438,22 @@ export default function HeaderAndRadar({
             </button>
           </div>
 
-          {/* Right: 3 Uncluttered Action Controls (Cloud Sync, Privacy Mask, Settings Popover) */}
+          {/* Right: Uncluttered Action Controls (Command Palette, Cloud Sync, Privacy Mask, Settings Popover) */}
           <div className="relative flex items-center gap-2 shrink-0">
+            {onOpenCommandPalette && (
+              <button
+                type="button"
+                onClick={onOpenCommandPalette}
+                title="開啟快速跳轉與指令面板 (Ctrl/Cmd + K)"
+                aria-label="開啟快速跳轉指令面板"
+                className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold border transition hover:opacity-90"
+                style={{ backgroundColor: 'var(--bg-card)', color: 'var(--text-secondary)', borderColor: 'var(--border-subtle)' }}
+              >
+                <Search className="w-3.5 h-3.5" />
+                <span className="hidden xl:inline">快速跳轉</span>
+                <kbd className="cws-kbd">⌘K</kbd>
+              </button>
+            )}
             <button
               type="button"
               onClick={onOpenSyncModal}
@@ -467,6 +496,7 @@ export default function HeaderAndRadar({
 
             <button
               type="button"
+              aria-expanded={isSettingsOpen}
               onClick={() => {
                 setManualRateDraft(String(fxRate));
                 setIsSettingsOpen((v) => !v);
@@ -493,7 +523,15 @@ export default function HeaderAndRadar({
 
             {/* Unified Settings & Quick Controls Popover */}
             {isSettingsOpen && (
+              <>
+                <div
+                  className="fixed inset-0 z-40"
+                  aria-hidden="true"
+                  onClick={() => setIsSettingsOpen(false)}
+                />
               <div
+                role="dialog"
+                aria-label="系統與顯示設定"
                 className="fixed sm:absolute left-4 right-4 sm:left-auto sm:right-0 top-16 sm:top-full sm:mt-2 sm:w-80 max-h-[calc(100vh-5rem)] overflow-y-auto cws-bento p-4 space-y-3.5 shadow-2xl z-50 border"
                 style={{ borderColor: 'var(--border-strong)' }}
               >
@@ -502,6 +540,7 @@ export default function HeaderAndRadar({
                   <button
                     type="button"
                     onClick={() => setIsSettingsOpen(false)}
+                    aria-label="關閉設定選單"
                     className="p-1 rounded-lg hover:opacity-75"
                     style={{ color: 'var(--text-muted)' }}
                   >
@@ -592,6 +631,7 @@ export default function HeaderAndRadar({
                       type="button"
                       onClick={handleRefreshFx}
                       disabled={fxBusy}
+                      aria-label="自動抓最新匯率"
                       title="自動抓最新匯率 (open.er-api)"
                       className="p-1.5 rounded-lg cws-elevated hover:opacity-85 shrink-0"
                     >
@@ -612,6 +652,7 @@ export default function HeaderAndRadar({
                     <button
                       type="button"
                       onClick={onTogglePause}
+                      aria-label={isPaused ? '恢復串流' : '暫停串流'}
                       title={isPaused ? '恢復串流' : '暫停串流'}
                       className="p-1.5 rounded-lg cws-elevated hover:opacity-80"
                     >
@@ -620,6 +661,7 @@ export default function HeaderAndRadar({
                     <button
                       type="button"
                       onClick={onReconnect}
+                      aria-label="重連刷新"
                       title="重連刷新"
                       className="p-1.5 rounded-lg cws-elevated hover:opacity-80"
                     >
@@ -628,6 +670,7 @@ export default function HeaderAndRadar({
                     <button
                       type="button"
                       onClick={onResetCache}
+                      aria-label="重設報價與本地快取"
                       title="重設報價與本地快取"
                       className="p-1.5 rounded-lg cws-elevated hover:opacity-80"
                     >
@@ -663,6 +706,7 @@ export default function HeaderAndRadar({
                   </button>
                 </div>
               </div>
+              </>
             )}
           </div>
         </div>
@@ -774,14 +818,29 @@ export default function HeaderAndRadar({
 
       {/* Price, Custom Rules & Corridor Alert Settings Modal */}
       {isAlertModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3 sm:p-4 backdrop-blur-sm">
-          <div className="cws-bento w-full max-w-xl max-h-[90vh] overflow-y-auto p-5 space-y-4 shadow-2xl">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3 sm:p-4 backdrop-blur-sm"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setIsAlertModalOpen(false);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="觸價與警報設定"
+            className="cws-bento w-full max-w-xl max-h-[90vh] overflow-y-auto p-5 space-y-4 shadow-2xl"
+          >
             <div className="flex items-center justify-between pb-2 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
               <h3 className="text-base font-bold flex items-center gap-2">
                 <BellRing className="w-4 h-4" style={{ color: 'var(--accent)' }} />
                 觸價、波動與自訂掛單警報設定
               </h3>
-              <button type="button" onClick={() => setIsAlertModalOpen(false)} className="p-1 rounded hover:opacity-75">
+              <button
+                type="button"
+                onClick={() => setIsAlertModalOpen(false)}
+                aria-label="關閉警報設定"
+                className="p-1 rounded hover:opacity-75"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -1066,6 +1125,7 @@ export default function HeaderAndRadar({
                         <button
                           type="button"
                           onClick={() => handleRemoveCustomRule(rule.id)}
+                          aria-label="刪除規則"
                           className="p-0.5 hover:opacity-75"
                           style={{ color: 'var(--negative)' }}
                         >

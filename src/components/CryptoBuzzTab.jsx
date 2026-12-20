@@ -81,13 +81,19 @@ const KEYWORD_FILTER_SYNONYMS = {
   '空投': ['空投', 'airdrop'],
 };
 
-export default function CryptoBuzzTab() {
+export default function CryptoBuzzTab({ initialViewMode = 'all' }) {
   const [data, setData] = useState(() => readCryptoBuzzCache());
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [isCachedFallback, setIsCachedFallback] = useState(false);
 
-  const [viewMode, setViewMode] = useState('all');
+  const [viewMode, setViewMode] = useState(initialViewMode || 'all');
+
+  useEffect(() => {
+    if (initialViewMode && BUZZ_VIEW_TABS.some((t) => t.id === initialViewMode)) {
+      setViewMode(initialViewMode);
+    }
+  }, [initialViewMode]);
   const [narrativeSort, setNarrativeSort] = useState('buzz'); // 'buzz' | 'change'
   const [selectedNarrativeId, setSelectedNarrativeId] = useState('all');
   const [sourceFilter, setSourceFilter] = useState('all');

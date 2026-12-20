@@ -1,7 +1,8 @@
-import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BellRing,
   Coins,
+  Compass,
   ExternalLink,
   Eye,
   EyeOff,
@@ -10,13 +11,18 @@ import {
   Layers,
   LayoutDashboard,
   LineChart,
+  Moon,
   Radio,
+  RefreshCw,
+  Search,
   ShieldCheck,
+  Sun,
   Wallet,
   X,
 } from 'lucide-react';
 import HeaderAndRadar from './components/HeaderAndRadar';
 import OverviewTab from './components/OverviewTab';
+import CommandPaletteModal from './components/CommandPaletteModal';
 import {
   isChunkLoadError,
   lazyWithChunkRetry,
@@ -95,6 +101,31 @@ const TABS = [
   { id: 'market', label: '市場總經', shortLabel: '市場', icon: LineChart },
   { id: 'buzz', label: '幣圈熱點', shortLabel: '熱點', icon: Flame },
 ];
+
+function TabLoadingSkeleton({ label = '載入模組中...' }) {
+  return (
+    <div
+      role="status"
+      aria-busy="true"
+      aria-label={label}
+      className="cws-bento p-5 sm:p-6 space-y-4"
+    >
+      <div className="flex items-center justify-between gap-3">
+        <div className="cws-skeleton h-5 w-44" />
+        <div className="cws-skeleton h-7 w-24" />
+      </div>
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div className="cws-skeleton h-20" />
+        <div className="cws-skeleton h-20" />
+        <div className="cws-skeleton h-20" />
+      </div>
+      <div className="cws-skeleton h-32" />
+      <p className="text-xs text-center" style={{ color: 'var(--text-muted)' }}>
+        {label}
+      </p>
+    </div>
+  );
+}
 
 const VALID_TAB_IDS = new Set(TABS.map((t) => t.id));
 
@@ -362,6 +393,8 @@ export default function App() {
   const [marketSubTab, setMarketSubTab] = useState(() => {
     return safeStorageGet('cws_v17_active_tab') === 'wolfy' ? 'wolfy' : 'kline';
   });
+  const [buzzViewMode, setBuzzViewMode] = useState('all');
+  const [isCommandOpen, setIsCommandOpen] = useState(false);
   const [alertIndex, setAlertIndex] = useState(0);
   const [prices, setPrices] = useState(buildInitialPrices);
   const [isPaused, setIsPaused] = useState(false);
@@ -1330,6 +1363,41 @@ export default function App() {
     }
   }, [prices?.BTC?.source, prices?.ETH?.source, runDualInvestWindowCheck]);
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onGlobalKey = (e) => {
+      if ((e.metaKey || e.ctrlKey) && String(e.key || '').toLowerCase() === 'k') {
+        e.preventDefault();
+        setIsCommandOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onGlobalKey);
+    return () => window.removeEventListener('keydown', onGlobalKey);
+  }, []);
+
+  const commandPaletteItems = useMemo(
+    () => [
+      { id: 'tab-overview', group: '分頁導覽', label: '前往 總覽', hint: '資產與深水掛單', keywords: 'overview home portfolio', icon: LayoutDashboard, onSelect: () => setActiveTab('overview') },
+      { id: 'tab-dual', group: '分頁導覽', label: '前往 16:00 雙幣', hint: 'BTC & ETH 動態引擎', keywords: 'dual invest 16:00 twap', icon: Layers, onSelect: () => setActiveTab('dual') },
+      { id: 'tab-wealth', group: '分頁導覽', label: '前往 資產止盈', hint: '配置再平衡與交易流水', keywords: 'wealth ledger tp rebalance', icon: Wallet, onSelect: () => setActiveTab('wealth') },
+      { id: 'tab-alpha', group: '分頁導覽', label: '前往 Alpha 空投', hint: '積分與官方空投監控', keywords: 'alpha airdrop points', icon: Coins, onSelect: () => setActiveTab('alpha') },
+      { id: 'tab-market-kline', group: '分頁導覽', label: '前往 市場總經 · K 線結構 & ETF', hint: 'BMSB 週線支撐帶', keywords: 'market kline etf bmsb', icon: LineChart, onSelect: () => { setMarketSubTab('kline'); setActiveTab('market'); } },
+      { id: 'tab-market-funding', group: '分頁導覽', label: '前往 市場總經 · 6 幣資金費率', hint: '永續合約即時串流', keywords: 'funding perp oi derivatives', icon: Radio, onSelect: () => { setMarketSubTab('funding'); setActiveTab('market'); } },
+      { id: 'tab-market-macro', group: '分頁導覽', label: '前往 市場總經 · 總經 & 美國國債', hint: '10Y 殖利率雙軸', keywords: 'macro debt us10y treasury', icon: LineChart, onSelect: () => { setMarketSubTab('macro'); setActiveTab('market'); } },
+      { id: 'tab-market-wolfy', group: '分頁導覽', label: '前往 市場總經 · 狼波週期 (WWI)', hint: '純區塊四階段模型', keywords: 'wolfy wwi cycle halving', icon: LineChart, onSelect: () => { setMarketSubTab('wolfy'); setActiveTab('market'); } },
+      { id: 'tab-buzz', group: '分頁導覽', label: '前往 幣圈熱點', hint: '百萬社群與 10 大賽道', keywords: 'buzz community news ct', icon: Flame, onSelect: () => { setBuzzViewMode('all'); setActiveTab('buzz'); } },
+      { id: 'tab-buzz-5y', group: '分頁導覽', label: '前往 5年爆發推演', hint: '2027–2031 結構賽道', keywords: '5y 5年 爆發 rwa stablecoin ai zk', icon: Compass, onSelect: () => { setBuzzViewMode('outlook5y'); setActiveTab('buzz'); } },
+      { id: 'act-privacy', group: '快捷設定', label: privacyMode ? '關閉外出隱私遮罩' : '開啟外出隱私遮罩', hint: '遮罩金額與顆數', keywords: 'privacy mask 隱私', icon: privacyMode ? Eye : EyeOff, onSelect: () => setPrivacyMode((p) => !p) },
+      { id: 'act-theme', group: '快捷設定', label: theme === 'paper' ? '切換為「純黑微光」主題' : '切換為「極簡霧白」主題', hint: '深色 / 淺色外觀', keywords: 'theme dark light 主題', icon: theme === 'paper' ? Moon : Sun, onSelect: () => setTheme((t) => (t === 'paper' ? 'cyber' : 'paper')) },
+      { id: 'act-font', group: '快捷設定', label: fontScale === 'large' ? '切回標準字級' : '開啟 A+ 護眼大字', hint: '+12.5% 字級', keywords: 'font large 大字', icon: ShieldCheck, onSelect: () => setFontScale((s) => (s === 'large' ? 'normal' : 'large')) },
+      { id: 'act-currency', group: '快捷設定', label: currencyPrefs?.currency === 'TWD' ? '切換顯示幣別為 USD' : '切換顯示幣別為 TWD', hint: '美金 / 新台幣', keywords: 'currency usd twd 匯率', icon: Coins, onSelect: () => handleUpdateCurrencyPrefs({ currency: currencyPrefs?.currency === 'TWD' ? 'USD' : 'TWD' }) },
+      { id: 'act-sync', group: '快捷設定', label: '開啟 GitHub Gist 雲端同步', hint: '跨裝置備份合併', keywords: 'sync gist backup 雲端', icon: RefreshCw, onSelect: () => setIsSyncModalOpen(true) },
+      { id: 'act-alerts', group: '快捷設定', label: '開啟觸價與空投警報設定', hint: 'Telegram / Discord / Bark', keywords: 'alert webhook notify 警報', icon: BellRing, onSelect: () => setOpenAlertModalTick((t) => t + 1) },
+      { id: 'act-reconnect', group: '快捷設定', label: '強制全站即時同步', hint: '重連 WS 與快取刷新', keywords: 'refresh sync reconnect 刷新', icon: RefreshCw, onSelect: handleReconnect },
+    ],
+    [privacyMode, theme, fontScale, currencyPrefs?.currency, handleUpdateCurrencyPrefs, handleReconnect]
+  );
+
   const activeAlerts = [];
   if (alphaAlertBanner) {
     activeAlerts.push({ kind: 'alpha', banner: alphaAlertBanner });
@@ -1351,9 +1419,12 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex cws-shell-bg">
+      <a href="#main-content" className="cws-skip-link">
+        跳至主內容
+      </a>
       {/* Desktop Left Rail Navigation */}
       <aside className="hidden lg:flex lg:flex-col lg:w-[232px] lg:shrink-0 sticky top-0 h-screen cws-rail border-r px-3.5 py-5 justify-between z-40">
-        <div className="space-y-6">
+        <div className="space-y-5">
           {/* Brand Lockup */}
           <div className="px-2 flex items-center gap-2.5">
             <div
@@ -1370,7 +1441,21 @@ export default function App() {
             </div>
           </div>
 
-          {/* 5 Primary Nav Items */}
+          <button
+            type="button"
+            onClick={() => setIsCommandOpen(true)}
+            aria-label="開啟快速指令面板"
+            className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs font-medium border transition hover:opacity-90"
+            style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}
+          >
+            <span className="inline-flex items-center gap-2">
+              <Search className="w-3.5 h-3.5" />
+              <span>快速跳轉</span>
+            </span>
+            <kbd className="cws-kbd">⌘K</kbd>
+          </button>
+
+          {/* Primary Nav Items */}
           <nav className="space-y-1" aria-label="主導覽選單">
             {TABS.map((tab) => {
               const Icon = tab.icon;
@@ -1379,8 +1464,9 @@ export default function App() {
                 <button
                   key={tab.id}
                   type="button"
+                  aria-current={active ? 'page' : undefined}
                   onClick={() => setActiveTab(tab.id)}
-                  className="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-2xl text-[13px] font-semibold transition"
+                  className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-2xl text-[13px] font-semibold transition ${active ? 'cws-nav-active-bar' : ''}`}
                   style={
                     active
                       ? {
@@ -1463,9 +1549,10 @@ export default function App() {
           openAlertModalTick={openAlertModalTick}
           currencyPrefs={currencyPrefs}
           onUpdateCurrencyPrefs={handleUpdateCurrencyPrefs}
+          onOpenCommandPalette={() => setIsCommandOpen(true)}
         />
 
-        <main className="flex-1 max-w-[1380px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-5">
+        <main id="main-content" tabIndex={-1} className="flex-1 max-w-[1380px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-5 outline-none">
           {/* Single Consolidated Alert Strip */}
           {currentAlert && currentAlert.kind === 'alpha' && (
             <div className="rounded-2xl px-4 py-3 cws-badge-pos flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm">
@@ -1538,6 +1625,7 @@ export default function App() {
                     setAlphaAlertBanner(null);
                   }}
                   title="關閉提醒"
+                  aria-label="關閉提醒"
                   className="p-1.5 rounded-lg hover:opacity-75"
                   style={{ color: 'var(--text-muted)' }}
                 >
@@ -1593,6 +1681,7 @@ export default function App() {
                   type="button"
                   onClick={() => setDualInvestBanner(null)}
                   title="關閉提醒"
+                  aria-label="關閉提醒"
                   className="p-1.5 rounded-lg hover:opacity-75"
                   style={{ color: 'var(--text-muted)' }}
                 >
@@ -1625,6 +1714,7 @@ export default function App() {
                   type="button"
                   onClick={() => setMacroStaleBanner(null)}
                   title="關閉提醒"
+                  aria-label="關閉提醒"
                   className="p-1.5 rounded-lg hover:opacity-75"
                   style={{ color: 'var(--text-muted)' }}
                 >
@@ -1652,10 +1742,14 @@ export default function App() {
                   setWealthSellPrefill(prefill || null);
                   setActiveTab('wealth');
                 }}
+                onJumpToMarket={(subTab) => {
+                  setMarketSubTab(subTab || 'kline');
+                  setActiveTab('market');
+                }}
               />
             )}
             {activeTab === 'dual' && (
-              <Suspense fallback={<div className="cws-bento p-6 text-sm" style={{ color: 'var(--text-muted)' }}>載入 16:00 雙幣工作台中...</div>}>
+              <Suspense fallback={<TabLoadingSkeleton label="載入 16:00 雙幣工作台中..." />}>
                 <DualTabWorkspace
                   prices={prices}
                   privacyMode={privacyMode}
@@ -1668,7 +1762,7 @@ export default function App() {
               </Suspense>
             )}
             {activeTab === 'wealth' && (
-              <Suspense fallback={<div className="cws-bento p-6 text-sm" style={{ color: 'var(--text-muted)' }}>載入資產與止盈模組中...</div>}>
+              <Suspense fallback={<TabLoadingSkeleton label="載入資產與止盈模組中..." />}>
                 <WealthLedgerTab
                   prices={prices}
                   privacyMode={privacyMode}
@@ -1679,7 +1773,7 @@ export default function App() {
               </Suspense>
             )}
             {activeTab === 'market' && (
-              <Suspense fallback={<div className="cws-bento p-6 text-sm" style={{ color: 'var(--text-muted)' }}>載入市場結構與週期模組中...</div>}>
+              <Suspense fallback={<TabLoadingSkeleton label="載入市場結構與週期模組中..." />}>
                 <MarketStructureTab
                   prices={prices}
                   privacyMode={privacyMode}
@@ -1691,7 +1785,7 @@ export default function App() {
               </Suspense>
             )}
             {activeTab === 'alpha' && (
-              <Suspense fallback={<div className="cws-bento p-6 text-sm" style={{ color: 'var(--text-muted)' }}>載入 Alpha 記帳本模組中...</div>}>
+              <Suspense fallback={<TabLoadingSkeleton label="載入 Alpha 記帳本模組中..." />}>
                 <AlphaLedgerTab
                   privacyMode={privacyMode}
                   syncState={syncState}
@@ -1706,8 +1800,8 @@ export default function App() {
               </Suspense>
             )}
             {activeTab === 'buzz' && (
-              <Suspense fallback={<div className="cws-bento p-6 text-sm" style={{ color: 'var(--text-muted)' }}>載入B圈熱點與熱門賽道模組中...</div>}>
-                <CryptoBuzzTab privacyMode={privacyMode} />
+              <Suspense fallback={<TabLoadingSkeleton label="載入幣圈熱點與熱門賽道模組中..." />}>
+                <CryptoBuzzTab privacyMode={privacyMode} initialViewMode={buzzViewMode} />
               </Suspense>
             )}
           </TabErrorBoundary>
@@ -1730,8 +1824,9 @@ export default function App() {
             <button
               key={tab.id}
               type="button"
+              aria-current={active ? 'page' : undefined}
               onClick={() => setActiveTab(tab.id)}
-              className="relative flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl text-[11px] font-semibold transition"
+              className="relative flex flex-col items-center justify-center gap-0.5 min-h-[48px] py-1.5 rounded-xl text-[11px] font-semibold transition"
               style={{ color: active ? 'var(--accent)' : 'var(--text-muted)' }}
             >
               <span
@@ -1751,6 +1846,12 @@ export default function App() {
           );
         })}
       </nav>
+
+      <CommandPaletteModal
+        isOpen={isCommandOpen}
+        onClose={() => setIsCommandOpen(false)}
+        commands={commandPaletteItems}
+      />
 
       {isSyncModalOpen && (
         <ModalErrorBoundary resetKey={isSyncModalOpen} onClose={() => setIsSyncModalOpen(false)}>

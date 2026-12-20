@@ -155,6 +155,7 @@ export default function DailyAutopilotBar({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <button
           type="button"
+          aria-expanded={expanded}
           onClick={() => {
             userToggledRef.current = true;
             setExpanded((v) => !v);
@@ -196,6 +197,7 @@ export default function DailyAutopilotBar({
           )}
           <button
             type="button"
+            aria-expanded={expanded}
             onClick={() => {
               userToggledRef.current = true;
               setExpanded((v) => !v);
@@ -248,6 +250,7 @@ export default function DailyAutopilotBar({
                   <button
                     type="button"
                     onClick={() => setDismissedIds((prev) => ({ ...prev, [act.id]: true }))}
+                    aria-label="今日暫時略過此提示"
                     title="今日暫時略過此提示"
                     className="p-1.5 rounded-lg hover:opacity-75"
                     style={{ color: 'var(--text-muted)' }}
