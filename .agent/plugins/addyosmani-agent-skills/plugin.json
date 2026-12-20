@@ -1,0 +1,13 @@
+{
+  "name": "addyosmani-agent-skills",
+  "displayName": "Addy Osmani Agent Skills (Frontend & Engineering)",
+  "version": "0.6.20",
+  "description": "Curated production-grade frontend, Chrome DevTools browser testing, performance, accessibility, code review, simplification, debugging, TDD, and security skills from addyosmani/agent-skills.",
+  "author": {
+    "name": "Addy Osmani",
+    "url": "https://github.com/addyosmani"
+  },
+  "homepage": "https://skills.addy.ie",
+  "repository": "https://github.com/addyosmani/agent-skills",
+  "license": "MIT"
+}
