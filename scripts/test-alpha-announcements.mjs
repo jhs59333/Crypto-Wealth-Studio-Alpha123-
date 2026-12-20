@@ -518,10 +518,12 @@ test('7. Alpha core sanitizes URLs, preserves dedup metadata, handles invalid ti
 });
 
 test('8. P0-2 Gist points-aware Alpha airdrop watch queries Gist ONLY on new airdrop alerts and masks money', async () => {
+  const nowCstMs = Date.now() + 8 * 3600_000;
+  const todayCst = new Date(nowCstMs).toISOString().slice(0, 10);
+  const yesterdayCst = new Date(nowCstMs - 86400_000).toISOString().slice(0, 10);
   const entriesQual = {};
   for (let i = 0; i < 15; i += 1) {
-    const dt = new Date(Date.UTC(2026, 11, 17 - i));
-    const key = dt.toISOString().slice(0, 10);
+    const key = new Date(nowCstMs - i * 86400_000).toISOString().slice(0, 10);
     entriesQual[key] = { actualVolume: 16384, multiplier: 1, balancePts: 2, wearCost: 3.5 };
   }
   const acc1 = { id: 'acc-1', name: 'Main $5000 Secret', defaultBalancePts: 2, entries: entriesQual }; // 15*(14+2)=240 pts
@@ -530,17 +532,17 @@ test('8. P0-2 Gist points-aware Alpha airdrop watch queries Gist ONLY on new air
     name: 'Sub Secret',
     defaultBalancePts: 2,
     entries: {
-      '2026-12-17': { actualVolume: 4096, multiplier: 1, balancePts: 2 },
-      '2026-12-16': { actualVolume: 4096, multiplier: 1, balancePts: 2 },
+      [todayCst]: { actualVolume: 4096, multiplier: 1, balancePts: 2 },
+      [yesterdayCst]: { actualVolume: 4096, multiplier: 1, balancePts: 2 },
     },
   };
-  const r15 = computeAccountRolling15(acc1, '2026-12-17', true);
+  const r15 = computeAccountRolling15(acc1, todayCst, true);
   assert.equal(r15.netPts, 240);
 
   const evalRes = evaluateAlphaAccountsForAirdrop({
     accounts: [acc1, acc2],
     pointsThreshold: 235,
-    anchorDate: '2026-12-17',
+    anchorDate: todayCst,
     autoBalanceUnlogged: true,
     privacyMode: true,
   });
@@ -556,7 +558,7 @@ test('8. P0-2 Gist points-aware Alpha airdrop watch queries Gist ONLY on new air
   const statePath = path.join(tmpDir, 'state.json');
   await fs.writeFile(
     statePath,
-    JSON.stringify({ initialized: true, seenIds: ['binance-cms-existing-1'], lastCheckedAt: '2026-12-17T00:00:00Z' }),
+    JSON.stringify({ initialized: true, seenIds: ['binance-cms-existing-1'], lastCheckedAt: new Date(Date.now() - 60_000).toISOString() }),
     'utf8'
   );
 

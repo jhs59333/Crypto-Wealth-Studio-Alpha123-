@@ -298,14 +298,14 @@ test('4. collectCryptoBuzz handles mocked multi-source fetch (Binance Square, HN
             <div class="tgme_widget_message" data-post="WatcherGuru/16830">
               <div class="tgme_widget_message_text">JUST IN: Researcher finds theoretical way to attack elliptic curve cryptography used by Bitcoin &#036;BTC &#33;<br><br>🔴Source: WG News Terminal @WatcherGuru</div>
               <span class="tgme_widget_message_views">55.9K</span>
-              <time datetime="2026-12-16T18:48:00+00:00"></time>
+              <time datetime="${new Date(Date.now() - 1200_000).toISOString()}"></time>
             </div>
           </div>
           <div class="tgme_widget_message_wrap">
             <div class="tgme_widget_message" data-post="WatcherGuru/16834">
               <div class="tgme_widget_message_text">JUST IN: New Zealand urges residents to stockpile cash, drinking water and supplies.<br>🔴Source: WG News Terminal @WatcherGuru</div>
               <span class="tgme_widget_message_views">19.2K</span>
-              <time datetime="2026-12-17T04:39:00+00:00"></time>
+              <time datetime="${new Date(Date.now() - 600_000).toISOString()}"></time>
             </div>
           </div>
         `,
@@ -319,7 +319,7 @@ test('4. collectCryptoBuzz handles mocked multi-source fetch (Binance Square, HN
             <div class="tgme_widget_message" data-post="lookonchainchannel/11643">
               <div class="tgme_widget_message_text">Whales appear to be dumping &#036;BTC&#33; FalconX deposited 2,163 &#036;BTC (&#036;92.88M) into #Binance</div>
               <span class="tgme_widget_message_views">12.4K</span>
-              <time datetime="2026-12-17T01:48:00+00:00"></time>
+              <time datetime="${new Date(Date.now() - 900_000).toISOString()}"></time>
             </div>
           </div>
         `,
@@ -333,7 +333,7 @@ test('4. collectCryptoBuzz handles mocked multi-source fetch (Binance Square, HN
             <div class="tgme_widget_message" data-post="BWEnews/16706">
               <div class="tgme_widget_message_text">UPBIT LISTING: Upbit 上新：NOT 新增韓元交易支持公告 (Auto match keyword)</div>
               <span class="tgme_widget_message_views">1.88K</span>
-              <time datetime="2026-12-17T02:30:00+00:00"></time>
+              <time datetime="${new Date(Date.now() - 1500_000).toISOString()}"></time>
             </div>
           </div>
         `,
