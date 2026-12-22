@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-19T01:05:00.000Z",
+  "updatedAt": "2026-12-22T01:05:00.000Z",
   "inlineDates": [
     "2026-11-29",
     "2026-11-28",
@@ -10,6 +10,16 @@
     "2026-11"
   ],
   "dates": [
+    {
+      "date": "2026-12-22",
+      "month": "2026-12",
+      "headline": "US 10Y 重返 5.01% 壓抑金價挫 -0.9% 與幣市多單爆倉、標普四連紅創 7,349 新高，BTC 破 $45K 與 ONDO 下探 $0.15 低位、恐懼指數降至 12"
+    },
+    {
+      "date": "2026-12-21",
+      "month": "2026-12",
+      "headline": "亞盤期指微漲迎聖誕週、US 10Y 續貼 4.98% 與原油站上 $81，12/18 BTC ETF 終結 6 連流出 (+$12.6M)、ONDO 爆董事會裁決重挫 -15%"
+    },
     {
       "date": "2026-12-19",
       "month": "2026-12",
@@ -300,6 +310,28 @@
       "hawkDims": 2,
       "doveDims": 0,
       "neutralDims": 4
+    },
+    {
+      "date": "2026-12-21",
+      "month": "2026-12",
+      "headline": "亞盤期指微漲迎聖誕週、US 10Y 續貼 4.98% 與原油站上 $81，12/18 BTC ETF 終結 6 連流出 (+$12.6M)、ONDO 爆董事會裁決重挫 -15%",
+      "doveConf": 58,
+      "hawkConf": 80,
+      "neutralConf": 92,
+      "hawkDims": 2,
+      "doveDims": 0,
+      "neutralDims": 4
+    },
+    {
+      "date": "2026-12-22",
+      "month": "2026-12",
+      "headline": "US 10Y 重返 5.01% 壓抑金價挫 -0.9% 與幣市多單爆倉、標普四連紅創 7,349 新高，BTC 破 $45K 與 ONDO 下探 $0.15 低位、恐懼指數降至 12",
+      "doveConf": 55,
+      "hawkConf": 84,
+      "neutralConf": 93,
+      "hawkDims": 3,
+      "doveDims": 1,
+      "neutralDims": 2
     }
   ]
 }
