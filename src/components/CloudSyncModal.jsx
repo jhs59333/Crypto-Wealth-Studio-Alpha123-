@@ -90,6 +90,15 @@ export default function CloudSyncModal({ isOpen, onClose, syncState, onSyncSucce
     loadDiffPreview(cfg.token || '', cfg.gistId || '');
   }, [isOpen, loadDiffPreview]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') onClose?.();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
   const persistInputs = (overrides = {}) => {
@@ -285,8 +294,18 @@ export default function CloudSyncModal({ isOpen, onClose, syncState, onSyncSucce
   const cfg = readGistConfig();
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-3 sm:p-4 backdrop-blur-sm">
-      <div className="cws-panel rounded-2xl w-full max-w-lg max-h-[92vh] overflow-y-auto p-5 space-y-4 shadow-2xl">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-3 sm:p-4 backdrop-blur-sm"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose?.();
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="GitHub Gist 雲端同步與本機備份"
+        className="cws-panel rounded-2xl w-full max-w-lg max-h-[92vh] overflow-y-auto p-5 space-y-4 shadow-2xl"
+      >
         <div className="flex items-center justify-between border-b pb-3" style={{ borderColor: 'var(--border-subtle)' }}>
           <div className="flex items-center gap-2">
             <Cloud className="w-5 h-5" style={{ color: 'var(--accent)' }} />
@@ -297,7 +316,12 @@ export default function CloudSyncModal({ isOpen, onClose, syncState, onSyncSucce
               </p>
             </div>
           </div>
-          <button type="button" onClick={onClose} className="p-1.5 rounded-lg hover:opacity-75">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="關閉雲端同步視窗"
+            className="p-1.5 rounded-lg hover:opacity-75"
+          >
             <X className="w-4 h-4" />
           </button>
         </div>
