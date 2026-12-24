@@ -1,6 +1,6 @@
 # Crypto Wealth Studio × Alpha123
 
-> **v18 Precision Terminal** — 零槓桿熊市實戰雙帳戶戰情室 × 幣安 Alpha 空投全自動監控平台 × 2027–2031 長線賽道雷達
+> **v18 Precision Terminal** — A zero-leverage bear-market dual-exchange cockpit, automated Binance Alpha airdrop radar, and 2027–2031 structural crypto narrative tracker.
 
 ![React 19](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=white)
 ![Vite 6](https://img.shields.io/badge/Vite-6-646CFF?logo=vite&logoColor=white)
@@ -11,131 +11,131 @@
 
 ---
 
-## 核心定位與交易紀律
+## Core Scope & Trading Discipline
 
-本專案為個人化的**零槓桿現貨資產配置、風險邊界控管與資訊自動化戰情室**，嚴格遵守以下核心不變量（詳見 [AGENTS.md](./AGENTS.md) 與 [docs/wealth-operating-manual.md](./docs/wealth-operating-manual.md)）：
+This project is a personal **zero-leverage spot portfolio cockpit, risk-boundary engine, and market intelligence platform**. Every calculation enforces strict guardrails documented in [AGENTS.md](./AGENTS.md) and [docs/wealth-operating-manual.md](./docs/wealth-operating-manual.md):
 
-- **嚴格限定 6 幣現貨（零合約槓桿）**：
-  - **Binance 主帳戶**：`BTC`、`ETH`、`ADA`
-  - **OKX RWA 鐵三角**：`ONDO`、`HBAR`、`LINK`
-- **雙幣投資嚴守 `BTC` & `ETH` 1 天期實盤時制**：對齊幣安每日 `16:00 CST (UTC+8)` 結算（`15:30–16:00 CST` 30m TWAP）與 `23:59 CST` 截單（黃金進場窗 `22:30–23:45 CST`），動態扣除在途鎖倉本金、50% 深水預備金與 `$600 U` 每日定投保留金。
-- **零洩漏外出隱私模式（Privacy Mode）**：一鍵將所有金額、均價、顆數、損益與戰術備註遮罩為 `•••••`，敏感受保護輸入框自動切換為密碼欄。
-- **免 API Key、純瀏覽器本地優先**：帳本與持倉資料預設儲存於本地 `localStorage`（前綴 `cws_v17_*`），選配 **GitHub Private Gist** 進行跨裝置依 ID 冪等合併同步。
-
----
-
-## 6 大核心分頁與 v18 介面特色
-
-左側導覽欄依使用頻率分為 **「核心作戰」** 與 **「情報與套利」** 兩大群組，支援桌機 `244px` 分組側欄與手機底部固定導覽列（`min-h-[52px]`）：
-
-### 核心作戰
-1. **總覽（Overview）**
-   - 非對稱實戰格局：**Executive Hero**（雙帳戶流動性占比條 + `MetricWell` 現金指標）＋ **旗艦雙核**（`BTC / ETH` 寬幅 2 欄，標記 `16:00 雙幣`）＋ **累積與 RWA 底倉**（`ADA / ONDO / HBAR / LINK` 緊湊 4 欄），附交易所篩選與單幣快捷列（攤平試算／雙幣／止盈／K線）。
-   - **Daily Autopilot** 每日 60 秒閉環進度徽章（今日定投 / Alpha 打卡 / 16:00 雙幣）、缺口導向動態定投（達標幣自動歸零、整組全滿停扣保留 USDT 乾粉）。
-   - 深水限價單：桌機完整表格＋手機觸控友善卡片（[DeepWaterOrdersCards.jsx](./src/components/DeepWaterOrdersCards.jsx)），支援一鍵複製限價、實盤成交入帳與無損撤銷。
-2. **16:00 雙幣（Dual Investment）**
-   - 獨立工作台：每日 `16:00 ➔ 隔天 16:00 CST` 自動趨勢判讀雷達（`DualTrendRadar.jsx`）。
-   - 動態波動折扣（BTC `≥ 2.2%` / `$250` 刻度、ETH `≥ 3.2%` / `$5` 刻度，必滿足 `strikePrice < spot`）、`40/60` 分層配置、3 規則接飛刀熔斷（含 BTC → ETH 單向傳染）、BSM `minFairApr` 公平利率門檻與 Tier-1/Tier-2 總經鎖倉窗。
-   - 內建 `2026-12` 至 `2027-02` 官方總經雷達事件（`34` 筆，零 14 日過期警告）。
-3. **資產止盈（Wealth Ledger）**
-   - 分段視圖：**資產總覽 & 再平衡**（各交易所獨立缺口權重微調）｜**止盈階梯 & 交易流水**（分批止盈試算、賣出與出入金流水、CSV 匯出）。
-   - 手機流水卡片（[WealthLedgerCards.jsx](./src/components/WealthLedgerCards.jsx)）與 **純瀏覽器交易所 CSV 對帳匯入器**（[CsvReconcileModal.jsx](./src/components/CsvReconcileModal.jsx)，支援桌機表格／手機卡片雙視圖）。
-
-### 情報與套利
-4. **Alpha 空投（Alpha Ledger）**
-   - 多帳號 15 日滾動積分矩陣、交易競賽分離除噪、官方公告與 `Binance News v4 / Alpha Token Schedule` 搶先空投預報，並支援橫幅一鍵預填 **`-15 分`** 登記領獎。
-5. **市場總經（Market Structure）**
-   - 四段式切換：**K 線結構 & ETF**（TradingView `Bull Market Support Band · W` `20W SMA + 21W EMA` ＋ 美國 BTC/ETH 現貨 ETF 淨流向）｜**6 幣資金費率**（Binance Futures WebSocket 1s 串流，精確區分 `ONDO 4H` 與其餘 `8H`）｜**總經 & 美國國債**（美國財政部 Fiscal Data API `debt_to_penny` ＋ 10Y 殖利率 `^TNX` 雙軸）｜**狼波週期 (WWI)**（純區塊高度四階段模型）。
-6. **幣圈熱點（Crypto Buzz）**
-   - 直連 Telegram 百萬級 CT／巨鯨／華語社群頻道、PTT 數位貨幣板、V2EX 幣圈、EthResearch 與 CoinGecko 全球熱搜，並提供**站內自動重點分析**（核心摘要、量化數據膠囊、PTT 鄉民熱評、關聯 6 幣標記）。
-   - **5 年爆發推演（2027–2031）**：內建 6 大長線結構爆發賽道（Tier S × 3＋Tier A × 3）、3 大避坑過濾器、6 幣價值捕獲矩陣，並即時連動今日社群熱度識別 **`長線主升 × 今日高熱`** 與 **`高確信潛伏 × 低噪累積`** 象限。
-
-### 跨站效率、視覺與無障礙（v18 Precision Terminal）
-- **雙護眼主題 & 一鍵底座**：**純黑微光**（`#090b0f`）與 **極簡霧白**（`#f5f7fa`）收斂圓角與髮絲線設計令牌，左側欄底部一鍵切換主題與隱私遮罩，支援 **A+ 護眼大字**（`+12.5%`）。
-- **全域快速指令面板**：按下 `Ctrl / Cmd + K`（或點「快速跳轉」）即可用鍵盤直達任意分頁／子視圖與快捷設定。
-- **WCAG 2.2 AA & PWA 自癒**：全域 `:focus-visible` 高對比焦點框、`跳至主內容` Skip Link、無閃爍靜態骨架屏（`.cws-skeleton`）、`Esc` 關閉彈窗、以及 `chunkRetry.js` + `sw.js v3` 解決部署後舊版分頁動態載入失敗。
+- **6 Spot Coins Only (Zero Derivatives Leverage)**:
+  - **Binance Main Account**: `BTC`, `ETH`, `ADA`
+  - **OKX RWA Trio**: `ONDO`, `HBAR`, `LINK`
+- **Dual Investment Strictly for `BTC` & `ETH` (1-Day Tenor)**: Aligned with Binance's real daily `16:00 CST (UTC+8)` settlement (`15:30–16:00 CST` 30-minute TWAP) and `23:59 CST` subscription cutoff (`22:30–23:45 CST` golden entry window). Deployable cash dynamically deducts active locked Dual Investment principal, the 50% deep-water reserve, and the `$600 USDT` daily DCA buffer.
+- **Zero-Leak Privacy Mode**: One-click masking replaces all monetary values, average prices, quantities, PnL readouts, and tactical notes with `•••••`, and switches sensitive numeric inputs to password fields.
+- **API-Key-Free, Local-First Persistence**: All portfolio and ledger records live locally in browser `localStorage` (`cws_v17_*` prefix) with optional **GitHub Private Gist** ID-merged cross-device sync.
 
 ---
 
-## 架構總覽
+## 6 Core Tabs & v18 Precision Terminal UX
 
-### Vercel Serverless API（`8 / 12` Hobby 上限內）
-| 端點 | 用途 |
+The navigation rail groups views into **Core Operations** and **Intelligence & Arbitrage**, featuring a `244px` desktop sidebar and a `min-h-[52px]` fixed mobile bottom dock:
+
+### Core Operations
+1. **Overview**
+   - Asymmetric cockpit layout: **Executive Hero** (dual-exchange liquidity proportion bar + `MetricWell` cash indicators), **Flagship Dual Core** (`BTC` / `ETH` wide 2-column cards highlighting `16:00` Dual eligibility), and **Accumulation & RWA Holdings** (`ADA` / `ONDO` / `HBAR` / `LINK` compact 4-column grid) with exchange filtering and contextual quick actions (`Averaging Calc`, `Dual`, `Take-Profit`, `Chart`).
+   - **Daily Autopilot** 60-second ritual progress badge (Daily DCA / Alpha Check-in / 16:00 Dual) and **Gap-Aware Daily DCA** (zeros out target-reached coins and pauses filled exchanges to preserve USDT dry powder).
+   - Deep-water limit orders: full desktop table + touch-friendly mobile cards ([DeepWaterOrdersCards.jsx](./src/components/DeepWaterOrdersCards.jsx)) with one-click limit copy, real-fill ledger booking, and lossless undo.
+2. **16:00 Dual Investment**
+   - Dedicated workbench with an automated **`16:00 -> next-day 16:00 CST` Trend Radar** (`DualTrendRadar.jsx`).
+   - Dynamic volatility-scaled strikes (`BTC ≥ 2.2%` / `$250` tick, `ETH ≥ 3.2%` / `$5` tick, strictly `strikePrice < spot`), `40/60` near/deep split, 3-rule falling-knife circuit breaker (with one-way `BTC -> ETH` contagion), BSM `minFairApr` negative-EV gate, and exact Tier-1/Tier-2 macro lock-in windows.
+   - Official macro catalyst calendar covering `2026-12` through `2027-02` (**34 radar events**, zero 14-day staleness warnings).
+3. **Wealth Ledger**
+   - Two-way view: **Allocation & Rebalance** (independent per-exchange gap-adjusted DCA weights) and **Take-Profit Ladders & Trade Ledger** (staged exit planner, realized PnL log, CSV export).
+   - Mobile card view ([WealthLedgerCards.jsx](./src/components/WealthLedgerCards.jsx)) and a **local browser Exchange CSV Reconciler** ([CsvReconcileModal.jsx](./src/components/CsvReconcileModal.jsx)) supporting both desktop table and mobile stacked card previews.
+
+### Intelligence & Arbitrage
+4. **Alpha Ledger**
+   - Multi-account 15-day rolling points matrix, trading-competition denoising, official Binance announcements + `Binance News v4 / Alpha Token Schedule` early airdrop forecasts, and one-click **`-15 pts`** claim prefill directly from alert banners.
+5. **Market Structure**
+   - Four-way view: **K-Lines & Spot ETF** (TradingView Weekly `Bull Market Support Band` `20W SMA + 21W EMA` + US BTC/ETH Spot ETF net flows), **6-Coin Perpetual Funding Radar** (1s Binance Futures WebSocket stream separating `ONDO 4H` from `8H` funding intervals), **Macro & US National Debt** (US Treasury Fiscal Data API `debt_to_penny` + `^TNX` 10Y Yield dual-axis overlay), and **Wolfy Wave Index (WWI)** block-native 4-phase cycle chart.
+6. **Crypto Buzz**
+   - Bridges 1.1M+ Telegram CT/whale/Chinese-community channels, PTT DigiCurrency, V2EX Crypto, EthResearch, and CoinGecko trending coins with **automated in-card takeaways** (summary, quantitative metric pills, PTT top replies, and 6-coin portfolio relevance).
+   - **5-Year Breakout Tracks (2027–2031)**: 6 structural breakout theses (`Tier S × 3` + `Tier A × 3`), 3 survivorship-bias traps to avoid, a 6-coin value-capture matrix, and live narrative-heat quadrants (`High Heat` vs `Quiet Accumulation`).
+
+### Cross-App Ergonomics & WCAG 2.2 AA
+- **Dual Eye-Comfort Themes & Quick Dock**: **Obsidian Glow** (`#090b0f`) and **Frosted White** (`#f5f7fa`) built on refined hairline surface tokens (`--radius-lg/md/sm`), a one-click Theme + Privacy dock in the sidebar, and **A+ Large Font** (`+12.5%`).
+- **Global Command Palette**: Press `Ctrl / Cmd + K` (or click Quick Jump) to navigate any tab, sub-view, or quick setting entirely by keyboard.
+- **Accessibility & PWA Resilience**: Global `:focus-visible` outlines, Skip-to-Content link, calm static loading skeletons (no flashing `animate-pulse`), `Escape` modal dismissal, and `chunkRetry.js` + `sw.js v3` auto-recovery for stale lazy chunks after deployments.
+
+---
+
+## System Architecture
+
+### Vercel Serverless APIs (`8 / 12` Hobby Limit)
+| Endpoint | Purpose |
 | --- | --- |
-| `api/alpha-announcements.js` | Binance CMS 官方公告、News v4、Alpha 代幣排程與 RSS 備援聚合 |
-| `api/crypto-buzz.js` | Telegram CT/巨鯨、PTT、V2EX、Discourse、CoinGecko 熱搜與重點繁中整理 |
-| `api/derivatives-live.js` | 6 幣永續合約資金費率、OI 與多空帳戶比（Binance 優先 / OKX 備援） |
-| `api/klines-live.js` | 6 幣即時 K 線、週線 BMSB 與 `15:30–16:00 CST` 30m TWAP 結算均價 |
-| `api/live-news.js` | 繁體中文跨市場 RSS 即時新聞彙整 |
-| `api/macro-live.js` | F&G 恐慌貪婪、穩定幣供給、Farside 現貨 ETF 淨流向與 10Y 美債殖利率 |
-| `api/send-alert.js` | Webhook 安全推播代理（含白名單防 SSRF，支援 Telegram / Discord / Slack / Bark） |
-| `api/wolfy-wave-live.js` | Bitstamp / Coinbase 歷史週期價格與主網區塊高度數據 |
+| `api/alpha-announcements.js` | Binance CMS announcements, News v4, Alpha Token Schedule & RSS fallback aggregation |
+| `api/crypto-buzz.js` | Telegram CT/whale, PTT, V2EX, Discourse, CoinGecko trending & localized summaries |
+| `api/derivatives-live.js` | 6-coin perpetual funding rates, OI & long/short account ratios (Binance primary / OKX fallback) |
+| `api/klines-live.js` | Live 6-coin K-lines, weekly BMSB & `15:30–16:00 CST` 30m TWAP settlement prices |
+| `api/live-news.js` | Traditional Chinese cross-market RSS news feed |
+| `api/macro-live.js` | Fear & Greed Index, stablecoin supply, Farside Spot ETF net flows & 10Y Treasury yield |
+| `api/send-alert.js` | SSRF-guarded webhook proxy supporting Telegram, Discord, Slack & Bark |
+| `api/wolfy-wave-live.js` | Bitstamp / Coinbase historical cycle candles & Bitcoin mainnet block-height feed |
 
-### GitHub Actions 自動化工作流
-| 工作流 | 排程（UTC / CST） | 用途 |
+### GitHub Actions Automation
+| Workflow | Schedule (UTC / CST) | Purpose |
 | --- | --- | --- |
-| `.github/workflows/alpha-airdrop-watch.yml` | 每 5 分鐘 | 24/7 盯盤幣安 Alpha 新空投／TGE 公告並急推 Telegram（含按需 Gist 積分感知） |
-| `.github/workflows/alpha-daily-brief.yml` | `01:30 / 07:00 UTC`（`09:30 / 15:00 CST`） | 每日早晚 Alpha 今日空投預報簡報推播 |
-| `.github/workflows/wealth-loop-daily.yml` | `08:00 UTC`（`16:00 CST`） | 每日 5-Step Wealth Operating Loop 檢核與 Zero Audit 推播 |
-| `.github/workflows/dual-invest-digest.yml` | `14:30 UTC`（`22:30 CST`） | 雙幣黃金進場窗安全刻度與總經鎖倉狀態推播 |
-| `.github/workflows/ci-validate.yml` | Push / PR | 自動執行全部單元測試、快照校驗與生產建置 |
+| `.github/workflows/alpha-airdrop-watch.yml` | Every 5 minutes | 24/7 Binance Alpha airdrop/TGE watcher with on-demand Gist points readiness alerts |
+| `.github/workflows/alpha-daily-brief.yml` | `01:30 / 07:00 UTC` (`09:30 / 15:00 CST`) | Twice-daily Alpha airdrop forecast digest to Telegram |
+| `.github/workflows/wealth-loop-daily.yml` | `08:00 UTC` (`16:00 CST`) | Daily 5-Step Wealth Operating Loop & Zero Audit Telegram digest |
+| `.github/workflows/dual-invest-digest.yml` | `14:30 UTC` (`22:30 CST`) | Golden entry window Dual Investment strikes & macro lock status alert |
+| `.github/workflows/ci-validate.yml` | On Push / PR | Runs all 18 test suites, snapshot validation, and production build |
 
-> **可選 GitHub Repository Secrets（僅填名稱於後台，切勿寫入程式碼）**：
-> `TELEGRAM_BOT_TOKEN`、`TELEGRAM_CHAT_ID`、`BARK_URL`、`ALPHA_WEBHOOK_URL`、`CWS_GIST_TOKEN`、`CWS_GIST_ID`、`WEALTH_LOOP_PRIVACY`
+> **Optional GitHub Repository Secrets** (configure in GitHub Settings; never commit values):
+> `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `BARK_URL`, `ALPHA_WEBHOOK_URL`, `CWS_GIST_TOKEN`, `CWS_GIST_ID`, `WEALTH_LOOP_PRIVACY`
 
-### 專案目錄結構
+### Directory Structure
 ```text
-├── api/                          # 8 支 Vercel Serverless API
+├── api/                           # 8 Vercel Serverless API handlers
 ├── docs/
-│   └── wealth-operating-manual.md # 一頁財富作業手冊（SSOT）
-├── public/                       # PWA manifest、icon、sw.js v3 與歷史歸檔
-├── scripts/                      # 18 套自動化測試、快照校驗與 CLI/GHA 推播腳本
+│   └── wealth-operating-manual.md # One-page Wealth Day operating manual (SSOT)
+├── public/                        # PWA manifest, icon, sw.js v3 & historical archives
+├── scripts/                       # 18 test suites, snapshot validator & CLI/GHA notifiers
 ├── src/
-│   ├── components/               # 各主分頁、圖表、彈窗與行動端卡片元件
-│   │   └── ui/Primitives.jsx     # v18 共用介面原語（SectionHeader / MetricWell / EmptyStateCard）
-│   ├── data/marketSnapshot.js    # 6 幣基準設定、總經錨點、34 筆雷達事件與 ETF 快照
-│   ├── utils/                    # 純函式量化引擎（雙幣、Autopilot、Buzz、WWI、Gist 同步、CSV 對帳）
-│   ├── App.jsx                   # v18 分組側欄 / 手機底欄 App Shell 與全域 Cmd+K 面板
-│   └── index.css                 # 純黑微光 / 極簡霧白主題與 v18 設計令牌
-├── AGENTS.md                     # 專案核心規則、金融不變量與開發護欄
+│   ├── components/                # Main tabs, charts, modals & mobile card components
+│   │   └── ui/Primitives.jsx      # v18 composable primitives (SectionHeader / MetricWell / EmptyStateCard)
+│   ├── data/marketSnapshot.js     # 6-coin config, macro anchors, 34 radar events & ETF snapshot
+│   ├── utils/                     # Pure engines (Dual Invest, Autopilot, Buzz, WWI, Gist sync, CSV)
+│   ├── App.jsx                    # v18 grouped rail / mobile dock shell & Cmd+K palette
+│   └── index.css                  # Obsidian Glow / Frosted White themes & v18 design tokens
+├── AGENTS.md                      # Project guardrails, financial invariants & workflow rules
 └── package.json
 ```
 
 ---
 
-## 本地開發、驗證與常用指令
+## Local Development, Validation & Scripts
 
 ```bash
-# 安裝依賴
+# Install dependencies
 npm install
 
-# 啟動本地開發伺服器
+# Start local dev server
 npm run dev
 
-# 執行核心雙幣引擎測試
+# Run Dual Investment engine tests
 node --test scripts/test-dual-invest-engine.mjs
 
-# 執行全部 18 套測試（114 項）
+# Run all 18 test suites (114 tests)
 node --test scripts/test-*.mjs
 
-# 校驗市場快照與 14 日 Tier-1 總經行事曆
+# Validate market snapshot & 14-day Tier-1 macro calendar guard
 npm run validate
 
-# 建置生產版本
+# Build production bundle
 npm run build
 
-# 單次檢查／本機背景監控幣安 Alpha 空投公告
+# One-shot check / local background watcher for Binance Alpha airdrops
 npm run check:alpha
 npm run watch:alpha
 ```
 
-> **Windows PowerShell 5.1 提醒**：不支援 `&&`，請改用 `; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }` 串接指令。
+> **Windows PowerShell 5.1 Note**: `&&` is not supported; chain commands using `; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }`.
 
 ---
 
-## 相關文件與免責聲明
+## Documentation & Disclaimer
 
-- [AGENTS.md](./AGENTS.md) — 專案金融邊界、狀態不變量與自動化規範
-- [docs/wealth-operating-manual.md](./docs/wealth-operating-manual.md) — Wealth Day 一頁操作手冊與防歸零紅線（SSOT）
+- [AGENTS.md](./AGENTS.md) — Financial invariants, state boundaries, and verification rules
+- [docs/wealth-operating-manual.md](./docs/wealth-operating-manual.md) — Wealth Day one-page operating manual & Zero Audit checklist (SSOT)
 
-本專案僅供個人財務紀律紀錄、公開市場數據視覺化與流程自動化參考，**不構成任何投資建議或收益保證**。請妥善保管個人私鑰、Gist Token 與 Webhook 憑證，切勿將任何機密資訊提交至公開倉庫。
+This repository is built strictly for personal portfolio discipline, public market data visualization, and workflow automation. **Nothing in this software constitutes financial advice or a guarantee of returns.** Keep your personal keys, Gist tokens, and webhook URLs strictly private and never commit credentials to a repository.
