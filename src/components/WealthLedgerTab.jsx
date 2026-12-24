@@ -43,6 +43,7 @@ import {
 } from '../utils/alphaStore';
 import { computeGapAdjustedDcaWeights } from '../utils/rebalanceDcaHelper';
 import CsvReconcileModal from './CsvReconcileModal';
+import WealthLedgerCards from './WealthLedgerCards';
 
 const DEFAULT_TARGET_ALLOCATION = {
   BTC: 40,
@@ -2680,13 +2681,24 @@ export default function WealthLedgerTab({
           </div>
         </div>
 
-        {/* Ledger Table */}
+        {/* Ledger Table (Desktop) + Touch Cards (Mobile) */}
+        <div className="md:hidden">
+          <WealthLedgerCards
+            rows={filteredTradeHistory}
+            privacyMode={privacyMode}
+            currencyPrefs={currencyPrefs}
+            coinMetaMap={coinMetaMap}
+            onDeleteRow={handleDeleteLogRow}
+          />
+        </div>
+
+        <div className="hidden md:block">
         {filteredTradeHistory.length === 0 ? (
-          <div className="cws-card rounded-xl p-6 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
+          <div role="status" className="cws-card p-6 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
             目前篩選條件下尚無實盤交易流水紀錄。
           </div>
         ) : (
-          <div className="cws-card rounded-xl overflow-x-auto">
+          <div className="cws-card overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead>
                 <tr className="border-b" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
@@ -2736,7 +2748,7 @@ export default function WealthLedgerTab({
                   return (
                     <tr
                       key={row.id}
-                      className="border-b last:border-b-0"
+                      className="cws-table-row border-b last:border-b-0"
                       style={{ borderColor: 'var(--border-subtle)' }}
                     >
                       <td className="py-2.5 px-3 font-num whitespace-nowrap" style={{ color: 'var(--text-secondary)' }}>
@@ -2791,7 +2803,8 @@ export default function WealthLedgerTab({
                         <button
                           type="button"
                           onClick={() => handleDeleteLogRow(row)}
-                          className="p-1 rounded-lg cws-elevated hover:opacity-80"
+                          className="p-1.5 rounded-lg cws-elevated hover:opacity-80"
+                          aria-label="刪除此筆流水紀錄"
                           title="僅刪除此筆流水紀錄（不更動實盤餘額）"
                           style={{ color: 'var(--negative)' }}
                         >
@@ -2805,6 +2818,7 @@ export default function WealthLedgerTab({
             </table>
           </div>
         )}
+        </div>
       </section>
       </div>
 

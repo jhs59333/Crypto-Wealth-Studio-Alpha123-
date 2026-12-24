@@ -44,6 +44,11 @@
 
   --hud-glow: 0 8px 30px -12px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.04);
   --card-glow: 0 10px 26px -14px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(45, 212, 191, 0.14);
+  --radius-lg: 0.875rem;
+  --radius-md: 0.625rem;
+  --radius-sm: 0.5rem;
+  --surface-hairline: rgba(255, 255, 255, 0.08);
+  --surface-hover: rgba(255, 255, 255, 0.035);
   color-scheme: dark;
 }
 
@@ -87,6 +92,11 @@
 
   --hud-glow: 0 4px 20px -8px rgba(15, 23, 42, 0.07), 0 1px 2px rgba(15, 23, 42, 0.04);
   --card-glow: 0 10px 24px -12px rgba(15, 23, 42, 0.12);
+  --radius-lg: 0.875rem;
+  --radius-md: 0.625rem;
+  --radius-sm: 0.5rem;
+  --surface-hairline: rgba(15, 23, 42, 0.09);
+  --surface-hover: rgba(15, 23, 42, 0.03);
   color-scheme: light;
 }
 
@@ -129,9 +139,45 @@ body {
 .cws-bento {
   position: relative;
   background-color: var(--bg-panel);
-  border: 1px solid var(--border-subtle);
-  border-radius: 1.25rem;
+  border: 1px solid var(--surface-hairline);
+  border-radius: var(--radius-lg);
   box-shadow: var(--hud-glow);
+}
+
+.cws-surface {
+  position: relative;
+  background-color: var(--bg-panel);
+  border: 1px solid var(--surface-hairline);
+  border-radius: var(--radius-lg);
+}
+
+.cws-well {
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+
+.cws-metric-label {
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.cws-nav-group-label {
+  font-size: 0.65625rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.cws-table-row {
+  transition: background-color 0.12s ease;
+}
+
+.cws-table-row:hover {
+  background-color: var(--surface-hover);
 }
 
 [data-theme='cyber'] .cws-bento {
@@ -255,8 +301,9 @@ body {
 
 .cws-card {
   background-color: var(--bg-card);
-  border: 1px solid var(--border-subtle);
-  transition: border-color 0.18s ease, box-shadow 0.18s ease, transform 0.18s ease;
+  border: 1px solid var(--surface-hairline);
+  border-radius: var(--radius-md);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, background-color 0.16s ease;
 }
 
 [data-theme='cyber'] .cws-card:hover {

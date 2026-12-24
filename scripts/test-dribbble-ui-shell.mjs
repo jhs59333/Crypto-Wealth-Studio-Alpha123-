@@ -353,3 +353,182 @@ test('4. CommandPaletteModal, DeepWaterOrdersCards, OverviewTab quick actions & 
     await vite.close();
   }
 });
+
+test('5. v18 Precision Terminal design tokens, UI Primitives, Asymmetric Overview & Mobile Wealth/CSV cards', async () => {
+  const css = fs.readFileSync(path.resolve('src/index.css'), 'utf8');
+  for (const tok of [
+    '--radius-lg',
+    '--radius-md',
+    '--radius-sm',
+    '--surface-hairline',
+    '.cws-surface',
+    '.cws-well',
+    '.cws-metric-label',
+    '.cws-table-row',
+  ]) {
+    assert.ok(css.includes(tok), `Missing v18 design token or class: ${tok}`);
+  }
+
+  const vite = await createViteServer({
+    server: { middlewareMode: true },
+    appType: 'custom',
+    logLevel: 'silent',
+  });
+  const prevStorage = globalThis.localStorage;
+  const mem = createMemStorage();
+  mem.setItem('cws_v17_portfolio_state', JSON.stringify(createDefaultPortfolioState()));
+  globalThis.localStorage = mem;
+
+  const prices = buildSamplePrices();
+  const currencyPrefs = { currency: 'USD', usdTwdRate: 32.5, autoRate: true };
+  const sampleLedgerRows = [
+    {
+      id: 'tx-sell-1',
+      type: 'sell',
+      exchange: 'okx',
+      dateKey: '2026-12-20',
+      items: [{ symbol: 'LINK', qty: 12.5, price: 20 }],
+      totalProceedsUsd: 500,
+      realizedPnlUsd: 125.5,
+      note: '秘密止盈備註',
+    },
+    {
+      id: 'tx-fill-1',
+      type: 'order-fill',
+      exchange: 'binance',
+      dateKey: '2026-12-19',
+      items: [{ symbol: 'ETH', qty: 0.05, price: 1360 }],
+      totalCostUsd: 68,
+      note: '深水插針掛單',
+    },
+  ];
+
+  try {
+    const [primMod, wlCardsMod, csvMod, overviewMod, appMod] = await Promise.all([
+      vite.ssrLoadModule('/src/components/ui/Primitives.jsx'),
+      vite.ssrLoadModule('/src/components/WealthLedgerCards.jsx'),
+      vite.ssrLoadModule('/src/components/CsvReconcileModal.jsx'),
+      vite.ssrLoadModule('/src/components/OverviewTab.jsx'),
+      vite.ssrLoadModule('/src/App.jsx'),
+    ]);
+
+    // A) Primitives
+    const primHtml = renderToStaticMarkup(
+      React.createElement(
+        'div',
+        null,
+        React.createElement(primMod.SectionHeader, { title: '測試區段', subtitle: '副標說明', badge: 'v18' }),
+        React.createElement(primMod.MetricWell, { label: '淨值指標', value: '$1,234.56', subtext: '正常狀態' }),
+        React.createElement(primMod.EmptyStateCard, { title: '無資料', description: '目前沒有紀錄' })
+      )
+    );
+    assert.ok(primHtml.includes('測試區段'));
+    assert.ok(primHtml.includes('$1,234.56'));
+    assert.ok(primHtml.includes('role="status"'));
+    assert.equal(/<button\b[^>]*>(?:(?!<\/button>).)*<button\b/is.test(primHtml), false);
+    assert.equal(primHtml.includes('NaN'), false);
+
+    // B) WealthLedgerCards (normal, empty, privacy)
+    const wlNormal = renderToStaticMarkup(
+      React.createElement(wlCardsMod.default, {
+        rows: sampleLedgerRows,
+        privacyMode: false,
+        currencyPrefs,
+        coinMetaMap: { LINK: { decimals: 2 }, ETH: { decimals: 2 } },
+        onDeleteRow: () => {},
+      })
+    );
+    assert.ok(wlNormal.includes('賣出止盈'));
+    assert.ok(wlNormal.includes('掛單成交'));
+    assert.ok(wlNormal.includes('500.00'));
+    assert.ok(wlNormal.includes('125.50'));
+    assert.ok(wlNormal.includes('秘密止盈備註'));
+    assert.ok(wlNormal.includes('aria-label="刪除此筆流水紀錄"'));
+    assert.equal(wlNormal.includes('NaN'), false);
+
+    const wlEmpty = renderToStaticMarkup(
+      React.createElement(wlCardsMod.default, {
+        rows: [],
+        privacyMode: false,
+        currencyPrefs,
+        coinMetaMap: {},
+        onDeleteRow: () => {},
+      })
+    );
+    assert.ok(wlEmpty.includes('role="status"'));
+
+    const wlPriv = renderToStaticMarkup(
+      React.createElement(wlCardsMod.default, {
+        rows: sampleLedgerRows,
+        privacyMode: true,
+        currencyPrefs,
+        coinMetaMap: { LINK: { decimals: 2 }, ETH: { decimals: 2 } },
+        onDeleteRow: () => {},
+      })
+    );
+    assert.ok(wlPriv.includes('•••••'));
+    assert.equal(wlPriv.includes('500.00'), false, 'sell proceeds leaked in WealthLedgerCards privacy mode');
+    assert.equal(wlPriv.includes('125.50'), false, 'realized PnL leaked in WealthLedgerCards privacy mode');
+    assert.equal(wlPriv.includes('秘密止盈備註'), false, 'note leaked in WealthLedgerCards privacy mode');
+    assert.equal(wlPriv.includes('12.5'), false, 'qty leaked in WealthLedgerCards privacy mode');
+
+    // C) Asymmetric OverviewTab
+    const overviewHtml = renderToStaticMarkup(
+      React.createElement(overviewMod.default, {
+        prices,
+        privacyMode: false,
+        currencyPrefs,
+        onJumpToDual: () => {},
+        onJumpToWealth: () => {},
+        onJumpToMarket: () => {},
+      })
+    );
+    assert.ok(overviewHtml.includes('雙帳戶流動性占比'));
+    assert.ok(overviewHtml.includes('旗艦雙核 · 支援 16:00 雙幣'));
+    assert.ok(overviewHtml.includes('累積與 RWA 底倉'));
+    assert.equal(/<button\b[^>]*>(?:(?!<\/button>).)*<button\b/is.test(overviewHtml), false);
+    assert.equal(overviewHtml.includes('NaN'), false);
+
+    const overviewPriv = renderToStaticMarkup(
+      React.createElement(overviewMod.default, {
+        prices,
+        privacyMode: true,
+        currencyPrefs,
+        onJumpToDual: () => {},
+        onJumpToWealth: () => {},
+        onJumpToMarket: () => {},
+      })
+    );
+    assert.ok(overviewPriv.includes('•••••'));
+    assert.equal(overviewPriv.includes('NaN'), false);
+
+    // D) App grouped left rail & quick theme toggle
+    const appHtml = renderToStaticMarkup(React.createElement(appMod.default));
+    assert.ok(appHtml.includes('核心作戰'));
+    assert.ok(appHtml.includes('情報與套利'));
+    assert.ok(appHtml.includes('aria-label="切換介面外觀主題"'));
+    assert.equal(appHtml.includes('NaN'), false);
+
+    // E) CsvReconcileModal dialog semantics
+    const csvHtml = renderToStaticMarkup(
+      React.createElement(csvMod.default, {
+        onClose: () => {},
+        portfolio: createDefaultPortfolioState(),
+        onCommitPortfolio: () => {},
+        privacyMode: true,
+        currencyPrefs,
+      })
+    );
+    assert.ok(csvHtml.includes('role="dialog"'));
+    assert.ok(csvHtml.includes('aria-modal="true"'));
+    assert.ok(csvHtml.includes('aria-label="關閉對帳匯入視窗"'));
+    assert.equal(csvHtml.includes('NaN'), false);
+  } finally {
+    if (prevStorage === undefined) {
+      delete globalThis.localStorage;
+    } else {
+      globalThis.localStorage = prevStorage;
+    }
+    await vite.close();
+  }
+});

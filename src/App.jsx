@@ -94,12 +94,17 @@ import {
 } from './utils/realtimeBus';
 
 const TABS = [
-  { id: 'overview', label: '總覽', shortLabel: '總覽', icon: LayoutDashboard },
-  { id: 'dual', label: '16:00 雙幣', shortLabel: '雙幣', icon: Layers },
-  { id: 'wealth', label: '資產止盈', shortLabel: '資產', icon: Wallet },
-  { id: 'alpha', label: 'Alpha 空投', shortLabel: 'Alpha', icon: Coins },
-  { id: 'market', label: '市場總經', shortLabel: '市場', icon: LineChart },
-  { id: 'buzz', label: '幣圈熱點', shortLabel: '熱點', icon: Flame },
+  { id: 'overview', label: '總覽', shortLabel: '總覽', group: 'core', icon: LayoutDashboard },
+  { id: 'dual', label: '16:00 雙幣', shortLabel: '雙幣', group: 'core', icon: Layers },
+  { id: 'wealth', label: '資產止盈', shortLabel: '資產', group: 'core', icon: Wallet },
+  { id: 'alpha', label: 'Alpha 空投', shortLabel: 'Alpha', group: 'intel', icon: Coins },
+  { id: 'market', label: '市場總經', shortLabel: '市場', group: 'intel', icon: LineChart },
+  { id: 'buzz', label: '幣圈熱點', shortLabel: '熱點', group: 'intel', icon: Flame },
+];
+
+const NAV_GROUPS = [
+  { id: 'core', label: '核心作戰' },
+  { id: 'intel', label: '情報與套利' },
 ];
 
 function TabLoadingSkeleton({ label = '載入模組中...' }) {
@@ -1422,21 +1427,21 @@ export default function App() {
       <a href="#main-content" className="cws-skip-link">
         跳至主內容
       </a>
-      {/* Desktop Left Rail Navigation */}
-      <aside className="hidden lg:flex lg:flex-col lg:w-[232px] lg:shrink-0 sticky top-0 h-screen cws-rail border-r px-3.5 py-5 justify-between z-40">
+      {/* Desktop Left Rail Navigation (v18 Precision Terminal) */}
+      <aside className="hidden lg:flex lg:flex-col lg:w-[244px] lg:shrink-0 sticky top-0 h-screen cws-rail border-r px-3.5 py-5 justify-between z-40">
         <div className="space-y-5">
           {/* Brand Lockup */}
           <div className="px-2 flex items-center gap-2.5">
             <div
-              className="w-9 h-9 rounded-2xl flex items-center justify-center shrink-0 shadow-sm"
-              style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)', border: '1px solid var(--border-strong)' }}
+              className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
+              style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)', border: '1px solid var(--surface-hairline)' }}
             >
               <ShieldCheck className="w-5 h-5" />
             </div>
             <div className="min-w-0">
               <div className="text-sm font-bold tracking-tight truncate">Crypto Wealth</div>
               <div className="text-[11px] font-num truncate" style={{ color: 'var(--text-muted)' }}>
-                Alpha123 · v17 Bento
+                v18 Precision Terminal
               </div>
             </div>
           </div>
@@ -1445,8 +1450,8 @@ export default function App() {
             type="button"
             onClick={() => setIsCommandOpen(true)}
             aria-label="開啟快速指令面板"
-            className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs font-medium border transition hover:opacity-90"
-            style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}
+            className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-xs font-medium border transition hover:opacity-90"
+            style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--surface-hairline)', color: 'var(--text-muted)' }}
           >
             <span className="inline-flex items-center gap-2">
               <Search className="w-3.5 h-3.5" />
@@ -1455,70 +1460,84 @@ export default function App() {
             <kbd className="cws-kbd">⌘K</kbd>
           </button>
 
-          {/* Primary Nav Items */}
-          <nav className="space-y-1" aria-label="主導覽選單">
-            {TABS.map((tab) => {
-              const Icon = tab.icon;
-              const active = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  aria-current={active ? 'page' : undefined}
-                  onClick={() => setActiveTab(tab.id)}
-                  className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-2xl text-[13px] font-semibold transition ${active ? 'cws-nav-active-bar' : ''}`}
-                  style={
-                    active
-                      ? {
-                          backgroundColor: 'var(--accent-soft)',
-                          color: 'var(--accent)',
-                          border: '1px solid var(--border-strong)',
-                        }
-                      : {
-                          color: 'var(--text-secondary)',
-                          border: '1px solid transparent',
-                        }
-                  }
-                >
-                  <span className="inline-flex items-center gap-2.5 min-w-0">
-                    {Icon && <Icon className="w-4 h-4 shrink-0" />}
-                    <span className="truncate">{tab.label}</span>
-                  </span>
-                  {tab.id === 'dual' && <DualRailCountdownChip />}
-                  {tab.id === 'alpha' && alphaUnreadCount > 0 && (
-                    <span className="font-num text-[10px] px-1.5 py-0.5 rounded-full cws-badge-pos font-bold">
-                      {alphaUnreadCount}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
+          {/* Grouped Primary Nav Items */}
+          <nav className="space-y-4" aria-label="主導覽選單">
+            {NAV_GROUPS.map((grp) => (
+              <div key={grp.id} className="space-y-1">
+                <div className="cws-nav-group-label px-3 pb-1">{grp.label}</div>
+                {TABS.filter((tab) => tab.group === grp.id).map((tab) => {
+                  const Icon = tab.icon;
+                  const active = activeTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      aria-current={active ? 'page' : undefined}
+                      onClick={() => setActiveTab(tab.id)}
+                      className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-[13px] font-semibold transition ${active ? 'cws-nav-active-bar' : 'hover:opacity-90'}`}
+                      style={
+                        active
+                          ? {
+                              backgroundColor: 'var(--accent-soft)',
+                              color: 'var(--accent)',
+                              border: '1px solid var(--surface-hairline)',
+                            }
+                          : {
+                              color: 'var(--text-secondary)',
+                              border: '1px solid transparent',
+                            }
+                      }
+                    >
+                      <span className="inline-flex items-center gap-2.5 min-w-0">
+                        {Icon && <Icon className="w-4 h-4 shrink-0" />}
+                        <span className="truncate">{tab.label}</span>
+                      </span>
+                      {tab.id === 'dual' && <DualRailCountdownChip />}
+                      {tab.id === 'alpha' && alphaUnreadCount > 0 && (
+                        <span className="font-num text-[10px] px-1.5 py-0.5 rounded-full cws-badge-pos font-bold">
+                          {alphaUnreadCount}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
           </nav>
         </div>
 
-        {/* Bottom Rail Status Card */}
-        <div className="space-y-2.5">
-          <div className="cws-card rounded-2xl p-3 space-y-2 text-xs">
-            <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 min-w-0 font-medium">
-                <Radio className="w-3.5 h-3.5 shrink-0" style={{ color: streamDotColor }} />
-                <span className="truncate">{isPaused ? '串流已暫停' : streamStatus.label}</span>
-              </span>
-            </div>
+        {/* Bottom Rail Utility Dock */}
+        <div className="cws-card p-3 space-y-2.5 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 min-w-0 font-medium text-[11px]">
+              <Radio className="w-3.5 h-3.5 shrink-0" style={{ color: streamDotColor }} />
+              <span className="truncate">{isPaused ? '串流已暫停' : streamStatus.label}</span>
+            </span>
+          </div>
+          <div className="grid grid-cols-2 gap-1.5">
             <button
               type="button"
               onClick={() => setPrivacyMode((p) => !p)}
-              className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-xl text-[11px] font-semibold transition"
+              className="flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-semibold transition"
               style={
                 privacyMode
                   ? { backgroundColor: 'var(--warn-soft)', color: 'var(--warn-ink)' }
                   : { backgroundColor: 'var(--bg-elevated)', color: 'var(--text-secondary)' }
               }
             >
-              <span className="inline-flex items-center gap-1.5">
-                {privacyMode ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                <span>{privacyMode ? '外出隱私遮罩中' : '隱私模式：顯示'}</span>
-              </span>
+              {privacyMode ? <EyeOff className="w-3.5 h-3.5 shrink-0" /> : <Eye className="w-3.5 h-3.5 shrink-0" />}
+              <span>{privacyMode ? '隱私中' : '隱私'}</span>
+            </button>
+            <button
+              type="button"
+              aria-label="切換介面外觀主題"
+              title={theme === 'paper' ? '切換為純黑微光主題' : '切換為極簡霧白主題'}
+              onClick={() => setTheme((t) => (t === 'paper' ? 'cyber' : 'paper'))}
+              className="flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-semibold transition"
+              style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-secondary)' }}
+            >
+              {theme === 'paper' ? <Moon className="w-3.5 h-3.5 shrink-0" /> : <Sun className="w-3.5 h-3.5 shrink-0" />}
+              <span>{theme === 'paper' ? '霧白' : '微光'}</span>
             </button>
           </div>
         </div>
@@ -1808,7 +1827,7 @@ export default function App() {
         </main>
 
         <footer className="border-t py-3 px-4 text-center text-xs" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
-          Crypto Wealth Studio × Alpha123 (v17 Bento) ｜ Evidence First & 深水掛單紀律 ｜ 本地資料前綴 <code className="font-num">cws_v17_*</code>
+          Crypto Wealth Studio × Alpha123 (v18 Precision Terminal) ｜ Evidence First & 深水掛單紀律 ｜ 本地資料前綴 <code className="font-num">cws_v17_*</code>
         </footer>
       </div>
 
@@ -1826,7 +1845,7 @@ export default function App() {
               type="button"
               aria-current={active ? 'page' : undefined}
               onClick={() => setActiveTab(tab.id)}
-              className="relative flex flex-col items-center justify-center gap-0.5 min-h-[48px] py-1.5 rounded-xl text-[11px] font-semibold transition"
+              className="relative flex flex-col items-center justify-center gap-0.5 min-h-[52px] py-1.5 rounded-xl text-[11px] font-semibold transition"
               style={{ color: active ? 'var(--accent)' : 'var(--text-muted)' }}
             >
               <span

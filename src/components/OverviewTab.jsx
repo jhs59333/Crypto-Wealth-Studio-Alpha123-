@@ -50,6 +50,7 @@ import { readAlphaAccounts } from '../utils/alphaStore';
 import DualInvestmentPanel, { DualInvestCountdownBadge } from './DualInvestmentPanel';
 import DailyAutopilotBar from './DailyAutopilotBar';
 import DeepWaterOrdersCards from './DeepWaterOrdersCards';
+import { MetricWell } from './ui/Primitives';
 
 function maskValue(privacyMode, formatted) {
   return privacyMode ? '•••••' : formatted;
@@ -555,7 +556,13 @@ export default function OverviewTab({
   const binanceSpotTotal = coinStats.filter((c) => c.exchange === 'Binance').reduce((s, c) => s + c.value, 0);
   const okxSpotTotal = coinStats.filter((c) => c.exchange === 'OKX').reduce((s, c) => s + c.value, 0);
   const totalCash = portfolio.binanceAvailableUsdt + portfolio.okxAvailableUsdt;
-  const dualAccountTotalUsd = binanceSpotTotal + okxSpotTotal + totalCash;
+  const binanceTotalUsd = binanceSpotTotal + portfolio.binanceAvailableUsdt;
+  const okxTotalUsd = okxSpotTotal + portfolio.okxAvailableUsdt;
+  const dualAccountTotalUsd = binanceTotalUsd + okxTotalUsd;
+  const binanceSharePct = dualAccountTotalUsd > 0 ? Math.max(0, Math.min(100, (binanceTotalUsd / dualAccountTotalUsd) * 100)) : 50;
+  const okxSharePct = Math.max(0, 100 - binanceSharePct);
+  const flagshipCoins = coinStats.filter((c) => c.symbol === 'BTC' || c.symbol === 'ETH');
+  const coreAccumCoins = coinStats.filter((c) => c.symbol !== 'BTC' && c.symbol !== 'ETH');
   const dualTotalPnl = coinStats.reduce((s, c) => s + c.pnl, 0);
   const okxRunwayDays =
     portfolio.okxDailyDca > 0 ? Math.round(portfolio.okxAvailableUsdt / portfolio.okxDailyDca) : 0;
@@ -700,47 +707,71 @@ export default function OverviewTab({
             </div>
           )}
 
-          {/* Clean 2-Exchange Cash Bento Strip */}
+          {/* Dual-Exchange Liquidity Proportion Bar */}
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <span className="cws-metric-label">雙帳戶流動性占比（現貨 + USDT）</span>
+              <span className="font-num font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                Binance {maskValue(privacyMode, `${binanceSharePct.toFixed(1)}%`)} · OKX {maskValue(privacyMode, `${okxSharePct.toFixed(1)}%`)}
+              </span>
+            </div>
+            <div
+              className="h-2 rounded-full overflow-hidden flex"
+              style={{ backgroundColor: 'var(--bg-input)' }}
+              aria-hidden="true"
+            >
+              <div
+                className="h-full transition-all"
+                style={{ width: `${binanceSharePct}%`, backgroundColor: 'var(--accent)' }}
+              />
+              <div
+                className="h-full transition-all"
+                style={{ width: `${okxSharePct}%`, backgroundColor: 'var(--info)' }}
+              />
+            </div>
+          </div>
+
+          {/* Clean 2-Exchange Cash Strip */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="cws-card rounded-2xl p-4 space-y-2">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                  Binance 主帳戶現金
-                </span>
+            <MetricWell
+              label="Binance 主帳戶現金"
+              value={fmtUsdOrTwd(portfolio.binanceAvailableUsdt)}
+              badge={
                 <span className="font-num text-[11px]" style={{ color: 'var(--text-muted)' }}>
                   定投 {maskValue(privacyMode, `$${portfolio.binanceDailyDca}`)}/天
                 </span>
-              </div>
-              <div className="font-num text-xl font-bold">{fmtUsdOrTwd(portfolio.binanceAvailableUsdt)}</div>
-              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                <span>
-                  {dualOpenSummary.openLockedUsd > 0
-                    ? `雙幣進行中鎖倉 ${fmtUsdOrTwd(dualOpenSummary.openLockedUsd)} · 自由 ${fmtUsdOrTwd(freeBinanceAfterDual)}`
-                    : `滿血掛單後剩 ${fmtUsdOrTwd(orderCalculations.excessAfterAllOrders)}`}
+              }
+              subtext={
+                <span className="flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    {dualOpenSummary.openLockedUsd > 0
+                      ? `雙幣進行中鎖倉 ${fmtUsdOrTwd(dualOpenSummary.openLockedUsd)} · 自由 ${fmtUsdOrTwd(freeBinanceAfterDual)}`
+                      : `滿血掛單後剩 ${fmtUsdOrTwd(orderCalculations.excessAfterAllOrders)}`}
+                  </span>
+                  <span className="font-num font-semibold" style={{ color: 'var(--positive)' }}>
+                    續航 {maskValue(privacyMode, `${Math.round(orderCalculations.runwayDaysFullLoad)} 天`)}
+                  </span>
                 </span>
-                <span className="font-num font-semibold" style={{ color: 'var(--positive)' }}>
-                  續航 {maskValue(privacyMode, `${Math.round(orderCalculations.runwayDaysFullLoad)} 天`)}
-                </span>
-              </div>
-            </div>
+              }
+            />
 
-            <div className="cws-card rounded-2xl p-4 space-y-2">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                  OKX RWA 現金
-                </span>
+            <MetricWell
+              label="OKX RWA 現金"
+              value={fmtUsdOrTwd(portfolio.okxAvailableUsdt)}
+              badge={
                 <span className="font-num text-[11px]" style={{ color: 'var(--text-muted)' }}>
                   定投 {maskValue(privacyMode, `$${portfolio.okxDailyDca}`)}/天
                 </span>
-              </div>
-              <div className="font-num text-xl font-bold">{fmtUsdOrTwd(portfolio.okxAvailableUsdt)}</div>
-              <div className="flex items-center justify-between text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                <span>ONDO · HBAR · LINK 現貨 {fmtUsdOrTwd(okxSpotTotal)}</span>
-                <span className="font-num font-semibold" style={{ color: 'var(--positive)' }}>
-                  續航 {maskValue(privacyMode, `${okxRunwayDays} 天`)}
+              }
+              subtext={
+                <span className="flex items-center justify-between gap-2">
+                  <span>ONDO · HBAR · LINK 現貨 {fmtUsdOrTwd(okxSpotTotal)}</span>
+                  <span className="font-num font-semibold" style={{ color: 'var(--positive)' }}>
+                    續航 {maskValue(privacyMode, `${okxRunwayDays} 天`)}
+                  </span>
                 </span>
-              </div>
-            </div>
+              }
+            />
           </div>
         </section>
 
@@ -923,9 +954,9 @@ export default function OverviewTab({
         </section>
       )}
 
-      {/* Zone 2: Clean Unified 6-Coin Portfolio Bento Grid */}
-      <section className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2.5 px-1">
+      {/* Zone 2: Asymmetric 6-Coin Precision Cockpit */}
+      <section className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 px-0.5">
           <div className="flex flex-wrap items-center gap-3">
             <h2 className="text-sm font-bold tracking-wide" style={{ color: 'var(--text-secondary)' }}>
               6 幣實盤底倉配置（零槓桿）
@@ -954,8 +985,8 @@ export default function OverviewTab({
           </span>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
-          {visibleCoinStats.map((item) => {
+        {(() => {
+          const renderCoinCard = (item, isFlagship = false) => {
             const qtyText =
               item.qtyDecimals === 0
                 ? item.held.toLocaleString('en-US', { maximumFractionDigits: 0 })
@@ -966,16 +997,24 @@ export default function OverviewTab({
             const canDual = item.symbol === 'BTC' || item.symbol === 'ETH';
 
             return (
-              <div key={item.symbol} className="cws-bento p-5 flex flex-col justify-between gap-3.5">
+              <div
+                key={item.symbol}
+                className={`cws-bento ${isFlagship ? 'p-5' : 'p-4'} flex flex-col justify-between gap-3`}
+              >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
-                    <span className="font-bold text-sm">{item.symbol}</span>
+                    <span className={`font-bold ${isFlagship ? 'text-base' : 'text-sm'}`}>{item.symbol}</span>
                     <span
-                      className="text-[11px] px-2 py-0.5 rounded-full font-medium"
-                      style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-muted)' }}
+                      className="text-[10px] px-2 py-0.5 rounded-full font-semibold cws-well"
+                      style={{ color: 'var(--text-muted)' }}
                     >
                       {item.exchange}
                     </span>
+                    {isFlagship && (
+                      <span className="hidden sm:inline text-[10px] font-semibold px-2 py-0.5 rounded-full cws-badge-info">
+                        16:00 雙幣標的
+                      </span>
+                    )}
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
                     <span className="font-num text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
@@ -990,22 +1029,17 @@ export default function OverviewTab({
                         {item.change24h >= 0 ? '▲' : '▼'} {Math.abs(item.change24h).toFixed(1)}%
                       </span>
                     )}
-                    {item.progressPct !== null && (
-                      <span
-                        className="font-num text-[11px] font-bold px-2 py-0.5 rounded-full"
-                        style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
-                      >
-                        {maskValue(privacyMode, `${item.progressPct.toFixed(1)}%`)}
-                      </span>
-                    )}
                   </div>
                 </div>
 
                 <div>
                   {item.held > 0 ? (
                     <div className="flex items-baseline justify-between gap-2">
-                      <div className="font-num text-xl font-bold">
-                        {maskValue(privacyMode, `${qtyText} ${item.symbol}`)}
+                      <div className={`font-num font-bold ${isFlagship ? 'text-2xl' : 'text-lg'}`}>
+                        {maskValue(privacyMode, `${qtyText}`)}{' '}
+                        <span className="text-xs font-semibold" style={{ color: 'var(--text-muted)' }}>
+                          {item.symbol}
+                        </span>
                       </div>
                       <div className="font-num text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
                         {fmtUsdOrTwd(item.value)}
@@ -1027,17 +1061,24 @@ export default function OverviewTab({
                 </div>
 
                 {item.progressPct !== null && (
-                  <div className="h-1.5 rounded-full overflow-hidden" style={{ backgroundColor: 'var(--bg-input)' }}>
-                    <div
-                      className="h-full rounded-full transition-all"
-                      style={{ width: `${Math.min(100, item.progressPct)}%`, backgroundColor: item.barColor }}
-                    />
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[11px] font-num">
+                      <span style={{ color: 'var(--text-muted)' }}>目標完成率</span>
+                      <span className="font-bold" style={{ color: 'var(--accent)' }}>
+                        {maskValue(privacyMode, `${item.progressPct.toFixed(1)}%`)}
+                      </span>
+                    </div>
+                    <div className="h-1.5 rounded-full overflow-hidden" style={{ backgroundColor: 'var(--bg-input)' }}>
+                      <div
+                        className="h-full rounded-full transition-all"
+                        style={{ width: `${Math.min(100, item.progressPct)}%`, backgroundColor: item.barColor }}
+                      />
+                    </div>
                   </div>
                 )}
 
                 <div
-                  className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t text-xs"
-                  style={{ borderColor: 'var(--border-subtle)' }}
+                  className="cws-well px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
                 >
                   <span style={{ color: 'var(--text-muted)' }}>
                     均價 <strong className="font-num" style={{ color: 'var(--text-secondary)' }}>{maskValue(privacyMode, avgText)}</strong>
@@ -1055,7 +1096,7 @@ export default function OverviewTab({
                 </div>
 
                 {/* Contextual Quick Actions */}
-                <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[11px]">
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                   <button
                     type="button"
                     onClick={() => {
@@ -1069,7 +1110,7 @@ export default function OverviewTab({
                         calcSectionRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
                       }, 40);
                     }}
-                    className="px-2.5 py-1 rounded-lg font-semibold cws-elevated hover:opacity-85 transition"
+                    className="px-2.5 py-1 rounded-lg font-semibold cws-well hover:opacity-85 transition"
                     style={{ color: 'var(--text-secondary)' }}
                   >
                     攤平試算
@@ -1095,7 +1136,7 @@ export default function OverviewTab({
                     <button
                       type="button"
                       onClick={() => onJumpToWealth({ symbol: item.symbol })}
-                      className="px-2.5 py-1 rounded-lg font-semibold cws-elevated hover:opacity-85 transition"
+                      className="px-2.5 py-1 rounded-lg font-semibold cws-well hover:opacity-85 transition"
                       style={{ color: 'var(--text-secondary)' }}
                     >
                       止盈
@@ -1105,7 +1146,7 @@ export default function OverviewTab({
                     <button
                       type="button"
                       onClick={() => onJumpToMarket('kline')}
-                      className="px-2.5 py-1 rounded-lg font-semibold cws-elevated hover:opacity-85 transition"
+                      className="px-2.5 py-1 rounded-lg font-semibold cws-well hover:opacity-85 transition"
                       style={{ color: 'var(--text-secondary)' }}
                     >
                       K線
@@ -1114,8 +1155,33 @@ export default function OverviewTab({
                 </div>
               </div>
             );
-          })}
-        </div>
+          };
+
+          if (exchangeFilter !== 'all') {
+            return (
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
+                {visibleCoinStats.map((item) => renderCoinCard(item, item.symbol === 'BTC' || item.symbol === 'ETH'))}
+              </div>
+            );
+          }
+
+          return (
+            <div className="space-y-4">
+              <div className="space-y-2">
+                <div className="cws-nav-group-label px-0.5">旗艦雙核 · 支援 16:00 雙幣</div>
+                <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+                  {flagshipCoins.map((item) => renderCoinCard(item, true))}
+                </div>
+              </div>
+              <div className="space-y-2">
+                <div className="cws-nav-group-label px-0.5">累積與 RWA 底倉</div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
+                  {coreAccumCoins.map((item) => renderCoinCard(item, false))}
+                </div>
+              </div>
+            </div>
+          );
+        })()}
       </section>
 
       {/* Zone 3: Deep-Water Limit Orders Bento Table (with standalone fallback for Dual tab) */}
@@ -1338,7 +1404,7 @@ export default function OverviewTab({
                     return (
                       <tr
                         key={order.id}
-                        className="transition-colors"
+                        className="cws-table-row transition-colors"
                         style={order.isFilled ? { backgroundColor: 'var(--accent-soft)' } : undefined}
                       >
                         <td className="py-3 px-2 font-semibold">

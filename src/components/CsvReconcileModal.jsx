@@ -289,7 +289,12 @@ export default function CsvReconcileModal({
         if (e.target === e.currentTarget) onClose?.();
       }}
     >
-      <div className="cws-panel rounded-2xl w-full max-w-5xl max-h-[92vh] overflow-y-auto p-4 sm:p-5 space-y-4 shadow-2xl">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="交易所 CSV 本地對帳匯入"
+        className="cws-panel rounded-2xl w-full max-w-5xl max-h-[92vh] overflow-y-auto p-4 sm:p-5 space-y-4 shadow-2xl"
+      >
         {/* Header */}
         <div
           className="flex flex-wrap items-start justify-between gap-3 border-b pb-3"
@@ -313,6 +318,7 @@ export default function CsvReconcileModal({
           <button
             type="button"
             onClick={onClose}
+            aria-label="關閉對帳匯入視窗"
             className="p-1.5 rounded-lg cws-elevated hover:opacity-80"
             title="關閉視窗"
           >
@@ -515,16 +521,75 @@ export default function CsvReconcileModal({
               </div>
             )}
 
-            {/* Diff Preview Table */}
+            {/* Diff Preview (Mobile Cards + Desktop Table) */}
             {filteredItems.length === 0 ? (
-              <div className="cws-card rounded-xl p-5 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
+              <div role="status" className="cws-card p-5 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
                 {allItems.length === 0
                   ? '目前 CSV 內沒有可對帳的 6 幣現貨或 BTC/ETH 雙幣紀錄。'
                   : '目前篩選狀態下沒有符合的紀錄。'}
               </div>
             ) : (
-              <div className="cws-card rounded-xl overflow-x-auto max-h-[320px] overflow-y-auto">
-                <table className="w-full text-left text-xs">
+              <>
+                <div className="md:hidden max-h-[340px] overflow-y-auto space-y-2 pr-0.5">
+                  {filteredItems.map((item) => {
+                    const rowKey = item.rowHash || item.id;
+                    const checked = Boolean(selectedMap[rowKey]);
+                    const badge = STATUS_BADGE[item.status] || STATUS_BADGE.matched;
+                    const isDual = item.kind === 'dual';
+                    const displayPrice = isDual ? item.strikePrice : item.price;
+                    const displayQty = isDual ? (item.settledQty || item.qty) : item.qty;
+                    const displayUsd = isDual ? (item.principalUsd || item.amountUsdt) : item.amountUsdt;
+
+                    return (
+                      <div key={rowKey} className="cws-card p-3 space-y-2 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="inline-flex items-center gap-2 cursor-pointer min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleRow(rowKey)}
+                              className="rounded accent-teal-600 cursor-pointer"
+                            />
+                            <span className="font-num font-bold" style={{ color: 'var(--text-primary)' }}>
+                              {item.symbol}
+                            </span>
+                            <span className="text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
+                              {item.exchange} · {isDual ? '雙幣' : '現貨'} · {item.side}
+                            </span>
+                          </label>
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold shrink-0 ${badge.cls}`}>
+                            {badge.label}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-3 gap-1.5 font-num text-[11px]">
+                          <div className="cws-well px-2 py-1.5">
+                            <div className="text-[10px] font-sans" style={{ color: 'var(--text-muted)' }}>價位</div>
+                            <div className="font-semibold truncate">{maskValue(privacyMode, formatPriceText(displayPrice))}</div>
+                          </div>
+                          <div className="cws-well px-2 py-1.5">
+                            <div className="text-[10px] font-sans" style={{ color: 'var(--text-muted)' }}>數量</div>
+                            <div className="font-semibold truncate">
+                              {displayQty > 0 ? maskValue(privacyMode, formatQtyText(displayQty, item.symbol)) : '—'}
+                            </div>
+                          </div>
+                          <div className="cws-well px-2 py-1.5">
+                            <div className="text-[10px] font-sans" style={{ color: 'var(--text-muted)' }}>金額</div>
+                            <div className="font-bold truncate" style={{ color: 'var(--accent)' }}>
+                              {maskValue(privacyMode, formatMoney(displayUsd || 0, currencyPrefs))}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                          <span className="font-num shrink-0">{item.dateKey || String(item.timestampIso || '').slice(0, 10) || '—'}</span>
+                          <span className="truncate">{item.matchReason || (privacyMode ? '•••••' : item.rawSummary) || '—'}</span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="hidden md:block cws-card overflow-x-auto max-h-[320px] overflow-y-auto">
+                  <table className="w-full text-left text-xs">
                   <thead>
                     <tr
                       className="border-b sticky top-0"
@@ -558,7 +623,7 @@ export default function CsvReconcileModal({
                       return (
                         <tr
                           key={rowKey}
-                          className="border-b last:border-b-0"
+                          className="cws-table-row border-b last:border-b-0"
                           style={{ borderColor: 'var(--border-subtle)' }}
                         >
                           <td className="py-2 px-2.5 text-center">
@@ -612,6 +677,7 @@ export default function CsvReconcileModal({
                   </tbody>
                 </table>
               </div>
+              </>
             )}
           </div>
         )}
