@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { CornerDownLeft, Search, X } from 'lucide-react';
 
-export default function CommandPaletteModal({ isOpen, onClose, commands = [] }) {
+function CommandPaletteModal({ isOpen, onClose, commands = [] }) {
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef(null);
@@ -25,6 +25,15 @@ export default function CommandPaletteModal({ isOpen, onClose, commands = [] }) 
     });
     return Array.from(map.entries());
   }, [filtered]);
+
+  useEffect(() => {
+    if (!isOpen || typeof document === 'undefined') return undefined;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -117,7 +126,7 @@ export default function CommandPaletteModal({ isOpen, onClose, commands = [] }) 
             type="button"
             onClick={onClose}
             aria-label="關閉快速指令面板"
-            className="p-1 rounded-lg hover:opacity-75 shrink-0"
+            className="p-2 min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg hover:opacity-75 shrink-0"
             style={{ color: 'var(--text-muted)' }}
           >
             <X className="w-4 h-4" />
@@ -189,3 +198,5 @@ export default function CommandPaletteModal({ isOpen, onClose, commands = [] }) 
     </div>
   );
 }
+
+export default React.memo(CommandPaletteModal);

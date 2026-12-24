@@ -294,6 +294,7 @@ test('7. Vite SSR renders UsDebtChart (empty, stale cache fallback), OverviewTab
       React.createElement(marketMod.default, {
         prices,
         privacyMode: false,
+        initialSubTab: 'macro',
       })
     );
     assert.ok(marketHtml.includes('美國聯邦總國債趨勢'));

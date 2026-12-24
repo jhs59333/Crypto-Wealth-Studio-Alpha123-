@@ -28,12 +28,24 @@ import {
   lazyWithChunkRetry,
   triggerFreshReload,
 } from './utils/chunkRetry';
-const DualTabWorkspace = lazyWithChunkRetry(() => import('./components/DualTabWorkspace'));
-const WealthLedgerTab = lazyWithChunkRetry(() => import('./components/WealthLedgerTab'));
-const MarketStructureTab = lazyWithChunkRetry(() => import('./components/MarketStructureTab'));
-const AlphaLedgerTab = lazyWithChunkRetry(() => import('./components/AlphaLedgerTab'));
-const CryptoBuzzTab = lazyWithChunkRetry(() => import('./components/CryptoBuzzTab'));
+const loadDualTabWorkspace = () => import('./components/DualTabWorkspace');
+const loadWealthLedgerTab = () => import('./components/WealthLedgerTab');
+const loadMarketStructureTab = () => import('./components/MarketStructureTab');
+const loadAlphaLedgerTab = () => import('./components/AlphaLedgerTab');
+const loadCryptoBuzzTab = () => import('./components/CryptoBuzzTab');
+const DualTabWorkspace = lazyWithChunkRetry(loadDualTabWorkspace);
+const WealthLedgerTab = lazyWithChunkRetry(loadWealthLedgerTab);
+const MarketStructureTab = lazyWithChunkRetry(loadMarketStructureTab);
+const AlphaLedgerTab = lazyWithChunkRetry(loadAlphaLedgerTab);
+const CryptoBuzzTab = lazyWithChunkRetry(loadCryptoBuzzTab);
 const CloudSyncModal = lazyWithChunkRetry(() => import('./components/CloudSyncModal'));
+const TAB_PREFETCHERS = {
+  dual: loadDualTabWorkspace,
+  wealth: loadWealthLedgerTab,
+  market: loadMarketStructureTab,
+  alpha: loadAlphaLedgerTab,
+  buzz: loadCryptoBuzzTab,
+};
 import { COINS_CONFIG, RADAR_EVENTS } from './data/marketSnapshot';
 import {
   readPortfolioState,
@@ -146,6 +158,16 @@ function safeStorageSet(key, val) {
   try {
     if (typeof localStorage !== 'undefined') {
       localStorage.setItem(key, val);
+    }
+  } catch {
+    // ignore storage quota / private mode errors
+  }
+}
+
+function safeStorageRemove(key) {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(key);
     }
   } catch {
     // ignore storage quota / private mode errors
@@ -455,11 +477,11 @@ export default function App() {
 
   useEffect(() => {
     document.documentElement.setAttribute('data-font-scale', fontScale);
-    localStorage.setItem('cws_v17_font_scale', fontScale);
+    safeStorageSet('cws_v17_font_scale', fontScale);
   }, [fontScale]);
 
   useEffect(() => {
-    localStorage.setItem('cws_v17_privacy_mode', String(privacyMode));
+    safeStorageSet('cws_v17_privacy_mode', String(privacyMode));
     if (privacyMountedRef.current && !isApplyingRemote()) {
       notifyLocalDataChanged();
     } else {
@@ -468,8 +490,22 @@ export default function App() {
   }, [privacyMode]);
 
   useEffect(() => {
-    localStorage.setItem('cws_v17_active_tab', activeTab);
+    safeStorageSet('cws_v17_active_tab', activeTab);
   }, [activeTab]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const warm = () => {
+      loadDualTabWorkspace().catch(() => {});
+      loadWealthLedgerTab().catch(() => {});
+    };
+    if (typeof window.requestIdleCallback === 'function') {
+      const id = window.requestIdleCallback(warm, { timeout: 2000 });
+      return () => window.cancelIdleCallback?.(id);
+    }
+    const timer = setTimeout(warm, 1500);
+    return () => clearTimeout(timer);
+  }, []);
 
   const syncSettledSeedRecords = useCallback(() => {
     const p = readPortfolioState();
@@ -634,6 +670,51 @@ export default function App() {
     });
   }, []);
 
+  // Batch WebSocket ticker frames into <= 1 React render per 350ms
+  const pendingWsPricesRef = useRef({});
+  const wsFlushTimerRef = useRef(null);
+
+  const flushPendingWsPrices = useCallback(() => {
+    wsFlushTimerRef.current = null;
+    const batch = pendingWsPricesRef.current;
+    const symbols = Object.keys(batch);
+    if (symbols.length === 0) return;
+    pendingWsPricesRef.current = {};
+    setPrices((prev) => {
+      let next = prev;
+      for (const symbol of symbols) {
+        const u = batch[symbol];
+        if (!u || !Number.isFinite(u.price) || u.price <= 0) continue;
+        if (next === prev) next = { ...prev };
+        next[symbol] = {
+          price: u.price,
+          change24h: Number.isFinite(u.change24h) ? u.change24h : prev[symbol]?.change24h ?? 0,
+          high24h: Number.isFinite(u.high24h) && u.high24h > 0 ? u.high24h : prev[symbol]?.high24h ?? null,
+          low24h: Number.isFinite(u.low24h) && u.low24h > 0 ? u.low24h : prev[symbol]?.low24h ?? null,
+          source: u.source || 'ws',
+        };
+      }
+      return next;
+    });
+  }, []);
+
+  const queueWsPriceUpdate = useCallback(
+    (symbol, nextPrice, nextChange24h, source, extras = {}) => {
+      if (!Number.isFinite(nextPrice) || nextPrice <= 0) return;
+      pendingWsPricesRef.current[symbol] = {
+        price: nextPrice,
+        change24h: nextChange24h,
+        high24h: Number(extras.high24h),
+        low24h: Number(extras.low24h),
+        source,
+      };
+      if (!wsFlushTimerRef.current) {
+        wsFlushTimerRef.current = setTimeout(flushPendingWsPrices, 350);
+      }
+    },
+    [flushPendingWsPrices]
+  );
+
   // Throttled persistence for live prices (avoid sync localStorage write on every WS tick)
   const pricePersistTimerRef = useRef(null);
   const latestPricesRef = useRef(prices);
@@ -768,6 +849,11 @@ export default function App() {
 
     const cleanup = () => {
       closeExistingWs();
+      if (wsFlushTimerRef.current) {
+        clearTimeout(wsFlushTimerRef.current);
+        wsFlushTimerRef.current = null;
+      }
+      pendingWsPricesRef.current = {};
       if (pollTimerRef.current) {
         clearInterval(pollTimerRef.current);
         pollTimerRef.current = null;
@@ -857,7 +943,7 @@ export default function App() {
           const last = parseFloat(payload.c);
           const open = parseFloat(payload.o);
           const pct = open > 0 ? ((last - open) / open) * 100 : coin.fallbackChange24h;
-          applyPriceUpdate(coin.symbol, last, pct, 'ws', {
+          queueWsPriceUpdate(coin.symbol, last, pct, 'ws', {
             high24h: parseFloat(payload.h),
             low24h: parseFloat(payload.l),
           });
@@ -921,7 +1007,7 @@ export default function App() {
       window.removeEventListener('online', onOnline);
       cleanup();
     };
-  }, [isPaused, reconnectTick, applyPriceUpdate, fetchRestTickers]);
+  }, [isPaused, reconnectTick, applyPriceUpdate, queueWsPriceUpdate, fetchRestTickers]);
 
   const handleTogglePause = () => setIsPaused((p) => !p);
 
@@ -933,26 +1019,28 @@ export default function App() {
   };
 
   const handleResetCache = () => {
-    localStorage.removeItem('cws_v17_price_cache');
-    localStorage.removeItem('cws_v17_news_date');
-    localStorage.removeItem('cws_v17_live_news_cache');
-    localStorage.removeItem('cws_v17_news_fetched_at_zh_v2');
-    localStorage.removeItem('cws_v17_live_news_cache_zh_v2');
-    localStorage.removeItem('cws_v17_macro_live_at');
-    localStorage.removeItem('cws_v17_macro_live_cache');
-    localStorage.removeItem('cws_v17_fx_cache');
-    localStorage.removeItem('cws_v17_derivatives_cache');
-    localStorage.removeItem('cws_v17_derivatives_at');
-    localStorage.removeItem('cws_v17_derivatives_all_cache');
-    localStorage.removeItem('cws_v17_derivatives_all_at');
-    localStorage.removeItem('cws_v17_klines_cache');
-    localStorage.removeItem('cws_v17_klines_cache_v2');
-    localStorage.removeItem('cws_v17_dual_klines_cache');
-    localStorage.removeItem('cws_v17_dual_twap_cache');
-    localStorage.removeItem('cws_v17_wolfy_wave_cache');
-    localStorage.removeItem('cws_us_debt_cache');
-    localStorage.removeItem('cws_us10y_history_cache');
-    localStorage.removeItem('cws_v17_crypto_buzz_cache');
+    [
+      'cws_v17_price_cache',
+      'cws_v17_news_date',
+      'cws_v17_live_news_cache',
+      'cws_v17_news_fetched_at_zh_v2',
+      'cws_v17_live_news_cache_zh_v2',
+      'cws_v17_macro_live_at',
+      'cws_v17_macro_live_cache',
+      'cws_v17_fx_cache',
+      'cws_v17_derivatives_cache',
+      'cws_v17_derivatives_at',
+      'cws_v17_derivatives_all_cache',
+      'cws_v17_derivatives_all_at',
+      'cws_v17_klines_cache',
+      'cws_v17_klines_cache_v2',
+      'cws_v17_dual_klines_cache',
+      'cws_v17_dual_twap_cache',
+      'cws_v17_wolfy_wave_cache',
+      'cws_us_debt_cache',
+      'cws_us10y_history_cache',
+      'cws_v17_crypto_buzz_cache',
+    ].forEach(safeStorageRemove);
     const fresh = {};
     for (const c of COINS_CONFIG) {
       fresh[c.symbol] = {
@@ -1335,6 +1423,7 @@ export default function App() {
   useEffect(() => {
     runDualInvestWindowCheck();
     const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       const slot = getDailySettlementSlot(Date.now());
       const crossedCycle =
         dualWatchRef.current.lastCycleDate !== slot.cycleDateKey ||
@@ -1346,7 +1435,7 @@ export default function App() {
       if (crossedCycle || enteredPreWindow) {
         runDualInvestWindowCheck();
       }
-    }, 1000);
+    }, 5000);
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
         runDualInvestWindowCheck();
@@ -1477,6 +1566,8 @@ export default function App() {
                       key={tab.id}
                       type="button"
                       aria-current={active ? 'page' : undefined}
+                      onPointerEnter={() => TAB_PREFETCHERS[tab.id]?.().catch?.(() => {})}
+                      onTouchStart={() => TAB_PREFETCHERS[tab.id]?.().catch?.(() => {})}
                       onClick={() => setActiveTab(tab.id)}
                       className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-[13px] font-semibold transition ${active ? 'cws-nav-active-bar' : 'hover:opacity-90'}`}
                       style={
@@ -1848,6 +1939,8 @@ export default function App() {
               key={tab.id}
               type="button"
               aria-current={active ? 'page' : undefined}
+              onPointerEnter={() => TAB_PREFETCHERS[tab.id]?.().catch?.(() => {})}
+              onTouchStart={() => TAB_PREFETCHERS[tab.id]?.().catch?.(() => {})}
               onClick={() => setActiveTab(tab.id)}
               className="relative flex flex-col items-center justify-center gap-0.5 min-h-[52px] py-1.5 rounded-xl text-[11px] font-semibold transition"
               style={{ color: active ? 'var(--accent)' : 'var(--text-muted)' }}

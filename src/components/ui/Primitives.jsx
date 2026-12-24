@@ -1,4 +1,147 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
+
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+export function ModalShell({
+  isOpen,
+  onClose,
+  ariaLabel,
+  maxWidthClass = 'max-w-lg',
+  align = 'center',
+  className = '',
+  children,
+}) {
+  const panelRef = useRef(null);
+  const prevFocusRef = useRef(null);
+
+  useEffect(() => {
+    if (!isOpen || typeof document === 'undefined' || typeof window === 'undefined') return undefined;
+    prevFocusRef.current = document.activeElement;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose?.();
+        return;
+      }
+      if (e.key !== 'Tab' || !panelRef.current) return;
+      const focusables = Array.from(panelRef.current.querySelectorAll(FOCUSABLE_SELECTOR)).filter(
+        (el) => el.offsetParent !== null
+      );
+      if (focusables.length === 0) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (e.shiftKey) {
+        if (document.activeElement === first || !panelRef.current.contains(document.activeElement)) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (document.activeElement === last || !panelRef.current.contains(document.activeElement)) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      document.body.style.overflow = prevOverflow;
+      try {
+        prevFocusRef.current?.focus?.();
+      } catch {
+        // ignore detached node
+      }
+    };
+  }, [isOpen, onClose]);
+
+  if (!isOpen) return null;
+
+  const alignClass = align === 'top' ? 'items-start pt-[10vh]' : 'items-center';
+
+  return (
+    <div
+      className={`fixed inset-0 z-50 flex justify-center bg-slate-950/60 p-3 sm:p-4 backdrop-blur-sm ${alignClass}`}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose?.();
+      }}
+    >
+      <div
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label={ariaLabel}
+        className={`cws-bento w-full ${maxWidthClass} max-h-[92vh] overflow-y-auto shadow-2xl border ${className}`}
+        style={{
+          backgroundColor: 'var(--bg-card)',
+          borderColor: 'var(--border-strong)',
+        }}
+      >
+        {children}
+      </div>
+    </div>
+  );
+}
+
+export function ConfirmDialog({
+  isOpen,
+  title = '確認操作',
+  message = '',
+  confirmLabel = '確定',
+  cancelLabel = '取消',
+  tone = 'accent',
+  onConfirm,
+  onCancel,
+}) {
+  if (!isOpen) return null;
+  const confirmStyle =
+    tone === 'danger'
+      ? { backgroundColor: 'var(--negative)', color: '#ffffff' }
+      : { backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' };
+
+  return (
+    <ModalShell
+      isOpen={isOpen}
+      onClose={onCancel}
+      ariaLabel={title}
+      maxWidthClass="max-w-md"
+      className="p-5 space-y-4"
+    >
+      <div className="space-y-1.5">
+        <h3 className="text-base font-bold" style={{ color: 'var(--text-primary)' }}>
+          {title}
+        </h3>
+        {message && (
+          <p
+            className="text-xs sm:text-sm leading-relaxed whitespace-pre-line break-words"
+            style={{ color: 'var(--text-secondary)' }}
+          >
+            {message}
+          </p>
+        )}
+      </div>
+      <div className="flex items-center justify-end gap-2 pt-2 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+        <button
+          type="button"
+          onClick={onCancel}
+          className="px-4 py-2 min-h-[40px] rounded-xl text-xs font-semibold cws-elevated hover:opacity-90"
+        >
+          {cancelLabel}
+        </button>
+        <button
+          type="button"
+          onClick={onConfirm}
+          className="px-4 py-2 min-h-[40px] rounded-xl text-xs font-bold transition hover:opacity-90"
+          style={confirmStyle}
+        >
+          {confirmLabel}
+        </button>
+      </div>
+    </ModalShell>
+  );
+}
 
 export function SectionHeader({
   icon: Icon,

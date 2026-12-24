@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   Calculator,
@@ -46,11 +46,13 @@ import {
 } from '../utils/dualInvestEngine';
 import { buildDailyAutopilotActions, computeDailyRitualProgress } from '../utils/autopilotEngine';
 import { readDualTwapCache } from '../utils/dualTwap';
-import { readAlphaAccounts } from '../utils/alphaStore';
-import DualInvestmentPanel, { DualInvestCountdownBadge } from './DualInvestmentPanel';
+import { ALPHA_UPDATED_EVENT, readAlphaAccounts } from '../utils/alphaStore';
+import { lazyWithChunkRetry } from '../utils/chunkRetry';
+import DualInvestCountdownBadge from './DualInvestCountdownBadge';
+const DualInvestmentPanel = lazyWithChunkRetry(() => import('./DualInvestmentPanel'));
 import DailyAutopilotBar from './DailyAutopilotBar';
 import DeepWaterOrdersCards from './DeepWaterOrdersCards';
-import { MetricWell } from './ui/Primitives';
+import { ConfirmDialog, MetricWell, ModalShell } from './ui/Primitives';
 
 function maskValue(privacyMode, formatted) {
   return privacyMode ? '•••••' : formatted;
@@ -98,26 +100,36 @@ export default function OverviewTab({
     entryPrice: '',
   });
   const [dcaToast, setDcaToast] = useState('');
+  const [confirmDialog, setConfirmDialog] = useState(null);
   const [section2Mode, setSection2Mode] = useState('orders');
   const [dualStateSnapshot, setDualStateSnapshot] = useState(readDualInvestState);
   const [dualOpenSummary, setDualOpenSummary] = useState(() =>
     getOpenDualInvestSummary(readDualInvestState().records)
   );
+  const [alphaAccountsSnap, setAlphaAccountsSnap] = useState(readAlphaAccounts);
+  const [dualTwapSnap, setDualTwapSnap] = useState(readDualTwapCache);
 
   const portfolioMountedRef = useRef(false);
   const skipNextPortfolioSaveRef = useRef(false);
   const emittingPortfolioSaveRef = useRef(false);
   const dualSectionRef = useRef(null);
   const calcSectionRef = useRef(null);
+  const dcaToastTimerRef = useRef(null);
+
+  const showDcaToast = (msg, ms = 3200) => {
+    if (dcaToastTimerRef.current) clearTimeout(dcaToastTimerRef.current);
+    setDcaToast(msg);
+    dcaToastTimerRef.current = setTimeout(() => {
+      dcaToastTimerRef.current = null;
+      setDcaToast('');
+    }, ms);
+  };
 
   useEffect(() => {
-    if (!isEditPortfolioOpen || typeof window === 'undefined') return;
-    const onKeyDown = (e) => {
-      if (e.key === 'Escape') setIsEditPortfolioOpen(false);
+    return () => {
+      if (dcaToastTimerRef.current) clearTimeout(dcaToastTimerRef.current);
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isEditPortfolioOpen]);
+  }, []);
 
   useEffect(() => {
     if (dualJumpTick > 0) {
@@ -168,19 +180,39 @@ export default function OverviewTab({
       const nextDual = readDualInvestState();
       setDualStateSnapshot(nextDual);
       setDualOpenSummary(getOpenDualInvestSummary(nextDual.records));
+      setAlphaAccountsSnap(readAlphaAccounts());
+      setDualTwapSnap(readDualTwapCache());
     };
     const onDualUpdated = (evt) => {
       const nextDual = evt?.detail?.state || readDualInvestState();
       setDualStateSnapshot(nextDual);
       setDualOpenSummary(getOpenDualInvestSummary(nextDual.records));
+      setDualTwapSnap(readDualTwapCache());
+    };
+    const onAlphaUpdated = () => {
+      setAlphaAccountsSnap(readAlphaAccounts());
+    };
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        setAlphaAccountsSnap(readAlphaAccounts());
+        setDualTwapSnap(readDualTwapCache());
+      }
     };
     window.addEventListener(PORTFOLIO_UPDATED_EVENT, onPortfolioUpdated);
     window.addEventListener(CLOUD_APPLIED_EVENT, onCloudApplied);
     window.addEventListener(DUAL_INVEST_UPDATED_EVENT, onDualUpdated);
+    window.addEventListener(ALPHA_UPDATED_EVENT, onAlphaUpdated);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
     return () => {
       window.removeEventListener(PORTFOLIO_UPDATED_EVENT, onPortfolioUpdated);
       window.removeEventListener(CLOUD_APPLIED_EVENT, onCloudApplied);
       window.removeEventListener(DUAL_INVEST_UPDATED_EVENT, onDualUpdated);
+      window.removeEventListener(ALPHA_UPDATED_EVENT, onAlphaUpdated);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
     };
   }, []);
 
@@ -209,68 +241,77 @@ export default function OverviewTab({
   const handleRealFill = (order) => {
     if (order.isRealFilled) return;
     const exchangeLabel = order.exchange === 'okx' ? 'OKX' : '幣安';
-    if (
-      !window.confirm(
-        `確定將「${order.label}」設為實盤已成交入帳嗎？\n將會從 ${exchangeLabel} 可用現金扣除 $${order.limitCost.toFixed(2)} U，並把 ${order.qty} ${order.symbol}（限價 $${order.limitPrice.toLocaleString('en-US')}）加權計入真實底倉（支援隨時無損撤銷）。`
-      )
-    ) {
-      return;
-    }
-    const dateKey = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Taipei' });
-    setPortfolio((prev) => applyDeepWaterOrderFill(prev, order, dateKey).portfolio);
+    const costLabel = privacyMode ? '•••••' : `$${order.limitCost.toFixed(2)} U`;
+    const qtyLabel = privacyMode ? '•••••' : `${order.qty}`;
+    const priceLabel = privacyMode ? '•••••' : `$${order.limitPrice.toLocaleString('en-US')}`;
+    setConfirmDialog({
+      title: '確認深水限價單實盤成交',
+      message: `確定將「${order.label}」設為實盤已成交入帳嗎？\n將會從 ${exchangeLabel} 可用現金扣除 ${costLabel}，並把 ${qtyLabel} ${order.symbol}（限價 ${priceLabel}）加權計入真實底倉（支援隨時無損撤銷）。`,
+      confirmLabel: '確認入帳',
+      tone: 'accent',
+      onConfirm: () => {
+        const dateKey = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Taipei' });
+        setPortfolio((prev) => applyDeepWaterOrderFill(prev, order, dateKey).portfolio);
+      },
+    });
   };
 
   const handleUndoRealFill = (order) => {
     const snap = order.realFill;
     if (!snap) return;
-    if (!window.confirm(`確定撤銷「${order.label}」的實盤入帳紀錄，並無損還原成交前的持倉顆數、均價與可用現金嗎？`)) {
-      return;
-    }
-    const todayStr = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Taipei' }).replace(/-/g, '/');
-    setPortfolio((prev) => {
-      const ex = snap.exchange === 'okx' ? 'okx' : 'binance';
-      const cashField = ex === 'okx' ? 'okxAvailableUsdt' : 'binanceAvailableUsdt';
-      const prevPos = prev.positions[order.symbol] || { held: 0, avgPrice: 0, target: null, note: '' };
-      const hasExactSnap = Number.isFinite(Number(snap.prevHeld)) && Number.isFinite(Number(snap.prevAvgPrice));
-      let restoredHeld;
-      let restoredAvg;
-      if (hasExactSnap) {
-        restoredHeld = Number(snap.prevHeld);
-        restoredAvg = Number(snap.prevAvgPrice);
-      } else {
-        restoredHeld = Math.max(0, Number((prevPos.held - Number(snap.qty || order.qty)).toFixed(8)));
-        const remCost = Math.max(0, prevPos.held * prevPos.avgPrice - Number(snap.cost || order.limitCost));
-        restoredAvg = restoredHeld > 0 ? Number((remCost / restoredHeld).toFixed(4)) : 0;
-      }
-      const restoredCash = Number.isFinite(Number(snap.deductedCash))
-        ? Number((Number(prev[cashField] || 0) + Number(snap.deductedCash)).toFixed(2))
-        : Number((Number(prev[cashField] || 0) + Number(snap.cost || order.limitCost)).toFixed(2));
+    setConfirmDialog({
+      title: '撤銷實盤入帳紀錄',
+      message: `確定撤銷「${order.label}」的實盤入帳紀錄，並無損還原成交前的持倉顆數、均價與可用現金嗎？`,
+      confirmLabel: '確定撤銷',
+      tone: 'danger',
+      onConfirm: () => {
+        const todayStr = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Taipei' }).replace(/-/g, '/');
+        setPortfolio((prev) => {
+          const ex = snap.exchange === 'okx' ? 'okx' : 'binance';
+          const cashField = ex === 'okx' ? 'okxAvailableUsdt' : 'binanceAvailableUsdt';
+          const prevPos = prev.positions[order.symbol] || { held: 0, avgPrice: 0, target: null, note: '' };
+          const hasExactSnap = Number.isFinite(Number(snap.prevHeld)) && Number.isFinite(Number(snap.prevAvgPrice));
+          let restoredHeld;
+          let restoredAvg;
+          if (hasExactSnap) {
+            restoredHeld = Number(snap.prevHeld);
+            restoredAvg = Number(snap.prevAvgPrice);
+          } else {
+            restoredHeld = Math.max(0, Number((prevPos.held - Number(snap.qty || order.qty)).toFixed(8)));
+            const remCost = Math.max(0, prevPos.held * prevPos.avgPrice - Number(snap.cost || order.limitCost));
+            restoredAvg = restoredHeld > 0 ? Number((remCost / restoredHeld).toFixed(4)) : 0;
+          }
+          const restoredCash = Number.isFinite(Number(snap.deductedCash))
+            ? Number((Number(prev[cashField] || 0) + Number(snap.deductedCash)).toFixed(2))
+            : Number((Number(prev[cashField] || 0) + Number(snap.cost || order.limitCost)).toFixed(2));
 
-      const nextFilled = { ...(prev.realFilledOrderIds || {}) };
-      delete nextFilled[order.id];
+          const nextFilled = { ...(prev.realFilledOrderIds || {}) };
+          delete nextFilled[order.id];
 
-      return {
-        ...prev,
-        asOf: todayStr,
-        [cashField]: restoredCash,
-        positions: {
-          ...prev.positions,
-          [order.symbol]: {
-            ...prevPos,
-            held: restoredHeld,
-            avgPrice: restoredAvg,
-          },
-        },
-        realFilledOrderIds: nextFilled,
-        tradeHistory: (Array.isArray(prev.tradeHistory) ? prev.tradeHistory : []).filter(
-          (t) =>
-            !(
-              t &&
-              (t.orderId === order.id ||
-                (t.type === 'order-fill' && String(t.id || '').startsWith(`fill-${order.id}-`)))
-            )
-        ),
-      };
+          return {
+            ...prev,
+            asOf: todayStr,
+            [cashField]: restoredCash,
+            positions: {
+              ...prev.positions,
+              [order.symbol]: {
+                ...prevPos,
+                held: restoredHeld,
+                avgPrice: restoredAvg,
+              },
+            },
+            realFilledOrderIds: nextFilled,
+            tradeHistory: (Array.isArray(prev.tradeHistory) ? prev.tradeHistory : []).filter(
+              (t) =>
+                !(
+                  t &&
+                  (t.orderId === order.id ||
+                    (t.type === 'order-fill' && String(t.id || '').startsWith(`fill-${order.id}-`)))
+                )
+            ),
+          };
+        });
+      },
     });
   };
 
@@ -299,23 +340,37 @@ export default function OverviewTab({
 
   const handleDeleteOrder = (order) => {
     if (order.isRealFilled) {
-      window.alert('此單已實盤入帳，請先點「撤銷」還原倉位後再刪除。');
+      showDcaToast('此單已實盤入帳，請先點「撤銷」還原倉位後再刪除。', 3500);
       return;
     }
-    if (!window.confirm(`確定刪除掛單「${order.label}」嗎？`)) return;
-    setPortfolio((prev) => ({
-      ...prev,
-      deepWaterOrders: (prev.deepWaterOrders || []).filter((o) => o.id !== order.id),
-    }));
+    setConfirmDialog({
+      title: '刪除深水限價單',
+      message: `確定刪除掛單「${order.label}」嗎？`,
+      confirmLabel: '確定刪除',
+      tone: 'danger',
+      onConfirm: () => {
+        setPortfolio((prev) => ({
+          ...prev,
+          deepWaterOrders: (prev.deepWaterOrders || []).filter((o) => o.id !== order.id),
+        }));
+      },
+    });
   };
 
   const handleResetOrders = () => {
     const defOrders = createDefaultDeepWaterOrders();
-    if (!window.confirm(`確定將掛單列表還原為預設 ${defOrders.length} 筆深水限價單嗎？`)) return;
-    setPortfolio((prev) => ({
-      ...prev,
-      deepWaterOrders: defOrders,
-    }));
+    setConfirmDialog({
+      title: '還原預設掛單',
+      message: `確定將掛單列表還原為預設 ${defOrders.length} 筆深水限價單嗎？`,
+      confirmLabel: '確定還原',
+      tone: 'danger',
+      onConfirm: () => {
+        setPortfolio((prev) => ({
+          ...prev,
+          deepWaterOrders: defOrders,
+        }));
+      },
+    });
   };
 
   const dailyDcaPreview = useMemo(
@@ -335,26 +390,36 @@ export default function OverviewTab({
   const handleExecuteDailyDca = (skipConfirm = false) => {
     const preview = buildDailyDcaPreview(portfolio, prices);
     if (!preview.executable) {
-      window.alert(
+      showDcaToast(
         preview.gapAwareMode && preview.pausedExchanges.length > 0
           ? '缺口動態模式：目標顆數已補齊（已停扣保留 USDT 乾粉）。'
-          : '目前沒有可執行的定投分配（請確認可用現金與定投權重皆大於 0）。'
+          : '目前沒有可執行的定投分配（請確認可用現金與定投權重皆大於 0）。',
+        3600
       );
       return;
     }
 
-    if (
-      !skipConfirm &&
-      !window.confirm(`確定依目前即時報價執行今日雙線定投並寫入實盤持倉嗎？\n\n${preview.lines.join('\n')}`)
-    ) {
+    const doCommit = () => {
+      const dateKey = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Taipei' });
+      setPortfolio((prev) => executeDailyDca(prev, prices, dateKey).portfolio);
+      showDcaToast('已完成今日雙線定投實盤入帳！', 3200);
+    };
+
+    if (skipConfirm) {
+      doCommit();
       return;
     }
 
-    const dateKey = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Taipei' });
-    setPortfolio((prev) => executeDailyDca(prev, prices, dateKey).portfolio);
-
-    setDcaToast('已完成今日雙線定投實盤入帳！');
-    setTimeout(() => setDcaToast(''), 3200);
+    const detailLines = privacyMode
+      ? '（隱私模式已遮罩金額與顆數）'
+      : preview.lines.join('\n');
+    setConfirmDialog({
+      title: '執行今日雙線定投',
+      message: `確定依目前即時報價執行今日雙線定投並寫入實盤持倉嗎？\n\n${detailLines}`,
+      confirmLabel: '確認執行',
+      tone: 'accent',
+      onConfirm: doCommit,
+    });
   };
 
   const latestDcaEntry = useMemo(
@@ -365,13 +430,17 @@ export default function OverviewTab({
   const handleUndoLatestDca = () => {
     if (!latestDcaEntry) return;
     const confirmLabel = privacyMode ? '最近一筆雙線定投' : latestDcaEntry.note;
-    if (!window.confirm(`確定撤銷${confirmLabel}，並還原各幣顆數與雙帳戶現金嗎？`)) {
-      return;
-    }
-    const dateKey = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Taipei' });
-    setPortfolio((prev) => undoLatestDcaRecord(prev, latestDcaEntry, dateKey).portfolio);
-    setDcaToast('已無損撤銷最近一筆定投紀錄');
-    setTimeout(() => setDcaToast(''), 3000);
+    setConfirmDialog({
+      title: '撤銷最近一筆定投',
+      message: `確定撤銷${confirmLabel}，並還原各幣顆數與雙帳戶現金嗎？`,
+      confirmLabel: '確定撤銷',
+      tone: 'danger',
+      onConfirm: () => {
+        const dateKey = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Taipei' });
+        setPortfolio((prev) => undoLatestDcaRecord(prev, latestDcaEntry, dateKey).portfolio);
+        showDcaToast('已無損撤銷最近一筆定投紀錄', 3000);
+      },
+    });
   };
 
   const openEditPortfolioModal = () => {
@@ -431,16 +500,21 @@ export default function OverviewTab({
   };
 
   const handleResetPortfolio = () => {
-    if (!window.confirm('確定要還原所有持倉、可用現金、掛單與實盤入帳紀錄回快照預設值嗎？')) {
-      return;
-    }
-    const defaults = resetPortfolioState();
-    skipNextPortfolioSaveRef.current = true;
-    setPortfolio(defaults);
-    if (!isApplyingRemote()) {
-      notifyLocalDataChanged();
-    }
-    setIsEditPortfolioOpen(false);
+    setConfirmDialog({
+      title: '還原快照預設值',
+      message: '確定要還原所有持倉、可用現金、掛單與實盤入帳紀錄回快照預設值嗎？',
+      confirmLabel: '確定還原',
+      tone: 'danger',
+      onConfirm: () => {
+        const defaults = resetPortfolioState();
+        skipNextPortfolioSaveRef.current = true;
+        setPortfolio(defaults);
+        if (!isApplyingRemote()) {
+          notifyLocalDataChanged();
+        }
+        setIsEditPortfolioOpen(false);
+      },
+    });
   };
 
   const autopilotActions = useMemo(() => {
@@ -453,23 +527,23 @@ export default function OverviewTab({
       radarEvents,
       alphaUnreadCount: unreadIds.length,
       alphaLatestTitle: alphaItems[0]?.title || '',
-      alphaAccounts: readAlphaAccounts(),
-      twapMap: readDualTwapCache(),
+      alphaAccounts: alphaAccountsSnap,
+      twapMap: dualTwapSnap,
       nowMs: Date.now(),
       privacyMode,
     });
-  }, [portfolio, dualStateSnapshot, prices, radarEvents, alphaAnnState, privacyMode]);
+  }, [portfolio, dualStateSnapshot, prices, radarEvents, alphaAnnState, alphaAccountsSnap, dualTwapSnap, privacyMode]);
 
   const ritualProgress = useMemo(
     () =>
       computeDailyRitualProgress({
         portfolio,
         dualState: dualStateSnapshot,
-        alphaAccounts: readAlphaAccounts(),
+        alphaAccounts: alphaAccountsSnap,
         radarEvents,
         nowMs: Date.now(),
       }),
-    [portfolio, dualStateSnapshot, radarEvents, alphaAnnState]
+    [portfolio, dualStateSnapshot, radarEvents, alphaAccountsSnap]
   );
 
   const handleExecuteAutopilotAction = (action) => {
@@ -1259,19 +1333,27 @@ export default function OverviewTab({
         </div>
 
         {section2Mode === 'dual' ? (
-          <DualInvestmentPanel
-            prices={prices}
-            portfolio={portfolio}
-            onApplyPortfolioUpdate={setPortfolio}
-            pendingOrdersSummary={orderCalculations.pendingOrdersSummary}
-            excessAfterBinanceOrders={orderCalculations.excessAfterAllOrders}
-            privacyMode={privacyMode}
-            currencyPrefs={currencyPrefs}
-            radarEvents={radarEvents}
-            dualInvestBanner={dualInvestBanner}
-            onDismissDualBanner={onDismissDualBanner}
-            onShowDualBanner={onShowDualBanner}
-          />
+          <Suspense
+            fallback={
+              <div className="cws-card p-6 text-xs text-center" style={{ color: 'var(--text-muted)' }}>
+                載入雙幣引擎中...
+              </div>
+            }
+          >
+            <DualInvestmentPanel
+              prices={prices}
+              portfolio={portfolio}
+              onApplyPortfolioUpdate={setPortfolio}
+              pendingOrdersSummary={orderCalculations.pendingOrdersSummary}
+              excessAfterBinanceOrders={orderCalculations.excessAfterAllOrders}
+              privacyMode={privacyMode}
+              currencyPrefs={currencyPrefs}
+              radarEvents={radarEvents}
+              dualInvestBanner={dualInvestBanner}
+              onDismissDualBanner={onDismissDualBanner}
+              onShowDualBanner={onShowDualBanner}
+            />
+          </Suspense>
         ) : (
           <>
             {showAddOrder && (
@@ -1540,19 +1622,14 @@ export default function OverviewTab({
 
       {/* Portfolio & DCA Weights Edit Modal */}
       {isEditPortfolioOpen && portfolioDraft && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3 sm:p-4 backdrop-blur-sm"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setIsEditPortfolioOpen(false);
-          }}
+        <ModalShell
+          isOpen={isEditPortfolioOpen}
+          onClose={() => setIsEditPortfolioOpen(false)}
+          ariaLabel="編輯持倉與定投配比"
+          maxWidthClass="max-w-2xl"
+          className="p-5"
         >
-          <form
-            role="dialog"
-            aria-modal="true"
-            aria-label="編輯持倉與定投配比"
-            onSubmit={saveEditPortfolioModal}
-            className="cws-bento w-full max-w-2xl max-h-[92vh] overflow-y-auto p-5 space-y-4 shadow-2xl"
-          >
+          <form onSubmit={saveEditPortfolioModal} className="space-y-4">
             <div className="flex items-center justify-between pb-2 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
               <h3 className="text-base font-bold flex items-center gap-2">
                 <Wallet className="w-4 h-4" style={{ color: 'var(--accent)' }} />
@@ -1562,7 +1639,7 @@ export default function OverviewTab({
                 type="button"
                 onClick={() => setIsEditPortfolioOpen(false)}
                 aria-label="關閉編輯持倉視窗"
-                className="p-1 rounded hover:opacity-75"
+                className="p-2 min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg hover:opacity-75"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1631,7 +1708,92 @@ export default function OverviewTab({
               </div>
             </div>
 
-            <div className="overflow-x-auto">
+            {/* Mobile per-coin full-width inputs */}
+            <div className="md:hidden space-y-2.5 text-xs">
+              {['BTC', 'ETH', 'ADA', 'ONDO', 'HBAR', 'LINK'].map((sym) => {
+                const pos = portfolioDraft.positions?.[sym] || { held: '0', avgPrice: '0', target: null };
+                return (
+                  <div key={sym} className="cws-card rounded-xl p-3 space-y-2">
+                    <div className="font-bold text-sm">{sym}</div>
+                    <div className="space-y-2">
+                      <label className="block space-y-1">
+                        <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>持有顆數</span>
+                        <input
+                          type={privacyMode ? 'password' : 'number'}
+                          step="any"
+                          min="0"
+                          value={pos.held}
+                          onChange={(e) =>
+                            setPortfolioDraft((d) => {
+                              const curPos = d.positions?.[sym] || { held: '0', avgPrice: '0', target: null };
+                              return {
+                                ...d,
+                                positions: {
+                                  ...d.positions,
+                                  [sym]: { ...curPos, held: e.target.value },
+                                },
+                              };
+                            })
+                          }
+                          className="cws-input rounded-lg px-3 py-2 min-h-[40px] w-full text-right font-num"
+                        />
+                      </label>
+                      <label className="block space-y-1">
+                        <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>持倉均價 (U)</span>
+                        <input
+                          type={privacyMode ? 'password' : 'number'}
+                          step="any"
+                          min="0"
+                          value={pos.avgPrice}
+                          onChange={(e) =>
+                            setPortfolioDraft((d) => {
+                              const curPos = d.positions?.[sym] || { held: '0', avgPrice: '0', target: null };
+                              return {
+                                ...d,
+                                positions: {
+                                  ...d.positions,
+                                  [sym]: { ...curPos, avgPrice: e.target.value },
+                                },
+                              };
+                            })
+                          }
+                          className="cws-input rounded-lg px-3 py-2 min-h-[40px] w-full text-right font-num"
+                        />
+                      </label>
+                      <label className="block space-y-1">
+                        <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>目標顆數 (選填)</span>
+                        <input
+                          type={privacyMode ? 'password' : 'number'}
+                          step="any"
+                          min="0"
+                          value={pos.target ?? ''}
+                          placeholder="無"
+                          onChange={(e) =>
+                            setPortfolioDraft((d) => {
+                              const curPos = d.positions?.[sym] || { held: '0', avgPrice: '0', target: null };
+                              return {
+                                ...d,
+                                positions: {
+                                  ...d.positions,
+                                  [sym]: {
+                                    ...curPos,
+                                    target: e.target.value === '' ? null : e.target.value,
+                                  },
+                                },
+                              };
+                            })
+                          }
+                          className="cws-input rounded-lg px-3 py-2 min-h-[40px] w-full text-right font-num"
+                        />
+                      </label>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Desktop 4-col table */}
+            <div className="hidden md:block overflow-x-auto">
               <table className="w-full text-xs border-collapse">
                 <thead>
                   <tr className="border-b" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
@@ -1796,8 +1958,22 @@ export default function OverviewTab({
               </div>
             </div>
           </form>
-        </div>
+        </ModalShell>
       )}
+
+      <ConfirmDialog
+        isOpen={Boolean(confirmDialog)}
+        title={confirmDialog?.title}
+        message={confirmDialog?.message}
+        confirmLabel={confirmDialog?.confirmLabel}
+        tone={confirmDialog?.tone}
+        onCancel={() => setConfirmDialog(null)}
+        onConfirm={() => {
+          const fn = confirmDialog?.onConfirm;
+          setConfirmDialog(null);
+          fn?.();
+        }}
+      />
     </div>
   );
 }

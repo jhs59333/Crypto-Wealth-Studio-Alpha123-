@@ -1675,7 +1675,7 @@ export default function AlphaLedgerTab({
         </button>
 
         {matrixOpen && (
-          <div className="overflow-x-auto space-y-2.5">
+          <div className="space-y-2.5">
             {allAccountMatrix.rows.some((r) => !r.todayDone && r.latestRec) && (
               <div className="flex flex-wrap items-center justify-between gap-2 cws-card rounded-xl px-3 py-2 text-xs">
                 <span style={{ color: 'var(--text-secondary)' }}>
@@ -1684,7 +1684,7 @@ export default function AlphaLedgerTab({
                 <button
                   type="button"
                   onClick={handleBatchCarryForwardCheckin}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-bold transition hover:opacity-90"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-xl font-bold transition hover:opacity-90"
                   style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
                 >
                   <Zap className="w-3.5 h-3.5" />
@@ -1697,6 +1697,167 @@ export default function AlphaLedgerTab({
                 ✓ {batchCheckinNotice}
               </div>
             )}
+
+            {/* Mobile account matrix cards */}
+            <div className="md:hidden space-y-2.5">
+              {allAccountMatrix.rows.map((r) => {
+                const isActive = r.id === activeAccount.id;
+                const reachTarget = r.rolling3dMax >= targetThreshold;
+                return (
+                  <div
+                    key={r.id}
+                    className="cws-card rounded-xl p-3 space-y-2 text-xs border"
+                    style={
+                      isActive
+                        ? { backgroundColor: 'var(--accent-soft)', borderColor: 'var(--accent)' }
+                        : { borderColor: 'var(--border-subtle)' }
+                    }
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setActiveAccId(r.id)}
+                        className="font-bold text-sm text-left flex items-center gap-1.5 min-h-[32px]"
+                      >
+                        <span>{r.name}</span>
+                        {isActive && <span className="text-[10px]" style={{ color: 'var(--accent)' }}>●</span>}
+                      </button>
+                      {r.todayDone ? (
+                        <span className="text-[11px] px-2 py-0.5 rounded-full font-semibold cws-badge-pos">
+                          今日已刷
+                        </span>
+                      ) : (
+                        <span className="text-[11px] px-2 py-0.5 rounded-full font-semibold cws-badge-warn">
+                          待刷
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2 font-num text-[11px]">
+                      <div>
+                        <div style={{ color: 'var(--text-muted)' }}>15日淨分</div>
+                        <div className="font-bold" style={{ color: 'var(--accent)' }}>{r.rolling15Net} 分</div>
+                      </div>
+                      <div>
+                        <div style={{ color: 'var(--text-muted)' }}>3日可達</div>
+                        <div className="font-semibold" style={{ color: reachTarget ? 'var(--positive)' : 'var(--text-secondary)' }}>
+                          {r.rolling3dMax} 分 {reachTarget ? '✓' : ''}
+                        </div>
+                      </div>
+                      <div>
+                        <div style={{ color: 'var(--text-muted)' }}>T-14 過期</div>
+                        <div
+                          style={{
+                            color:
+                              r.expiringTomorrow > 0
+                                ? 'var(--warning)'
+                                : r.expiringTomorrow < 0
+                                ? 'var(--positive)'
+                                : 'var(--text-muted)',
+                          }}
+                        >
+                          {r.expiringTomorrow > 0
+                            ? `-${r.expiringTomorrow} 分`
+                            : r.expiringTomorrow < 0
+                            ? `+${Math.abs(r.expiringTomorrow)} 分`
+                            : '0'}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 font-num text-[11px] pt-1 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+                      <div>
+                        <span style={{ color: 'var(--text-muted)' }}>{selectedMonth} 淨利：</span>
+                        <span className="font-semibold" style={{ color: r.monthNetProfit >= 0 ? 'var(--positive)' : 'var(--negative)' }}>
+                          {maskMoney(r.monthNetProfit, { signed: true })}
+                        </span>
+                      </div>
+                      <div className="text-right">
+                        <span style={{ color: 'var(--text-muted)' }}>總淨利：</span>
+                        <span className="font-bold" style={{ color: r.allTimeNetProfit >= 0 ? 'var(--positive)' : 'var(--negative)' }}>
+                          {maskMoney(r.allTimeNetProfit, { signed: true })}
+                        </span>
+                      </div>
+                    </div>
+
+                    {!r.todayDone && (
+                      <div className="pt-1">
+                        {quickCheckin?.accId === r.id ? (
+                          <form
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              updateEntry(
+                                todayKey,
+                                {
+                                  actualVolume: Number(quickCheckin.actualVolume) || 0,
+                                  multiplier: Number(quickCheckin.multiplier) || 4,
+                                  balancePts: Number(quickCheckin.balancePts) || 0,
+                                  wearCost: Number(quickCheckin.wearCost) || 0,
+                                },
+                                r.id
+                              );
+                              setQuickCheckin(null);
+                            }}
+                            className="flex flex-wrap items-center gap-2"
+                          >
+                            <span className="font-num text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                              {mask(`$${Number(quickCheckin.actualVolume).toLocaleString('en-US')}×${quickCheckin.multiplier}x`)} 磨損
+                            </span>
+                            <input
+                              type={privacyMode ? 'password' : 'number'}
+                              step="any"
+                              min="0"
+                              autoFocus
+                              value={quickCheckin.wearCost}
+                              onChange={(e) =>
+                                setQuickCheckin((q) => ({ ...q, wearCost: e.target.value }))
+                              }
+                              className="cws-input rounded-lg px-2.5 py-2 min-h-[40px] w-24 text-right font-num"
+                            />
+                            <button
+                              type="submit"
+                              className="px-3 py-2 min-h-[40px] rounded-lg font-bold"
+                              style={{ backgroundColor: 'var(--positive)', color: '#032014' }}
+                            >
+                              儲存
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setQuickCheckin(null)}
+                              className="px-3 py-2 min-h-[40px] rounded-lg cws-elevated"
+                            >
+                              取消
+                            </button>
+                          </form>
+                        ) : (
+                          r.latestRec && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setQuickCheckin({
+                                  accId: r.id,
+                                  actualVolume: r.latestRec.entry.actualVolume,
+                                  multiplier: r.latestRec.entry.multiplier || 4,
+                                  balancePts: r.latestRec.entry.balancePts ?? 2,
+                                  wearCost: String(r.latestRec.entry.wearCost ?? 3.4),
+                                })
+                              }
+                              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[40px] rounded-xl font-semibold cws-elevated"
+                              style={{ color: 'var(--accent)' }}
+                            >
+                              <Zap className="w-3.5 h-3.5" /> 沿用昨日配置打卡
+                            </button>
+                          )
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Desktop 9-col table */}
+            <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-xs border-collapse">
               <thead>
                 <tr className="border-b" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
@@ -1885,6 +2046,7 @@ export default function AlphaLedgerTab({
                 </tfoot>
               )}
             </table>
+            </div>
           </div>
         )}
       </div>
@@ -2546,7 +2708,7 @@ export default function AlphaLedgerTab({
                   setModalDay(null);
                   setClaimContextNote('');
                 }}
-                className="p-1 rounded hover:opacity-75"
+                className="p-2 min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg hover:opacity-75"
               >
                 <X className="w-4 h-4" />
               </button>

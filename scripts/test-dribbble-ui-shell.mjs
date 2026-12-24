@@ -599,3 +599,170 @@ test('6. PR audit fixes: AlphaLedgerTab throwing-storage resilience, CloudSyncMo
     await vite.close();
   }
 });
+
+test('7. Performance & Mobile UX: lazy DualPanel, conditional Market sub-tabs, mobile ⌘K, ModalShell/ConfirmDialog & mobile cards', async () => {
+  const overviewSrc = fs.readFileSync(path.resolve('src/components/OverviewTab.jsx'), 'utf8');
+  assert.equal(
+    overviewSrc.includes('import DualInvestmentPanel'),
+    false,
+    'OverviewTab must NOT statically import DualInvestmentPanel'
+  );
+  assert.ok(
+    overviewSrc.includes('DualInvestCountdownBadge'),
+    'OverviewTab should import standalone DualInvestCountdownBadge'
+  );
+  assert.ok(
+    overviewSrc.includes('lazyWithChunkRetry'),
+    'OverviewTab should load DualInvestmentPanel via lazyWithChunkRetry'
+  );
+
+  const marketSrc = fs.readFileSync(path.resolve('src/components/MarketStructureTab.jsx'), 'utf8');
+  assert.ok(
+    marketSrc.includes('lazyWithChunkRetry'),
+    'MarketStructureTab should use lazyWithChunkRetry for WolfyWaveTab'
+  );
+  assert.equal(
+    marketSrc.includes("activeSubTab === 'funding' ? 'space-y-5' : 'hidden'"),
+    false,
+    'MarketStructureTab should conditionally mount PerpetualFundingRadar instead of CSS hidden'
+  );
+  assert.equal(
+    marketSrc.includes("activeSubTab === 'macro' ? 'space-y-5' : 'hidden'"),
+    false,
+    'MarketStructureTab should conditionally mount UsDebtChart macro view instead of CSS hidden'
+  );
+
+  const wealthSrc = fs.readFileSync(path.resolve('src/components/WealthLedgerTab.jsx'), 'utf8');
+  assert.ok(
+    wealthSrc.includes('lazyWithChunkRetry'),
+    'WealthLedgerTab should load CsvReconcileModal via lazyWithChunkRetry'
+  );
+
+  const headerSrc = fs.readFileSync(path.resolve('src/components/HeaderAndRadar.jsx'), 'utf8');
+  assert.ok(
+    headerSrc.includes('MacroCountdownChip'),
+    'HeaderAndRadar should isolate its 1s countdown inside MacroCountdownChip'
+  );
+  const headerBody = headerSrc.split('export default function HeaderAndRadar')[1] || '';
+  assert.equal(
+    headerBody.includes('setInterval(() => setNowMs(Date.now()), 1000)'),
+    false,
+    'HeaderAndRadar should not keep a top-level 1s nowMs interval'
+  );
+
+  const vite = await createViteServer({
+    server: { middlewareMode: true },
+    appType: 'custom',
+    logLevel: 'silent',
+  });
+  const prevStorage = globalThis.localStorage;
+  const mem = createMemStorage();
+  mem.setItem('cws_v17_portfolio_state', JSON.stringify(createDefaultPortfolioState()));
+  globalThis.localStorage = mem;
+
+  const prices = buildSamplePrices();
+  const currencyPrefs = { currency: 'USD', usdTwdRate: 32.5, autoRate: true };
+
+  try {
+    const [primMod, headerMod, alphaMod, overviewMod] = await Promise.all([
+      vite.ssrLoadModule('/src/components/ui/Primitives.jsx'),
+      vite.ssrLoadModule('/src/components/HeaderAndRadar.jsx'),
+      vite.ssrLoadModule('/src/components/AlphaLedgerTab.jsx'),
+      vite.ssrLoadModule('/src/components/OverviewTab.jsx'),
+    ]);
+
+    // A) ModalShell & ConfirmDialog SSR
+    const modalHtml = renderToStaticMarkup(
+      React.createElement(
+        primMod.ModalShell,
+        { isOpen: true, onClose: () => {}, ariaLabel: '測試彈窗' },
+        React.createElement('p', null, '彈窗內容')
+      )
+    );
+    assert.ok(modalHtml.includes('role="dialog"'));
+    assert.ok(modalHtml.includes('aria-modal="true"'));
+    assert.ok(modalHtml.includes('aria-label="測試彈窗"'));
+    assert.ok(modalHtml.includes('彈窗內容'));
+    assert.equal(modalHtml.includes('NaN'), false);
+
+    const confirmHtml = renderToStaticMarkup(
+      React.createElement(primMod.ConfirmDialog, {
+        isOpen: true,
+        title: '確認執行定投',
+        message: '隱私模式已遮罩金額與顆數',
+        onConfirm: () => {},
+        onCancel: () => {},
+      })
+    );
+    assert.ok(confirmHtml.includes('role="dialog"'));
+    assert.ok(confirmHtml.includes('aria-modal="true"'));
+    assert.ok(confirmHtml.includes('確認執行定投'));
+    assert.ok(confirmHtml.includes('隱私模式已遮罩金額與顆數'));
+    assert.equal(confirmHtml.includes('NaN'), false);
+
+    // B) HeaderAndRadar mobile command palette button
+    const headerHtml = renderToStaticMarkup(
+      React.createElement(headerMod.default, {
+        prices,
+        privacyMode: false,
+        currencyPrefs,
+        tabs: [{ id: 'overview', label: '總覽' }],
+        activeTab: 'overview',
+        onOpenCommandPalette: () => {},
+      })
+    );
+    assert.ok(headerHtml.includes('sm:hidden'), 'HeaderAndRadar missing mobile-only command button');
+    assert.ok(headerHtml.includes('aria-label="開啟快速指令面板"'));
+    assert.equal(headerHtml.includes('NaN'), false);
+
+    // C) AlphaLedgerTab mobile multi-account cards (seed 2 accounts so matrix defaults open)
+    const twoAccMem = createMemStorage();
+    twoAccMem.setItem(
+      'cws_v17_alpha_accounts',
+      JSON.stringify([
+        { id: 'acc-1', name: '主帳號', defaultBalancePts: 2, entries: {} },
+        { id: 'acc-2', name: '副帳號', defaultBalancePts: 2, entries: {} },
+      ])
+    );
+    globalThis.localStorage = twoAccMem;
+    const alphaHtml = renderToStaticMarkup(
+      React.createElement(alphaMod.default, {
+        privacyMode: true,
+        currencyPrefs,
+      })
+    );
+    globalThis.localStorage = mem;
+    assert.ok(alphaHtml.includes('md:hidden'), 'AlphaLedgerTab missing mobile account matrix cards');
+    assert.ok(alphaHtml.includes('•••••'));
+    assert.equal(alphaHtml.includes('NaN'), false);
+
+    // D) OverviewTab normal & privacy SSR clean
+    const overviewNormal = renderToStaticMarkup(
+      React.createElement(overviewMod.default, {
+        prices,
+        privacyMode: false,
+        currencyPrefs,
+        onJumpToDual: () => {},
+      })
+    );
+    assert.equal(overviewNormal.includes('NaN'), false);
+
+    const overviewPriv = renderToStaticMarkup(
+      React.createElement(overviewMod.default, {
+        prices,
+        privacyMode: true,
+        currencyPrefs,
+        onJumpToDual: () => {},
+      })
+    );
+    assert.ok(overviewPriv.includes('•••••'));
+    assert.equal(overviewPriv.includes('NaN'), false);
+  } finally {
+    if (prevStorage === undefined) {
+      delete globalThis.localStorage;
+    } else {
+      globalThis.localStorage = prevStorage;
+    }
+    await vite.close();
+  }
+});

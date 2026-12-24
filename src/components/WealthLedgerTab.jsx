@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   ArrowDownRight,
@@ -42,7 +42,8 @@ import {
   summarizeAlphaLedger,
 } from '../utils/alphaStore';
 import { computeGapAdjustedDcaWeights } from '../utils/rebalanceDcaHelper';
-import CsvReconcileModal from './CsvReconcileModal';
+import { lazyWithChunkRetry } from '../utils/chunkRetry';
+const CsvReconcileModal = lazyWithChunkRetry(() => import('./CsvReconcileModal'));
 import WealthLedgerCards from './WealthLedgerCards';
 
 const DEFAULT_TARGET_ALLOCATION = {
@@ -2823,13 +2824,15 @@ export default function WealthLedgerTab({
       </div>
 
       {csvModalOpen && (
-        <CsvReconcileModal
-          onClose={() => setCsvModalOpen(false)}
-          portfolio={portfolio}
-          onCommitPortfolio={commitPortfolio}
-          privacyMode={privacyMode}
-          currencyPrefs={currencyPrefs}
-        />
+        <Suspense fallback={null}>
+          <CsvReconcileModal
+            onClose={() => setCsvModalOpen(false)}
+            portfolio={portfolio}
+            onCommitPortfolio={commitPortfolio}
+            privacyMode={privacyMode}
+            currencyPrefs={currencyPrefs}
+          />
+        </Suspense>
       )}
     </div>
   );
