@@ -222,6 +222,24 @@ function UtcResetCountdown() {
   return <strong style={{ color: 'var(--accent)' }}>{formatUtcResetCountdown(tickNow)}</strong>;
 }
 
+function safeAlphaStorageGet(key) {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function safeAlphaStorageSet(key, value) {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(key, value);
+  } catch {
+    // ignore storage quota / privacy mode errors
+  }
+}
+
 export default function AlphaLedgerTab({
   privacyMode,
   syncState,
@@ -234,7 +252,7 @@ export default function AlphaLedgerTab({
   onConsumeClaimPrefill,
 }) {
   const [useUtcCutoff, setUseUtcCutoff] = useState(() => {
-    const saved = localStorage.getItem(ALPHA_UTC_CUTOFF_KEY);
+    const saved = safeAlphaStorageGet(ALPHA_UTC_CUTOFF_KEY);
     return saved === null ? true : saved === 'true';
   });
   const [todayKey, setTodayKey] = useState(() => getCurrentDateKey(Date.now(), useUtcCutoff));
@@ -251,11 +269,7 @@ export default function AlphaLedgerTab({
 
   const utcMountedRef = useRef(false);
   useEffect(() => {
-    try {
-      localStorage.setItem(ALPHA_UTC_CUTOFF_KEY, String(useUtcCutoff));
-    } catch {
-      // ignore
-    }
+    safeAlphaStorageSet(ALPHA_UTC_CUTOFF_KEY, String(useUtcCutoff));
     if (utcMountedRef.current && !isApplyingRemote()) {
       notifyLocalDataChanged();
     } else {
@@ -265,7 +279,7 @@ export default function AlphaLedgerTab({
 
   const [accounts, setAccounts] = useState(() => {
     try {
-      const raw = localStorage.getItem(ALPHA_STORAGE_KEY);
+      const raw = safeAlphaStorageGet(ALPHA_STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed) && parsed.length > 0) return parsed;
@@ -277,7 +291,7 @@ export default function AlphaLedgerTab({
   });
 
   const [activeAccId, setActiveAccId] = useState(() => {
-    return localStorage.getItem(ALPHA_ACTIVE_ACC_KEY) || 'acc-main';
+    return safeAlphaStorageGet(ALPHA_ACTIVE_ACC_KEY) || 'acc-main';
   });
 
   const [selectedMonth, setSelectedMonth] = useState(() => {
@@ -291,7 +305,7 @@ export default function AlphaLedgerTab({
   const [renamingAccId, setRenamingAccId] = useState(null);
   const [renameDraft, setRenameDraft] = useState('');
   const [autoBalanceUnlogged, setAutoBalanceUnlogged] = useState(() => {
-    return localStorage.getItem(ALPHA_AUTO_BAL_KEY) === 'true';
+    return safeAlphaStorageGet(ALPHA_AUTO_BAL_KEY) === 'true';
   });
   const [matrixOpen, setMatrixOpen] = useState(() => accounts.length > 1);
   const [sandboxOpen, setSandboxOpen] = useState(false);
@@ -375,7 +389,7 @@ export default function AlphaLedgerTab({
   const maskMoney = (usd, opts) => mask(formatMoney(usd, currencyPrefs, opts));
 
   useEffect(() => {
-    localStorage.setItem(ALPHA_AUTO_BAL_KEY, String(autoBalanceUnlogged));
+    safeAlphaStorageSet(ALPHA_AUTO_BAL_KEY, String(autoBalanceUnlogged));
     if (autoBalMountedRef.current && !isApplyingRemote()) {
       notifyLocalDataChanged();
     } else {
@@ -384,7 +398,7 @@ export default function AlphaLedgerTab({
   }, [autoBalanceUnlogged]);
 
   useEffect(() => {
-    localStorage.setItem(ALPHA_STORAGE_KEY, JSON.stringify(accounts));
+    safeAlphaStorageSet(ALPHA_STORAGE_KEY, JSON.stringify(accounts));
     window.dispatchEvent(new CustomEvent(ALPHA_UPDATED_EVENT));
     if (accountsMountedRef.current && !isApplyingRemote()) {
       notifyLocalDataChanged();
@@ -394,7 +408,7 @@ export default function AlphaLedgerTab({
   }, [accounts]);
 
   useEffect(() => {
-    localStorage.setItem(ALPHA_ACTIVE_ACC_KEY, activeAccId);
+    safeAlphaStorageSet(ALPHA_ACTIVE_ACC_KEY, activeAccId);
     if (activeAccMountedRef.current && !isApplyingRemote()) {
       notifyLocalDataChanged();
     } else {
@@ -921,6 +935,18 @@ export default function AlphaLedgerTab({
   const activeModalSlot = modalDay ? daySlots31[modalDay - 1] : null;
   const [modalDraft, setModalDraft] = useState(null);
   const [claimContextNote, setClaimContextNote] = useState('');
+
+  useEffect(() => {
+    if (!modalDay) return;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        setModalDay(null);
+        setClaimContextNote('');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [modalDay]);
 
   const openModalForDay = (slot) => {
     if (!slot.isValid) return;
@@ -2494,14 +2520,28 @@ export default function AlphaLedgerTab({
 
       {/* Quick Entry Modal (with Multi-Airdrop & Wear-Bps Anomaly Alert) */}
       {modalDay && modalDraft && activeModalSlot && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-sm">
-          <div className="cws-panel rounded-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto p-5 space-y-4 shadow-2xl">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-sm"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) {
+              setModalDay(null);
+              setClaimContextNote('');
+            }
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Alpha 每日快速記帳"
+            className="cws-panel rounded-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto p-5 space-y-4 shadow-2xl"
+          >
             <div className="flex items-center justify-between pb-2 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
               <h3 className="text-base font-bold">
                 快速記帳 · {activeModalSlot.dateKey} (週{activeModalSlot.weekday})
               </h3>
               <button
                 type="button"
+                aria-label="關閉快速記帳視窗"
                 onClick={() => {
                   setModalDay(null);
                   setClaimContextNote('');

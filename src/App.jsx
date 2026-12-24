@@ -441,7 +441,11 @@ export default function App() {
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
-    localStorage.setItem('cws_v17_theme', theme);
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', theme === 'paper' ? '#f5f7fa' : '#090b0f');
+    }
+    safeStorageSet('cws_v17_theme', theme);
     if (themeMountedRef.current && !isApplyingRemote()) {
       notifyLocalDataChanged();
     } else {

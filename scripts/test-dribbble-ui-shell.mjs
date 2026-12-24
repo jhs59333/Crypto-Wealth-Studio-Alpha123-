@@ -532,3 +532,70 @@ test('5. v18 Precision Terminal design tokens, UI Primitives, Asymmetric Overvie
     await vite.close();
   }
 });
+
+test('6. PR audit fixes: AlphaLedgerTab throwing-storage resilience, CloudSyncModal dialog ARIA & v18 theme-color alignment', async () => {
+  const html = fs.readFileSync(path.resolve('index.html'), 'utf8');
+  assert.ok(html.includes('content="#090b0f"'), 'index.html theme-color should align with v18 Obsidian Glow #090b0f');
+  assert.ok(html.includes('v18 Precision Terminal'), 'index.html title should reflect v18 Precision Terminal');
+
+  const manifest = fs.readFileSync(path.resolve('public/manifest.webmanifest'), 'utf8');
+  assert.ok(manifest.includes('"background_color": "#090b0f"'), 'manifest background_color should be #090b0f');
+  assert.ok(manifest.includes('"theme_color": "#090b0f"'), 'manifest theme_color should be #090b0f');
+
+  const vite = await createViteServer({
+    server: { middlewareMode: true },
+    appType: 'custom',
+    logLevel: 'silent',
+  });
+  const prevStorage = globalThis.localStorage;
+
+  try {
+    const [cloudMod, alphaMod] = await Promise.all([
+      vite.ssrLoadModule('/src/components/CloudSyncModal.jsx'),
+      vite.ssrLoadModule('/src/components/AlphaLedgerTab.jsx'),
+    ]);
+
+    // A) CloudSyncModal dialog ARIA semantics & labeled close button
+    globalThis.localStorage = createMemStorage();
+    const cloudHtml = renderToStaticMarkup(
+      React.createElement(cloudMod.default, {
+        isOpen: true,
+        onClose: () => {},
+        syncState: { status: 'unconfigured', label: '雲端同步' },
+        onSyncSuccess: () => {},
+      })
+    );
+    assert.ok(cloudHtml.includes('role="dialog"'), 'CloudSyncModal missing role="dialog"');
+    assert.ok(cloudHtml.includes('aria-modal="true"'), 'CloudSyncModal missing aria-modal="true"');
+    assert.ok(cloudHtml.includes('aria-label="關閉雲端同步視窗"'), 'CloudSyncModal close button missing aria-label');
+    assert.equal(cloudHtml.includes('NaN'), false);
+
+    // B) AlphaLedgerTab survives throwing localStorage (Safari Private Mode / QuotaExceededError)
+    globalThis.localStorage = {
+      getItem: () => {
+        throw new Error('QuotaExceededError');
+      },
+      setItem: () => {
+        throw new Error('QuotaExceededError');
+      },
+      removeItem: () => {
+        throw new Error('QuotaExceededError');
+      },
+    };
+    const alphaHtml = renderToStaticMarkup(
+      React.createElement(alphaMod.default, {
+        privacyMode: false,
+        currencyPrefs: { currency: 'USD', usdTwdRate: 32.5, autoRate: true },
+      })
+    );
+    assert.ok(alphaHtml.length > 0);
+    assert.equal(alphaHtml.includes('NaN'), false);
+  } finally {
+    if (prevStorage === undefined) {
+      delete globalThis.localStorage;
+    } else {
+      globalThis.localStorage = prevStorage;
+    }
+    await vite.close();
+  }
+});
