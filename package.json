@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "test": "node --test scripts/test-*.mjs",
     "preview": "vite preview",
     "validate": "node scripts/validate-snapshot.mjs",
     "archive:export": "node scripts/export-archives.mjs",

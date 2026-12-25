@@ -80,54 +80,32 @@ function dedupeAndSortCandles(list) {
 }
 
 async function fetchTipBlockHeight() {
-  // Primary: mempool.space latest blocks array (gives exact height + block timestamp)
-  try {
-    const res = await fetch('https://mempool.space/api/blocks', {
+  const parseBlocksArray = async (url, name) => {
+    const res = await fetch(url, {
       headers: { Accept: 'application/json' },
-      signal: AbortSignal.timeout(4500),
+      signal: AbortSignal.timeout(4000),
     });
-    if (res.ok) {
-      const blocks = await res.json();
-      const top = Array.isArray(blocks) ? blocks[0] : null;
-      const num = Number(top?.height);
-      const blockTsSec = Number(top?.timestamp);
-      if (Number.isFinite(num) && num > 800000) {
-        return {
-          tipHeight: Math.floor(num),
-          tipTimestampMs:
-            Number.isFinite(blockTsSec) && blockTsSec > 0 && blockTsSec < 8.64e12
-              ? blockTsSec * 1000
-              : Date.now(),
-          tipProvider: 'mempool.space',
-        };
-      }
-    }
-  } catch {
-    // fallback to blockstream blocks array
-  }
+    if (!res.ok) throw new Error(`${name} HTTP ${res.status}`);
+    const blocks = await res.json();
+    const top = Array.isArray(blocks) ? blocks[0] : null;
+    const num = Number(top?.height);
+    const blockTsSec = Number(top?.timestamp);
+    if (!Number.isFinite(num) || num <= 800000) throw new Error(`${name} bad height`);
+    return {
+      tipHeight: Math.floor(num),
+      tipTimestampMs:
+        Number.isFinite(blockTsSec) && blockTsSec > 0 && blockTsSec < 8.64e12
+          ? blockTsSec * 1000
+          : Date.now(),
+      tipProvider: name,
+    };
+  };
 
-  // Secondary: blockstream.info latest blocks array
   try {
-    const res = await fetch('https://blockstream.info/api/blocks', {
-      headers: { Accept: 'application/json' },
-      signal: AbortSignal.timeout(4500),
-    });
-    if (res.ok) {
-      const blocks = await res.json();
-      const top = Array.isArray(blocks) ? blocks[0] : null;
-      const num = Number(top?.height);
-      const blockTsSec = Number(top?.timestamp);
-      if (Number.isFinite(num) && num > 800000) {
-        return {
-          tipHeight: Math.floor(num),
-          tipTimestampMs:
-            Number.isFinite(blockTsSec) && blockTsSec > 0 && blockTsSec < 8.64e12
-              ? blockTsSec * 1000
-              : Date.now(),
-          tipProvider: 'blockstream.info',
-        };
-      }
-    }
+    return await Promise.any([
+      parseBlocksArray('https://mempool.space/api/blocks', 'mempool.space'),
+      parseBlocksArray('https://blockstream.info/api/blocks', 'blockstream.info'),
+    ]);
   } catch {
     // fallback to plain height endpoints
   }
@@ -328,7 +306,7 @@ export default async function handler(req, res) {
       'Cache-Control',
       !ok || partial || isForce
         ? 'no-store'
-        : 'public, max-age=0, s-maxage=30, stale-while-revalidate=60'
+        : 'public, max-age=0, s-maxage=300, stale-while-revalidate=900'
     );
 
     return res.status(200).json({
