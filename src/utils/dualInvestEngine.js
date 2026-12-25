@@ -1704,7 +1704,8 @@ export function computeDailyDualDecision({
   const rawTotal = btcRawBudget + ethRawBudget;
   const isCashCapped = rawTotal > 0 && btcFinalBudget + ethFinalBudget < rawTotal - 0.01;
 
-  const buildTranchesAndCoin = (sym, budgetUsd, strikes, gapQty, lowGapGuard, spot, change24h) => {
+  const buildTranchesAndCoin = (sym, nonDeepAlloc, deepAlloc, strikes, gapQty, lowGapGuard, spot, change24h) => {
+    const budgetUsd = round2(nonDeepAlloc + deepAlloc);
     const sig = resolvedSignals[sym];
     const knife = knifeBySym[sym];
     const postEx = postExercise[sym];
@@ -1846,6 +1847,9 @@ export function computeDailyDualDecision({
       };
     };
 
+    const deepTick = sym === 'BTC' ? btcDeepTarget.tick : ethDeepTarget.tick;
+    const nearIsDeep = strikes.nearStrike <= deepTick;
+    const farIsDeep = strikes.farStrike <= deepTick;
     const tranches = [];
     if (effectiveBudget >= MIN_ORDER_USD) {
       if (strikes.isSingleStrike || effectiveBudget < MIN_SPLIT_COIN_USD) {
@@ -1855,6 +1859,18 @@ export function computeDailyDualDecision({
           ? '深防單檔'
           : '精準單檔';
         tranches.push(makeTranche('far', singleLabel, effectiveBudget, strikes.farStrike));
+      } else if (!nearIsDeep && farIsDeep) {
+        // Strictly cap non-deep near leg at nonDeepAlloc so 50% deep-water reserve can never leak into near strike
+        const nearUsd = Math.min(floor2(effectiveBudget * 0.4), floor2(nonDeepAlloc));
+        const farUsd = floor2(effectiveBudget - nearUsd);
+        if (nearUsd < MIN_ORDER_USD && farUsd >= MIN_ORDER_USD) {
+          tranches.push(makeTranche('far', '深防單檔 (50%深水保護)', effectiveBudget, strikes.farStrike));
+        } else if (farUsd < MIN_ORDER_USD && nearUsd >= MIN_ORDER_USD) {
+          tranches.push(makeTranche('near', '近防單檔', nearUsd, strikes.nearStrike));
+        } else if (nearUsd >= MIN_ORDER_USD && farUsd >= MIN_ORDER_USD) {
+          tranches.push(makeTranche('near', '近防收息層 (40%)', nearUsd, strikes.nearStrike));
+          tranches.push(makeTranche('far', '深防接針層 (60%)', farUsd, strikes.farStrike));
+        }
       } else {
         const nearUsd = floor2(effectiveBudget * 0.4);
         const farUsd = floor2(effectiveBudget - nearUsd);
@@ -1955,7 +1971,8 @@ export function computeDailyDualDecision({
 
   const btcDecision = buildTranchesAndCoin(
     'BTC',
-    btcFinalBudget,
+    btcNonDeepAlloc,
+    btcDeepAlloc,
     btcStrikes,
     btcGapQty,
     btcLowGapGuard,
@@ -1964,7 +1981,8 @@ export function computeDailyDualDecision({
   );
   const ethDecision = buildTranchesAndCoin(
     'ETH',
-    ethFinalBudget,
+    ethNonDeepAlloc,
+    ethDeepAlloc,
     ethStrikes,
     ethGapQty,
     ethLowGapGuard,

@@ -17,6 +17,7 @@ import {
   buildDailyDcaPreview,
   computeCashflowAdjustedNetWorthStats,
   createDefaultPortfolioState,
+  normalizePortfolioState,
   summarizeDeepWaterOrders,
 } from '../src/utils/portfolioStore.js';
 import { applyReconciledDualRows } from '../src/utils/exchangeCsvReconciler.js';
@@ -264,4 +265,89 @@ test('6. P2-11: CSV dual import preserves csvRowHash & markSynced; TWR stats exc
   assert.equal(stats.netCashflowUsd, 0);
   assert.equal(Math.round(stats.adjustedPnlUsd), 0);
   assert.equal(Number(stats.twrMaxDrawdownPct.toFixed(2)), 0);
+});
+
+test('7. Regression: buildTranchesAndCoin never leaks 50% deep reserve into non-deep near leg', () => {
+  // freeCashBeforeDeepWater = 1000 - 600 = 400 -> freeCashStandard = 200
+  // Lock 200 via open Dual Invest so freeCashStandard becomes 0, while 200 deep-water reserve remains
+  const portfolio = {
+    ...createDefaultPortfolioState(),
+    binanceAvailableUsdt: 1000,
+    positions: {
+      ...createDefaultPortfolioState().positions,
+      BTC: { held: 0.01, avgPrice: 60000, target: 0.06 },
+      ETH: { held: 1.0, avgPrice: 1700, target: 1.0 },
+    },
+    deepWaterOrders: [
+      { id: 'btc-d-cap', symbol: 'BTC', exchange: 'binance', label: 'BTC 深水', limitPrice: 48250, qty: 0.01 },
+    ],
+  };
+  const openRecords = [
+    {
+      id: 'open-lock-200',
+      symbol: 'ETH',
+      side: 'buy_low',
+      outcome: 'open',
+      principalUsd: 200,
+      targetPrice: 1300,
+      settlementTime: '2026-12-11 16:00 CST',
+    },
+  ];
+  const dec = computeDailyDualDecision({
+    prices: {
+      BTC: { price: 50000, change24h: 0.5, high24h: 50500, low24h: 49500, source: 'ws' },
+      ETH: { price: 1500, change24h: 0.5, high24h: 1520, low24h: 1480, source: 'ws' },
+    },
+    portfolio,
+    radarEvents: QUIET_EVENTS,
+    openRecords,
+    nowMs: Date.parse('2026-12-10T22:45:00+08:00'),
+    customAprs: { BTC: 120, ETH: 120 },
+  });
+  const nonDeepTotal = [...dec.coins.BTC.tranches, ...dec.coins.ETH.tranches]
+    .filter((t) => !t.isDeepWater)
+    .reduce((sum, t) => sum + t.principalUsd, 0);
+  assert.ok(
+    nonDeepTotal <= dec.deployableCashCap + 0.01,
+    `non-deep tranches (${nonDeepTotal}) must not exceed deployableCashCap (${dec.deployableCashCap})`
+  );
+  assert.equal(dec.deployableCashCap, 0);
+  // Also verify normalizeTakeProfitPlans preserves executed status, executedAt & planBaseHeld standalone
+  const norm = normalizePortfolioState({
+    takeProfitPlans: {
+      LINK: [
+        {
+          id: 'tp-1',
+          label: 'L1',
+          targetPrice: 20,
+          sellPct: 25,
+          status: 'executed',
+          executedAt: '2026-12-20T00:00:00Z',
+          planBaseHeld: 50,
+        },
+      ],
+    },
+  });
+  assert.equal(norm.takeProfitPlans.LINK[0].status, 'executed');
+  assert.equal(norm.takeProfitPlans.LINK[0].executedAt, '2026-12-20T00:00:00Z');
+  assert.equal(norm.takeProfitPlans.LINK[0].planBaseHeld, 50);
+
+  // Verify computeDailyRitualProgress respects openLockedUsd when gapAwareDca is enabled
+  const ritual = computeDailyRitualProgress({
+    portfolio: {
+      ...createDefaultPortfolioState(),
+      gapAwareDca: true,
+      binanceAvailableUsdt: 200,
+      okxAvailableUsdt: 0,
+      binanceDailyDca: 10,
+      okxDailyDca: 0,
+      tradeHistory: [],
+    },
+    dualState: { records: openRecords },
+    alphaAccounts: [],
+    prices: { BTC: { price: 50000, source: 'ws' }, ETH: { price: 1500, source: 'ws' } },
+    radarEvents: QUIET_EVENTS,
+    nowMs: Date.parse('2026-12-10T12:00:00+08:00'),
+  });
+  assert.equal(ritual.items.find((it) => it.id === 'dca')?.done, true);
 });

@@ -5,6 +5,7 @@ import {
   computeDailyDualDecision,
   evaluateMacroLockWindow,
   getDailySettlementSlot,
+  getOpenDualInvestSummary,
   isLivePriceSource,
   parseSettlementTimeMs,
 } from './dualInvestEngine.js';
@@ -387,7 +388,8 @@ export function computeDailyRitualProgress({
     const ts = Date.parse(t.timestamp || '');
     return Number.isFinite(ts) && getTaipeiDateKey(ts) === todayKey;
   });
-  const dcaPreview = buildDailyDcaPreview(portfolio, prices || {});
+  const openLockedUsd = getOpenDualInvestSummary(dualState?.records).openLockedUsd;
+  const dcaPreview = buildDailyDcaPreview(portfolio, prices || {}, { openLockedUsd });
   const dcaDone = dcaDoneToday || (Boolean(portfolio?.gapAwareDca) && !dcaPreview.executable);
 
   const trackedAccounts = Array.isArray(alphaAccounts)
