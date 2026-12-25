@@ -24,27 +24,10 @@ jobs:
 
       - name: Run unit & SSR tests
         run: |
-          node --test scripts/test-dual-invest-engine.mjs
-          node --test scripts/test-wolfy-wave.mjs
-          node --test scripts/test-alpha-announcements.mjs
-          node --test scripts/test-autopilot-engine.mjs
-          node --test scripts/test-backlog-automation.mjs
-          node --test scripts/test-csv-reconciler.mjs
-          node --test scripts/test-etf-flow.mjs
-          node --test scripts/test-p0-upgrades.mjs
-          node --test scripts/test-dual-buy-low-exec.mjs
-          node --test scripts/test-wealth-loop.mjs
-          node --test scripts/test-derivatives-realtime.mjs
-          node --test scripts/test-us-debt-chart.mjs
-          node --test scripts/test-realtime-sync.mjs
-          node --test scripts/test-chunk-retry.mjs
-          node --test scripts/test-crypto-buzz.mjs
-          node --test scripts/test-dribbble-ui-shell.mjs
-          node --test scripts/test-dual-trend-boost.mjs
-          node --test scripts/test-swarm-audit-fixes.mjs
+          npm test
           node scripts/notify-dual-invest-digest.mjs --dry-run --test
           node scripts/notify-wealth-loop.mjs --dry-run --test
-          node scripts/watch-binance-alpha-airdrops.mjs --daily-brief --dry-run
+          node scripts/watch-binance-alpha-airdrops.mjs --daily-brief --dry-run --test
 
       - name: Syntax-check API handlers
         run: |

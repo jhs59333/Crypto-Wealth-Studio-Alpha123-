@@ -297,6 +297,47 @@ export async function pullFromGist(token, gistId) {
   return cloudPayload;
 }
 
+export async function safeAutoPushToGist(token, gistId) {
+  const cleanId = (gistId || '').trim();
+  if (!cleanId) throw new Error('請先填入或建立 Gist ID');
+  const localPayload = collectLocalSyncPayload();
+  let finalPayload = localPayload;
+  let merged = false;
+
+  try {
+    const inspected = await inspectSyncGist(token, cleanId);
+    const cloudPayload = inspected?.cloudPayload;
+    if (cloudPayload?.data && !areSyncDataEqual(localPayload.data, cloudPayload.data)) {
+      finalPayload = mergeSyncPayloads(localPayload, cloudPayload);
+      merged = true;
+      if (!areSyncDataEqual(finalPayload.data, localPayload.data)) {
+        applyCloudSyncData(finalPayload);
+      }
+    }
+  } catch {
+    // Proceed with local payload if inspect temporarily fails
+  }
+
+  await githubGistRequest(`/gists/${cleanId}`, token, {
+    method: 'PATCH',
+    body: JSON.stringify({
+      files: {
+        [GIST_FILENAME]: {
+          content: JSON.stringify(finalPayload, null, 2),
+        },
+      },
+    }),
+  });
+  const nowIso = new Date().toISOString();
+  saveGistConfig({
+    token: token.trim(),
+    gistId: cleanId,
+    lastSyncedAt: nowIso,
+    lastSyncDirection: 'upload',
+  });
+  return { payload: finalPayload, merged };
+}
+
 export async function pushToGist(token, gistId) {
   const cleanId = (gistId || '').trim();
   if (!cleanId) throw new Error('請先填入或建立 Gist ID');
@@ -444,9 +485,21 @@ export function mergeSyncPayloads(localPayload, cloudPayload) {
       const ta = parseTimestampMs(a?.timestamp || a?.dateKey);
       return tb - ta;
     });
+    const mergedOrdersMap = new Map();
+    for (const o of Array.isArray(secondaryPort.deepWaterOrders) ? secondaryPort.deepWaterOrders : []) {
+      if (o?.id) mergedOrdersMap.set(o.id, o);
+    }
+    for (const o of Array.isArray(primaryPort.deepWaterOrders) ? primaryPort.deepWaterOrders : []) {
+      if (o?.id) mergedOrdersMap.set(o.id, o);
+    }
+    const mergedDeepOrders =
+      mergedOrdersMap.size > 0
+        ? Array.from(mergedOrdersMap.values())
+        : primaryPort.deepWaterOrders ?? secondaryPort.deepWaterOrders;
     mergedData.cws_v17_portfolio_state = {
       ...secondaryPort,
       ...primaryPort,
+      ...(mergedDeepOrders !== undefined ? { deepWaterOrders: mergedDeepOrders } : {}),
       realFilledOrderIds: {
         ...(secondaryPort.realFilledOrderIds || {}),
         ...(primaryPort.realFilledOrderIds || {}),

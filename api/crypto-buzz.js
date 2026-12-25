@@ -117,13 +117,20 @@ function hasChinese(text) {
   return /[\u4e00-\u9fff]/.test(String(text || ''));
 }
 
+let translateRateLimitedUntilMs = 0;
+
 export async function translateTextZhTw(fetchImpl, text) {
   const raw = String(text || '').trim();
   if (!raw || hasChinese(raw)) return raw;
+  if (Date.now() < translateRateLimitedUntilMs) return raw;
   const { maskedText, tokens } = protectCashtagsForTranslation(raw);
   try {
     const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=zh-TW&dt=t&q=${encodeURIComponent(maskedText)}`;
     const res = await fetchImpl(url, { signal: AbortSignal.timeout(2400) });
+    if (res.status === 429) {
+      translateRateLimitedUntilMs = Date.now() + 60_000;
+      return raw;
+    }
     if (!res.ok) return raw;
     const json = await res.json();
     const translated = Array.isArray(json?.[0])
@@ -401,6 +408,8 @@ export function parseTelegramChannelHtml(
 }
 
 export async function collectCryptoBuzz({ fetchImpl = fetch, translate = true, nowMs = Date.now() } = {}) {
+  const startedAtMs = Date.now();
+  const BUDGET_MS = 7500;
   const baseHeaders = {
     'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36',
     Accept: 'text/html, application/json, application/rss+xml, application/xml, text/xml;q=0.9',
@@ -681,7 +690,7 @@ export async function collectCryptoBuzz({ fetchImpl = fetch, translate = true, n
   const pttTargets = rankedInitial.discussions
     .filter((d) => d.source === 'PTT 數位貨幣板' && isSafePttUrl(d.url) && !d.excerpt)
     .slice(0, 4);
-  if (pttTargets.length > 0) {
+  if (pttTargets.length > 0 && Date.now() - startedAtMs < BUDGET_MS - 1800) {
     const pttBodies = await Promise.allSettled(
       pttTargets.map((item) =>
         fetchImpl(item.url, makeReqOpts(2200)).then((r) =>
@@ -701,7 +710,7 @@ export async function collectCryptoBuzz({ fetchImpl = fetch, translate = true, n
     });
   }
 
-  if (translate && rankedInitial.discussions.length > 0) {
+  if (translate && rankedInitial.discussions.length > 0 && Date.now() - startedAtMs < BUDGET_MS - 1800) {
     const targets = rankedInitial.discussions
       .filter((d) => !hasChinese(d.title) || (d.excerpt && !hasChinese(d.excerpt)))
       .slice(0, 10);

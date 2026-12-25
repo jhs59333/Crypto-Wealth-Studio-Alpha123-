@@ -222,8 +222,11 @@ async function handleDualMode(req, res, isForce) {
     { symbol: 'ETH', bar: '1D', limit: 30 },
   ];
 
+  const startedAtMs = Date.now();
+  const BUDGET_MS = 7500;
   const coins = { BTC: {}, ETH: {} };
   for (let i = 0; i < specs.length; i += BATCH_SIZE) {
+    if (Date.now() - startedAtMs > BUDGET_MS) break;
     if (i > 0) await sleep(BATCH_DELAY_MS);
     const batch = specs.slice(i, i + BATCH_SIZE);
     const results = await Promise.all(

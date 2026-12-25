@@ -1,8 +1,8 @@
-name: Daily Wealth Operating Loop Push (16:00 CST)
+name: Daily Wealth Operating Loop Push (16:05 CST)
 
 on:
   schedule:
-    - cron: '0 8 * * *'
+    - cron: '5 8 * * *'
   workflow_dispatch:
     inputs:
       dry_run:
@@ -37,7 +37,7 @@ jobs:
           ALPHA_WEBHOOK_URL: ${{ secrets.ALPHA_WEBHOOK_URL }}
           CWS_GIST_TOKEN: ${{ secrets.CWS_GIST_TOKEN }}
           CWS_GIST_ID: ${{ secrets.CWS_GIST_ID }}
-          WEALTH_LOOP_PRIVACY: ${{ inputs.privacy }}
+          WEALTH_LOOP_PRIVACY: ${{ inputs.privacy || secrets.WEALTH_LOOP_PRIVACY || vars.WEALTH_LOOP_PRIVACY }}
         run: |
           if [ "${{ inputs.dry_run }}" = "true" ]; then
             node scripts/notify-wealth-loop.mjs --dry-run

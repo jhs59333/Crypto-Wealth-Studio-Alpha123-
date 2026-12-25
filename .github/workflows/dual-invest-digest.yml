@@ -19,6 +19,11 @@ on:
         required: false
         default: false
         type: boolean
+      privacy:
+        description: 'Mask monetary balances in notification text'
+        required: false
+        default: false
+        type: boolean
 
 jobs:
   send-dual-invest-digest:
@@ -41,6 +46,7 @@ jobs:
           BARK_URL: ${{ secrets.BARK_URL }}
           CWS_GIST_TOKEN: ${{ secrets.CWS_GIST_TOKEN }}
           CWS_GIST_ID: ${{ secrets.CWS_GIST_ID }}
+          WEALTH_LOOP_PRIVACY: ${{ inputs.privacy || secrets.WEALTH_LOOP_PRIVACY || vars.WEALTH_LOOP_PRIVACY }}
         run: |
           WINDOW_ARG="${{ inputs.window || 'auto' }}"
           if [ "${{ inputs.dry_run }}" = "true" ]; then

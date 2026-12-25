@@ -521,18 +521,33 @@ async function fetchStablecoins() {
   };
 }
 
+async function fetchYahooChartJson(pathAndQuery, timeoutMs = 4500) {
+  const hosts = ['query1.finance.yahoo.com', 'query2.finance.yahoo.com'];
+  let lastErr = null;
+  for (const host of hosts) {
+    try {
+      const res = await fetch(`https://${host}${pathAndQuery}`, {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (compatible; CryptoWealthStudio/17.0)',
+          Accept: 'application/json',
+        },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (res.ok) return await res.json();
+      lastErr = new Error(`Yahoo ${host} HTTP ${res.status}`);
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr || new Error('Yahoo Finance unreachable');
+}
+
 async function fetchYahooAnchor({ id, ticker, kind }) {
   try {
-    const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ticker)}?range=2d&interval=1d`;
-    const res = await fetch(url, {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (compatible; CryptoWealthStudio/17.0)',
-        Accept: 'application/json',
-      },
-      signal: AbortSignal.timeout(4500),
-    });
-    if (!res.ok) return null;
-    const json = await res.json();
+    const json = await fetchYahooChartJson(
+      `/v8/finance/chart/${encodeURIComponent(ticker)}?range=2d&interval=1d`,
+      4500
+    );
     const meta = json?.chart?.result?.[0]?.meta;
     const rawPrice = Number(meta?.regularMarketPrice);
     const prevClose = Number(meta?.chartPreviousClose ?? meta?.previousClose);
@@ -605,16 +620,7 @@ async function fetchLiveMacroAnchors() {
 }
 
 async function fetchUs10yHistory() {
-  const url = 'https://query1.finance.yahoo.com/v8/finance/chart/%5ETNX?range=10y&interval=1wk';
-  const res = await fetch(url, {
-    headers: {
-      'User-Agent': 'Mozilla/5.0 (compatible; CryptoWealthStudio/17.0)',
-      Accept: 'application/json',
-    },
-    signal: AbortSignal.timeout(5500),
-  });
-  if (!res.ok) throw new Error(`Yahoo ^TNX HTTP ${res.status}`);
-  const json = await res.json();
+  const json = await fetchYahooChartJson('/v8/finance/chart/%5ETNX?range=10y&interval=1wk', 5500);
   const result = json?.chart?.result?.[0];
   const timestamps = Array.isArray(result?.timestamp) ? result.timestamp : [];
   const closes = Array.isArray(result?.indicators?.quote?.[0]?.close)

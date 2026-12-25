@@ -154,6 +154,11 @@ function normalizeTakeProfitPlans(rawPlans) {
           label: typeof p.label === 'string' && p.label.trim() ? p.label.trim() : `止盈 #${idx + 1}`,
           targetPrice: Number.isFinite(targetPrice) && targetPrice > 0 ? targetPrice : 0,
           sellPct: Number.isFinite(sellPct) && sellPct > 0 ? sellPct : 0,
+          ...(p.status === 'executed' ? { status: 'executed' } : { status: 'pending' }),
+          ...(typeof p.executedAt === 'string' && p.executedAt ? { executedAt: p.executedAt } : {}),
+          ...(Number.isFinite(Number(p.planBaseHeld)) && Number(p.planBaseHeld) > 0
+            ? { planBaseHeld: Number(p.planBaseHeld) }
+            : {}),
         };
       })
       .filter((p) => p.targetPrice > 0 && p.sellPct > 0);

@@ -19,6 +19,7 @@ import {
 } from '../src/utils/dualInvestEngine.js';
 import { GIST_FILENAME } from '../src/utils/gistSync.js';
 import { normalizePortfolioState } from '../src/utils/portfolioStore.js';
+import { fetchSharedGistLedger, formatGistDegradeNotice } from './lib/gistLedger.mjs';
 import { fetchBinanceDualMarketData } from './notify-dual-invest-digest.mjs';
 import { dispatchMultiChannelPush } from './watch-binance-alpha-airdrops.mjs';
 
@@ -41,91 +42,8 @@ export function parseWealthLoopArgs(argv = []) {
   return args;
 }
 
-export async function fetchOptionalGistLedger({
-  env = process.env,
-  fetchImpl = fetch,
-  skipNetwork = false,
-  timeoutMs = 5000,
-} = {}) {
-  const token = String(env.CWS_GIST_TOKEN || '').trim();
-  const gistId = String(env.CWS_GIST_ID || '').trim();
-  if (skipNetwork || !token || !gistId) {
-    return {
-      portfolio: PORTFOLIO_BASELINE,
-      dualRecords: [],
-      alphaAccounts: [],
-      autoBalanceUnlogged: true,
-      ledgerSource: 'snapshot',
-    };
-  }
-  try {
-    const res = await fetchImpl(`https://api.github.com/gists/${gistId}`, {
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: 'application/vnd.github+json',
-        'X-GitHub-Api-Version': '2022-11-28',
-      },
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    if (!res.ok) {
-      return {
-        portfolio: PORTFOLIO_BASELINE,
-        dualRecords: [],
-        alphaAccounts: [],
-        autoBalanceUnlogged: true,
-        ledgerSource: 'snapshot',
-      };
-    }
-    const gistObj = await res.json();
-    const targetFile = gistObj?.files?.[GIST_FILENAME];
-    let rawContent = targetFile?.content || '';
-    if (targetFile?.truncated && targetFile?.raw_url) {
-      const rawRes = await fetchImpl(targetFile.raw_url, {
-        headers: { Authorization: `Bearer ${token}` },
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-      if (rawRes.ok) rawContent = await rawRes.text();
-    }
-    if (!rawContent) {
-      return {
-        portfolio: PORTFOLIO_BASELINE,
-        dualRecords: [],
-        alphaAccounts: [],
-        autoBalanceUnlogged: true,
-        ledgerSource: 'snapshot',
-      };
-    }
-    const parsed = JSON.parse(rawContent);
-    const portData = parsed?.data?.cws_v17_portfolio_state;
-    const rawDual = parsed?.data?.cws_v17_dual_invest;
-    const rawAlphaAccounts = parsed?.data?.cws_v17_alpha_accounts;
-    const normalizedDual = rawDual ? normalizeDualInvestState(rawDual) : null;
-    const alphaAccounts = Array.isArray(rawAlphaAccounts)
-      ? rawAlphaAccounts.filter((a) => a && typeof a === 'object')
-      : [];
-    const autoBalanceUnlogged = parsed?.data?.cws_v17_alpha_auto_balance !== false;
-    const hasPortfolio =
-      portData &&
-      typeof portData === 'object' &&
-      portData.binanceAvailableUsdt !== null &&
-      portData.binanceAvailableUsdt !== '' &&
-      Number.isFinite(Number(portData.binanceAvailableUsdt));
-    return {
-      portfolio: hasPortfolio ? normalizePortfolioState(portData) : PORTFOLIO_BASELINE,
-      dualRecords: Array.isArray(normalizedDual?.records) ? normalizedDual.records : [],
-      alphaAccounts,
-      autoBalanceUnlogged,
-      ledgerSource: hasPortfolio || normalizedDual || alphaAccounts.length > 0 ? 'gist' : 'snapshot',
-    };
-  } catch {
-    return {
-      portfolio: PORTFOLIO_BASELINE,
-      dualRecords: [],
-      alphaAccounts: [],
-      autoBalanceUnlogged: true,
-      ledgerSource: 'snapshot',
-    };
-  }
+export async function fetchOptionalGistLedger(opts = {}) {
+  return fetchSharedGistLedger(opts);
 }
 
 export function evaluateZeroAudit({ portfolio, decision, staleness } = {}) {
@@ -201,6 +119,47 @@ function listUpcoming48hMacro(radarEvents = RADAR_EVENTS, nowMs) {
 /**
  * Formats the <= 25-line Wealth Operating Loop Telegram message strictly following SKILL.md.
  */
+export async function fetchDailyTwapSummary({
+  fetchImpl = fetch,
+  skipNetwork = false,
+  nowMs = Date.now(),
+} = {}) {
+  if (skipNetwork) return '';
+  const cstDate = new Date(nowMs + CST_OFFSET_MS);
+  if (cstDate.getUTCHours() < 16) return '';
+  const dateKey = cstDate.toISOString().slice(0, 10);
+  const startMs = Date.parse(`${dateKey}T15:30:00+08:00`);
+  const endMs = Date.parse(`${dateKey}T16:00:00+08:00`);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return '';
+
+  const twapHosts = [
+    'https://data-api.binance.vision',
+    'https://api.binance.com',
+    'https://api1.binance.com',
+  ];
+  const parts = [];
+  for (const sym of ['BTC', 'ETH']) {
+    for (const host of twapHosts) {
+      try {
+        const url = `${host}/api/v3/klines?symbol=${sym}USDT&interval=1m&startTime=${startMs}&endTime=${endMs - 1}&limit=30`;
+        const res = await fetchImpl(url, { signal: AbortSignal.timeout(4000) });
+        if (!res.ok) continue;
+        const rows = await res.json();
+        const closes = Array.isArray(rows)
+          ? rows.map((r) => Number(r?.[4])).filter((n) => Number.isFinite(n) && n > 0)
+          : [];
+        if (closes.length === 0) continue;
+        const avg = closes.reduce((a, b) => a + b, 0) / closes.length;
+        parts.push(`${sym} ${fmtUsd(sym, avg)}`);
+        break;
+      } catch {
+        // try next Binance host
+      }
+    }
+  }
+  return parts.length > 0 ? `30m TWAP：${parts.join(' / ')}` : '';
+}
+
 export function buildWealthLoopMessage({
   decision,
   slot,
@@ -211,6 +170,8 @@ export function buildWealthLoopMessage({
   nowMs = Date.now(),
   priceSource = 'baseline',
   ledgerSource = 'snapshot',
+  gistError = '',
+  twapSummary = '',
   privacyMode = false,
   testMode = false,
 } = {}) {
@@ -352,8 +313,10 @@ export function buildWealthLoopMessage({
     `  1. 掛單：${orderAction}`,
     `  2. 雙幣（${settlementLabel}）：${dualParts.join('｜')}`,
     `  3. 定投：${dcaLine}`,
+    ...(twapSummary ? [`• ${twapSummary}`] : []),
     `• Friction：${frictionText}`,
     `• Loop Refine：${refineProposal}`,
+    ...(formatGistDegradeNotice(gistError) ? [`• ${formatGistDegradeNotice(gistError)}`] : []),
     `• 來源：${srcTag}（於對話回覆「同意」即寫入手冊）`,
   ];
 
@@ -430,6 +393,12 @@ export async function runWealthLoopPush({
   const staleness = evaluateMacroCalendarStaleness(radarEvents, safeNow, 14);
   const zeroAudit = evaluateZeroAudit({ portfolio, decision, staleness, nowMs: safeNow });
 
+  const twapSummary = await fetchDailyTwapSummary({
+    fetchImpl,
+    skipNetwork: shouldSkipNetwork,
+    nowMs: safeNow,
+  });
+
   const message = buildWealthLoopMessage({
     decision,
     slot,
@@ -440,6 +409,8 @@ export async function runWealthLoopPush({
     nowMs: safeNow,
     priceSource: marketData.priceSource,
     ledgerSource: gistData.ledgerSource,
+    gistError: gistData.gistError || '',
+    twapSummary,
     privacyMode: resolvedPrivacy,
     testMode,
   });
@@ -477,6 +448,7 @@ async function main() {
     privacyMode: args.privacy ? true : undefined,
   });
 
+  const isActionsEnv = process.env.GITHUB_ACTIONS === 'true';
   console.log(
     JSON.stringify(
       {
@@ -490,7 +462,7 @@ async function main() {
         lineCount: res.message?.lineCount,
         strikes: res.message?.strikes,
         title: res.message?.title,
-        body: res.message?.body,
+        ...(isActionsEnv ? { bodyRedacted: true } : { body: res.message?.body }),
         deliveries: res.deliveries,
       },
       null,
