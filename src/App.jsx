@@ -75,6 +75,7 @@ import {
   notifyLocalDataChanged,
   pushToGist,
   readGistConfig,
+  safeAutoPushToGist,
   smartSyncWithGist,
 } from './utils/gistSync';
 import {
@@ -458,6 +459,8 @@ export default function App() {
   const themeMountedRef = useRef(false);
   const privacyMountedRef = useRef(false);
   const pushDebounceRef = useRef(null);
+  const syncInFlightRef = useRef(false);
+  const pendingPushRef = useRef(false);
   const lastNetWorthCheckRef = useRef({ date: '', atMs: 0 });
   const twapPrefetchRef = useRef(new Set());
 
@@ -582,10 +585,49 @@ export default function App() {
     };
   }, [currencyPrefs?.autoRate]);
 
-  // Auto-pull/smart-sync on startup & when returning to mobile browser/PWA
+  const scheduleAutoPush = useCallback((delayMs = 1500) => {
+    const cfg = readGistConfig();
+    if (!cfg.token || !cfg.gistId || !cfg.autoSync) return;
+    clearTimeout(pushDebounceRef.current);
+    setSyncState({ status: 'syncing', label: '待上傳...' });
+    pushDebounceRef.current = setTimeout(async () => {
+      const latestCfg = readGistConfig();
+      if (!latestCfg.token || !latestCfg.gistId || !latestCfg.autoSync) return;
+      if (syncInFlightRef.current) {
+        pendingPushRef.current = true;
+        return;
+      }
+      syncInFlightRef.current = true;
+      setSyncState({ status: 'syncing', label: '合併上傳中...' });
+      try {
+        const res = await safeAutoPushToGist(latestCfg.token, latestCfg.gistId);
+        const timeLabel = new Date().toLocaleTimeString('zh-TW', {
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false,
+        });
+        setSyncState({
+          status: 'synced',
+          label: res?.merged ? `已合併同步 ${timeLabel}` : `已同步 ${timeLabel}`,
+        });
+      } catch {
+        setSyncState({ status: 'error', label: '上傳失敗' });
+      } finally {
+        syncInFlightRef.current = false;
+        if (pendingPushRef.current) {
+          pendingPushRef.current = false;
+          scheduleAutoPush(400);
+        }
+      }
+    }, delayMs);
+  }, []);
+
+  // Auto-pull/smart-sync on startup & when returning to mobile browser/PWA (single-flight mutex)
   const runSmartSync = useCallback(async () => {
     const cfg = readGistConfig();
     if (!cfg.token || !cfg.gistId || !cfg.autoSync) return;
+    if (syncInFlightRef.current) return;
+    syncInFlightRef.current = true;
     setSyncState({ status: 'syncing', label: '同步中...' });
     try {
       const res = await smartSyncWithGist(cfg.token, cfg.gistId);
@@ -607,8 +649,14 @@ export default function App() {
       });
     } catch {
       setSyncState({ status: 'error', label: '同步失敗' });
+    } finally {
+      syncInFlightRef.current = false;
+      if (pendingPushRef.current) {
+        pendingPushRef.current = false;
+        scheduleAutoPush(400);
+      }
     }
-  }, []);
+  }, [scheduleAutoPush]);
 
   useEffect(() => {
     runSmartSync();
@@ -624,33 +672,14 @@ export default function App() {
   // Debounced auto-push on local data edits
   useEffect(() => {
     const onLocalChanged = () => {
-      const cfg = readGistConfig();
-      if (!cfg.token || !cfg.gistId || !cfg.autoSync) return;
-      clearTimeout(pushDebounceRef.current);
-      setSyncState({ status: 'syncing', label: '待上傳...' });
-      pushDebounceRef.current = setTimeout(async () => {
-        const latestCfg = readGistConfig();
-        if (!latestCfg.token || !latestCfg.gistId || !latestCfg.autoSync) return;
-        setSyncState({ status: 'syncing', label: '上傳中...' });
-        try {
-          await pushToGist(latestCfg.token, latestCfg.gistId);
-          const timeLabel = new Date().toLocaleTimeString('zh-TW', {
-            hour: '2-digit',
-            minute: '2-digit',
-            hour12: false,
-          });
-          setSyncState({ status: 'synced', label: `已同步 ${timeLabel}` });
-        } catch {
-          setSyncState({ status: 'error', label: '上傳失敗' });
-        }
-      }, 1500);
+      scheduleAutoPush(1500);
     };
     window.addEventListener(LOCAL_CHANGED_EVENT, onLocalChanged);
     return () => {
       window.removeEventListener(LOCAL_CHANGED_EVENT, onLocalChanged);
       clearTimeout(pushDebounceRef.current);
     };
-  }, []);
+  }, [scheduleAutoPush]);
 
   const applyPriceUpdate = useCallback((symbol, nextPrice, nextChange24h, source, extras = {}) => {
     if (!Number.isFinite(nextPrice) || nextPrice <= 0) return;

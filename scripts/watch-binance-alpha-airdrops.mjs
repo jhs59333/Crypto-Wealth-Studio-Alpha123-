@@ -12,6 +12,7 @@ import {
 import { validateAllowedWebhookUrl } from '../api/send-alert.js';
 import { evaluateAlphaAccountsForAirdrop } from '../src/utils/alphaStore.js';
 import { fetchOptionalGistLedger } from './notify-wealth-loop.mjs';
+import { saveGistAlphaWatchState } from './lib/gistLedger.mjs';
 
 function parseCliArgs(argv) {
   const args = {
@@ -264,7 +265,25 @@ export async function runWatchPass({
     };
   }
 
-  const prev = await readWatcherState(statePath);
+  let prev = await readWatcherState(statePath);
+  if (
+    !prev.initialized &&
+    String(env.CWS_GIST_TOKEN || '').trim() &&
+    String(env.CWS_GIST_ID || '').trim()
+  ) {
+    const gist = await fetchOptionalGistLedger({ env, fetchImpl, timeoutMs: 4000 });
+    if (gist.alphaWatchState && gist.alphaWatchState.initialized) {
+      prev = {
+        initialized: true,
+        seenIds: Array.isArray(gist.alphaWatchState.seenIds)
+          ? gist.alphaWatchState.seenIds
+          : prev.seenIds,
+        consecutiveFailures: Number(gist.alphaWatchState.consecutiveFailures || 0),
+        lastCheckedAt: gist.alphaWatchState.lastCheckedAt || prev.lastCheckedAt,
+        lastNotifiedAt: gist.alphaWatchState.lastNotifiedAt || prev.lastNotifiedAt,
+      };
+    }
+  }
   const fetched = await fetchBinanceAlphaAnnouncements({
     fetchImpl,
     includeListings: !onlyAirdrop,
@@ -272,14 +291,39 @@ export async function runWatchPass({
   });
 
   if (!fetched.ok) {
+    const nextFailures = Number(prev.consecutiveFailures || 0) + 1;
+    const nowIso = new Date().toISOString();
+    let outageDeliveries = [];
+    if (nextFailures === 3) {
+      const outagePayload = {
+        title: '⚠️ Alpha 空投監控連續 3 次全來源異常',
+        body: '所有 Binance CMS / News / RSS 來源連續無法連線，請手動確認 Binance App「Alpha Events」或 alpha123.uk。',
+        url: 'https://www.binance.com/en/alpha',
+      };
+      outageDeliveries = await dispatchMultiChannelPush(outagePayload, { env, fetchImpl, dryRun, winNotify });
+    }
+    const nextState = {
+      ...prev,
+      consecutiveFailures: nextFailures,
+      lastCheckedAt: nowIso,
+    };
+    await writeWatcherState(statePath, nextState);
+    if (
+      !dryRun &&
+      String(env.CWS_GIST_TOKEN || '').trim() &&
+      String(env.CWS_GIST_ID || '').trim()
+    ) {
+      await saveGistAlphaWatchState({ env, fetchImpl, watchState: nextState });
+    }
     return {
       ok: false,
       isFirstRun: !prev.initialized,
+      consecutiveFailures: nextFailures,
       newItems: [],
       scannedCount: 0,
       matchedCount: 0,
       sources: [],
-      deliveries: [],
+      deliveries: outageDeliveries,
     };
   }
 
@@ -337,13 +381,24 @@ export async function runWatchPass({
     : nextSeenIds;
 
   const nowIso = new Date().toISOString();
-  await writeWatcherState(statePath, {
+  const nextState = {
     initialized: true,
     seenIds: persistedSeenIds,
+    consecutiveFailures: 0,
     lastCheckedAt: nowIso,
     lastNotifiedAt:
       alertNewItems.length > 0 && !allRealDeliveriesFailed ? nowIso : prev.lastNotifiedAt,
-  });
+  };
+  await writeWatcherState(statePath, nextState);
+  if (
+    !dryRun &&
+    String(env.CWS_GIST_TOKEN || '').trim() &&
+    String(env.CWS_GIST_ID || '').trim() &&
+    (JSON.stringify(persistedSeenIds) !== JSON.stringify(prev.seenIds) ||
+      Number(prev.consecutiveFailures || 0) > 0)
+  ) {
+    await saveGistAlphaWatchState({ env, fetchImpl, watchState: nextState });
+  }
 
   return {
     ok: true,
@@ -376,17 +431,27 @@ export function resolveDailyBriefSlotLabel(slot, nowMs = Date.now()) {
 export async function runDailyAlphaBrief({
   slot = 'auto',
   dryRun = false,
+  testMode = false,
   winNotify = false,
   fetchImpl = fetch,
   env = process.env,
   nowMs = Date.now(),
 } = {}) {
-  const fetched = await fetchBinanceAlphaAnnouncements({
-    fetchImpl,
-    includeListings: true,
-    timeoutMs: 6500,
-    nowMs,
-  });
+  const fetched = testMode
+    ? {
+        ok: true,
+        items: [],
+        sources: ['offline-test-fixture'],
+        officialAvailable: true,
+        totalScanned: 0,
+        forecast: buildTodayAlphaForecast([], nowMs),
+      }
+    : await fetchBinanceAlphaAnnouncements({
+        fetchImpl,
+        includeListings: true,
+        timeoutMs: 6500,
+        nowMs,
+      });
 
   const forecast = fetched.forecast || buildTodayAlphaForecast(fetched.items || [], nowMs);
   const slotLabel = resolveDailyBriefSlotLabel(slot, nowMs);
@@ -449,8 +514,10 @@ async function main() {
     const res = await runDailyAlphaBrief({
       slot: args.slot,
       dryRun: args.dryRun,
+      testMode: args.test,
       winNotify: args.winNotify,
     });
+    const isActionsEnv = process.env.GITHUB_ACTIONS === 'true';
     console.log(
       JSON.stringify({
         checkedAt: new Date().toISOString(),
@@ -467,7 +534,7 @@ async function main() {
         upcomingCount: res.forecast?.upcomingItems?.length || 0,
         todayCount: res.forecast?.todayItems?.length || 0,
         title: res.payload?.title,
-        body: res.payload?.body,
+        ...(isActionsEnv ? { bodyRedacted: true } : { body: res.payload?.body }),
         deliveries: res.deliveries,
       })
     );
@@ -545,6 +612,6 @@ const isEntrypoint =
 if (isEntrypoint) {
   main().catch((err) => {
     console.error('[alpha-watch] fatal:', err?.message || err);
-    process.exit(0); // keep CI workflows resilient on transient upstream failures
+    process.exit(1);
   });
 }

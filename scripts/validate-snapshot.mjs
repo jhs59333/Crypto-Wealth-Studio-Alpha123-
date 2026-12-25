@@ -135,17 +135,27 @@ async function main() {
     }
   }
 
+  const nowMs = Date.now();
+  for (const ev of radar) {
+    if (ev?.targetIso && !/(Z|[+-]\d{2}:\d{2})$/.test(String(ev.targetIso).trim())) {
+      errors.push(`RADAR_EVENTS "${ev.id}" targetIso missing explicit timezone offset: "${ev.targetIso}"`);
+    }
+  }
+
+  const macroStaleness = evaluateMacroCalendarStaleness(radar, nowMs, 14);
+  const allFutureTier1 = evaluateMacroCalendarStaleness(radar, nowMs, 3650);
+  if (allFutureTier1.upcomingTier1Count === 0) {
+    errors.push('RADAR_EVENTS has 0 future Tier-1 macro events scheduled');
+  } else if (macroStaleness.isStale) {
+    console.warn(`[WARN] Tier-1 Macro Calendar Staleness (14d): ${macroStaleness.message}`);
+  }
+
   if (errors.length > 0) {
     console.error(`Validation failed with ${errors.length} error(s):`);
     for (const err of errors) {
       console.error(`  - ${err}`);
     }
     process.exit(1);
-  }
-
-  const macroStaleness = evaluateMacroCalendarStaleness(radar, Date.now(), 14);
-  if (macroStaleness.isStale) {
-    console.warn(`[WARN] Tier-1 Macro Calendar Staleness (14d): ${macroStaleness.message}`);
   }
 
   console.log(

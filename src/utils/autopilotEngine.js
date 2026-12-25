@@ -5,6 +5,7 @@ import {
   computeDailyDualDecision,
   evaluateMacroLockWindow,
   getDailySettlementSlot,
+  getOpenDualInvestSummary,
   isLivePriceSource,
   parseSettlementTimeMs,
 } from './dualInvestEngine.js';
@@ -82,6 +83,8 @@ export function buildDailyAutopilotActions({
   alphaLatestTitle = '',
   alphaAccounts = [],
   twapMap = {},
+  marketSignals = null,
+  derivatives = null,
   nowMs = Date.now(),
   privacyMode = false,
 } = {}) {
@@ -162,7 +165,8 @@ export function buildDailyAutopilotActions({
     if (!Number.isFinite(livePrice) || livePrice <= 0) continue;
     const tranches = Array.isArray(tpPlans[sym]) ? tpPlans[sym] : [];
     for (const tranche of tranches) {
-      if (!tranche || !(Number(tranche.targetPrice) > 0) || !(Number(tranche.sellPct) > 0)) continue;
+      if (!tranche || tranche.status === 'executed') continue;
+      if (!(Number(tranche.targetPrice) > 0) || !(Number(tranche.sellPct) > 0)) continue;
       if (livePrice >= Number(tranche.targetPrice)) {
         actions.push({
           id: `tp-hit-${sym}-${tranche.id}`,
@@ -231,6 +235,8 @@ export function buildDailyAutopilotActions({
       allowLowGapDeepOverride: Boolean(dualState?.autoDecision?.allowLowGapDeepOverride),
       openRecords,
       allRecords: records,
+      marketSignals,
+      derivatives,
     });
     const activeCoins = ['BTC', 'ETH'].filter((sym) => {
       const c = autoDecision?.coins?.[sym];
@@ -317,6 +323,11 @@ export function buildDailyAutopilotActions({
   if (totalSpotValuation > 0) {
     const underweight = COINS_CONFIG.map((c) => {
       const sym = c.symbol;
+      const pos = portfolio?.positions?.[sym] || {};
+      const held = Math.max(0, Number(pos.held || 0));
+      const targetQty = Number(pos.target);
+      const isHardTargetFilled =
+        Number.isFinite(targetQty) && targetQty > 0 && held >= targetQty * 0.999;
       const targetPct = Math.max(0, Number(targets[sym] ?? 0));
       const actualPct = (coinValuations[sym] / totalSpotValuation) * 100;
       return {
@@ -324,10 +335,11 @@ export function buildDailyAutopilotActions({
         exchange: c.exchange,
         targetPct,
         actualPct,
+        isHardTargetFilled,
         driftPct: Number((targetPct - actualPct).toFixed(1)),
       };
     })
-      .filter((x) => x.driftPct >= 4)
+      .filter((x) => !x.isHardTargetFilled && x.driftPct >= 4)
       .sort((a, b) => b.driftPct - a.driftPct);
 
     if (underweight.length > 0) {
@@ -360,6 +372,7 @@ export function computeDailyRitualProgress({
   portfolio,
   dualState,
   alphaAccounts = [],
+  prices = {},
   radarEvents = RADAR_EVENTS,
   nowMs = Date.now(),
 } = {}) {
@@ -375,7 +388,8 @@ export function computeDailyRitualProgress({
     const ts = Date.parse(t.timestamp || '');
     return Number.isFinite(ts) && getTaipeiDateKey(ts) === todayKey;
   });
-  const dcaPreview = buildDailyDcaPreview(portfolio, {});
+  const openLockedUsd = getOpenDualInvestSummary(dualState?.records).openLockedUsd;
+  const dcaPreview = buildDailyDcaPreview(portfolio, prices || {}, { openLockedUsd });
   const dcaDone = dcaDoneToday || (Boolean(portfolio?.gapAwareDca) && !dcaPreview.executable);
 
   const trackedAccounts = Array.isArray(alphaAccounts)

@@ -30,12 +30,14 @@ import {
 } from '../utils/gistSync';
 import {
   PORTFOLIO_UPDATED_EVENT,
+  computeCashflowAdjustedNetWorthStats,
   getDefaultExchangeForSymbol,
   readPortfolioState,
   recordCashFlow,
   recordRealSell,
   savePortfolioState,
 } from '../utils/portfolioStore';
+import { computeWolfyWave, estimateFallbackTipHeight } from '../utils/wolfyWaveEngine';
 import {
   ALPHA_UPDATED_EVENT,
   readAlphaAccounts,
@@ -230,6 +232,7 @@ function buildLadderPreset(presetKey, symbol, basePrice, decimals) {
 
 function NetWorthStackedChart({
   history,
+  tradeHistory = [],
   alphaSeries,
   showAlphaOverlay,
   currencyPrefs,
@@ -295,14 +298,18 @@ function NetWorthStackedChart({
     const first = chartData[0];
     const peakToCurrentUsd = latest.totalUsd - peak;
     const peakToCurrentPct = peak > 0 ? (peakToCurrentUsd / peak) * 100 : 0;
+    const twrStats = computeCashflowAdjustedNetWorthStats(chartData, tradeHistory);
     return {
       maxDrawdownPct: maxDd,
+      twrMaxDrawdownPct: twrStats.twrMaxDrawdownPct,
+      adjustedPnlUsd: twrStats.adjustedPnlUsd,
+      netCashflowUsd: twrStats.netCashflowUsd,
       peakUsd: peak,
       peakToCurrentUsd,
       peakToCurrentPct,
       periodDeltaUsd: latest.totalUsd - first.totalUsd,
     };
-  }, [chartData]);
+  }, [chartData, tradeHistory]);
 
   if (chartData.length === 0) {
     return (
@@ -470,13 +477,18 @@ function NetWorthStackedChart({
           </div>
         </div>
         <div className="cws-card rounded-xl p-3">
-          <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>最大回撤 (Max Drawdown)</div>
+          <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>最大回撤 (TWR 校正)</div>
           <div
             className="text-sm font-bold font-num mt-0.5"
-            style={{ color: stats.maxDrawdownPct < 0 ? 'var(--negative)' : 'var(--positive)' }}
+            style={{ color: stats.twrMaxDrawdownPct < 0 ? 'var(--negative)' : 'var(--positive)' }}
           >
-            {stats.maxDrawdownPct.toFixed(2)}%
+            {stats.twrMaxDrawdownPct.toFixed(2)}%
           </div>
+          {stats.netCashflowUsd !== 0 && (
+            <div className="text-[10px] font-num mt-0.5" style={{ color: 'var(--text-muted)' }}>
+              投資損益 {maskText(privacyMode, formatMoney(stats.adjustedPnlUsd, currencyPrefs, { signed: true }))}
+            </div>
+          )}
         </div>
         <div className="cws-card rounded-xl p-3">
           <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>區間峰值至今落差</div>
@@ -1009,15 +1021,21 @@ export default function WealthLedgerTab({
     const rows = tpDraft.map((tr) => {
       const targetPrice = safeNonNeg(tr.targetPrice);
       const sellPct = safeNonNeg(tr.sellPct);
-      const sellQty = held * (sellPct / 100);
+      const baseHeld =
+        Number.isFinite(Number(tr.planBaseHeld)) && Number(tr.planBaseHeld) > 0
+          ? Number(tr.planBaseHeld)
+          : held;
+      const sellQty = baseHeld * (sellPct / 100);
       const cashOutUsd = sellQty * targetPrice;
       const profitUsd = avgPrice > 0 ? sellQty * (targetPrice - avgPrice) : 0;
+      const isExecuted = tr.status === 'executed';
       totalSellPct += sellPct;
       totalCashOutUsd += cashOutUsd;
       totalSoldQty += sellQty;
       if (targetPrice > highestTarget) highestTarget = targetPrice;
       return {
         ...tr,
+        status: isExecuted ? 'executed' : 'pending',
         rawTargetPrice: tr.targetPrice,
         rawSellPct: tr.sellPct,
         targetPrice,
@@ -1136,21 +1154,27 @@ export default function WealthLedgerTab({
       HBAR: Number(prevDcaWeights.okx.HBAR ?? 0),
       LINK: Number(prevDcaWeights.okx.LINK ?? 0),
     };
-    const gapRows = rebalanceRows.map((r) => ({
-      symbol: r.symbol,
-      currentUsd: r.actualUsd,
-      actualUsd: r.actualUsd,
-      currentPct: r.actualPct,
-      actualPct: r.actualPct,
-      targetUsd: r.targetUsd,
-      targetPct: r.targetPct,
-      deltaUsd: r.deltaUsd,
-    }));
+    const gapRows = rebalanceRows.map((r) => {
+      const pos = latest.positions?.[r.symbol] || {};
+      return {
+        symbol: r.symbol,
+        currentUsd: r.actualUsd,
+        actualUsd: r.actualUsd,
+        currentPct: r.actualPct,
+        actualPct: r.actualPct,
+        targetUsd: r.targetUsd,
+        targetPct: r.targetPct,
+        deltaUsd: r.deltaUsd,
+        heldQty: Number(pos.held || 0),
+        targetQty: Number(pos.target || 0) > 0 ? Number(pos.target) : null,
+      };
+    });
 
     const res = computeGapAdjustedDcaWeights({
       rows: gapRows,
       currentWeights,
       totalWeight: 100,
+      respectTargetQtyCap: true,
     });
 
     const usePerExchange = res && res.exchangeWeights && res.exchangeWeights.binance && res.exchangeWeights.okx;
@@ -1225,7 +1249,13 @@ export default function WealthLedgerTab({
   };
 
   useEffect(() => {
-    if (!sellPrefill || !sellPrefill.symbol) return;
+    if (!sellPrefill) return;
+    if (sellPrefill.subTab === 'allocation') {
+      setActiveSubTab('allocation');
+      onClearSellPrefill?.();
+      return;
+    }
+    if (!sellPrefill.symbol) return;
     const sym = String(sellPrefill.symbol).toUpperCase();
     const pos = wealthMetrics.perCoin?.[sym];
     const held = Number(pos?.held || 0);
@@ -1706,6 +1736,7 @@ export default function WealthLedgerTab({
 
         <NetWorthStackedChart
           history={portfolio.netWorthHistory}
+          tradeHistory={portfolio.tradeHistory}
           alphaSeries={alphaSummary.dailyNetSeries}
           showAlphaOverlay={showAlphaOverlay}
           currencyPrefs={currencyPrefs}
@@ -1796,6 +1827,16 @@ export default function WealthLedgerTab({
                 {formatPrice(tpCoinInfo.price, tpCoinInfo.decimals)}
               </span>
             </div>
+            {(() => {
+              const wwi = Number(computeWolfyWave(estimateFallbackTipHeight())?.wwi ?? 0.5);
+              const tip =
+                wwi < 0.25 ? '週期冰點築底（慎防賤賣）' : wwi > 0.75 ? '主升過熱（優先分批落袋）' : '中性過渡區';
+              return (
+                <span className="text-[11px] px-2 py-0.5 rounded-full cws-badge-info font-num font-semibold">
+                  WWI {wwi.toFixed(2)} · {tip}
+                </span>
+              );
+            })()}
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
@@ -1936,6 +1977,41 @@ export default function WealthLedgerTab({
                     </div>
                   </div>
                   <div className="lg:col-span-1 flex items-center justify-end gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextList = tpDraft.map((item) =>
+                          item.id === tr.id
+                            ? item.status === 'executed'
+                              ? { ...item, status: 'pending', executedAt: '' }
+                              : {
+                                  ...item,
+                                  status: 'executed',
+                                  executedAt: new Date().toISOString(),
+                                  planBaseHeld: item.planBaseHeld || tpCoinInfo.held || 0,
+                                }
+                            : item
+                        );
+                        setTpDraft(nextList);
+                        persistTpTranches(nextList, false, false);
+                      }}
+                      className={`px-2 py-1 rounded-lg text-[11px] font-semibold whitespace-nowrap ${
+                        tr.status === 'executed' ? 'cws-badge-pos' : 'cws-elevated'
+                      }`}
+                      title="切換階梯已執行狀態（已執行不再重複觸發止盈提醒）"
+                    >
+                      {tr.status === 'executed' ? '✓ 已執行' : '標記完成'}
+                    </button>
+                    {(tpSymbol === 'BTC' || tpSymbol === 'ETH') &&
+                      tpCoinInfo.avgPrice > 0 &&
+                      tr.targetPrice >= tpCoinInfo.avgPrice * 1.005 && (
+                        <span
+                          className="text-[10px] px-1.5 py-0.5 rounded cws-badge-info whitespace-nowrap"
+                          title="此階梯已高於 1D 高賣成本保護底線 (*1.005)，可至 16:00 雙幣看板掛高賣"
+                        >
+                          可掛1D高賣
+                        </span>
+                      )}
                     <button
                       type="button"
                       onClick={() => {
@@ -2196,8 +2272,15 @@ export default function WealthLedgerTab({
                         style={{ backgroundColor: COIN_COLORS[r.symbol] || 'var(--accent)' }}
                       />
                       <div>
-                        <div className="text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
-                          {r.symbol}{' '}
+                        <div className="text-xs font-bold flex flex-wrap items-center gap-1.5" style={{ color: 'var(--text-primary)' }}>
+                          <span>{r.symbol}</span>
+                          {Number(portfolio.positions?.[r.symbol]?.target || 0) > 0 &&
+                            Number(portfolio.positions?.[r.symbol]?.held || 0) >=
+                              Number(portfolio.positions?.[r.symbol]?.target) * 0.999 && (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded-full cws-badge-pos font-semibold">
+                                顆數已滿
+                              </span>
+                            )}
                           <span className="font-normal text-[11px]" style={{ color: 'var(--text-muted)' }}>
                             {r.name}
                           </span>

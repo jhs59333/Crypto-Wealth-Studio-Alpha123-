@@ -6,6 +6,49 @@ const ALLOWED_WEBHOOK_RULES = [
   { host: 'api.day.app', prefix: '/' },
 ];
 
+export function validateRequestOrigin(req) {
+  const originRaw = String(req?.headers?.origin || '').trim();
+  const refererRaw = String(req?.headers?.referer || '').trim();
+  const sourceHeader = originRaw || refererRaw;
+  if (!sourceHeader) return { ok: true, reason: 'no-origin' };
+  let parsed;
+  try {
+    parsed = new URL(sourceHeader);
+  } catch {
+    return { ok: false, error: 'Invalid Origin/Referer header' };
+  }
+  const srcHost = parsed.hostname.toLowerCase();
+  if (srcHost === 'localhost' || srcHost === '127.0.0.1') {
+    return { ok: true, host: srcHost };
+  }
+  const reqHostRaw = String(req?.headers?.['x-forwarded-host'] || req?.headers?.host || '').trim();
+  const reqHost = reqHostRaw.split(',')[0].trim().split(':')[0].toLowerCase();
+  if (reqHost && srcHost === reqHost) {
+    return { ok: true, host: srcHost };
+  }
+  const normalizeAllowedHost = (entry) => {
+    const trimmed = String(entry || '').trim();
+    if (!trimmed) return '';
+    try {
+      return new URL(trimmed.includes('://') ? trimmed : `https://${trimmed}`).hostname.toLowerCase();
+    } catch {
+      return trimmed.split('/')[0].split(':')[0].toLowerCase();
+    }
+  };
+  const envAllowedHosts = new Set(
+    [
+      process.env.VERCEL_URL,
+      ...String(process.env.ALLOWED_ALERT_ORIGINS || '').split(','),
+    ]
+      .map(normalizeAllowedHost)
+      .filter(Boolean)
+  );
+  if (envAllowedHosts.has(srcHost)) {
+    return { ok: true, host: srcHost };
+  }
+  return { ok: false, error: `Cross-origin request from "${srcHost}" is not allowed` };
+}
+
 export function validateAllowedWebhookUrl(raw) {
   const s = String(raw || '').trim();
   if (!s) {
@@ -71,6 +114,11 @@ export default async function handler(req, res) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   if (req?.method !== 'POST') {
     return res.status(405).json({ ok: false, error: 'Method not allowed' });
+  }
+
+  const originCheck = validateRequestOrigin(req);
+  if (!originCheck.ok) {
+    return res.status(403).json({ ok: false, error: originCheck.error });
   }
 
   let bodyObj = req.body;
