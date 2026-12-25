@@ -63,6 +63,7 @@ import {
   notifyLocalDataChanged,
   pushToGist,
   readGistConfig,
+  safeAutoPushToGist,
   smartSyncWithGist,
 } from './utils/gistSync';
 import {
@@ -436,6 +437,7 @@ export default function App() {
   const themeMountedRef = useRef(false);
   const privacyMountedRef = useRef(false);
   const pushDebounceRef = useRef(null);
+  const syncInFlightRef = useRef(false);
   const lastNetWorthCheckRef = useRef({ date: '', atMs: 0 });
   const twapPrefetchRef = useRef(new Set());
 
@@ -546,10 +548,12 @@ export default function App() {
     };
   }, [currencyPrefs?.autoRate]);
 
-  // Auto-pull/smart-sync on startup & when returning to mobile browser/PWA
+  // Auto-pull/smart-sync on startup & when returning to mobile browser/PWA (single-flight mutex)
   const runSmartSync = useCallback(async () => {
     const cfg = readGistConfig();
     if (!cfg.token || !cfg.gistId || !cfg.autoSync) return;
+    if (syncInFlightRef.current) return;
+    syncInFlightRef.current = true;
     setSyncState({ status: 'syncing', label: '同步中...' });
     try {
       const res = await smartSyncWithGist(cfg.token, cfg.gistId);
@@ -571,6 +575,8 @@ export default function App() {
       });
     } catch {
       setSyncState({ status: 'error', label: '同步失敗' });
+    } finally {
+      syncInFlightRef.current = false;
     }
   }, []);
 
@@ -595,17 +601,24 @@ export default function App() {
       pushDebounceRef.current = setTimeout(async () => {
         const latestCfg = readGistConfig();
         if (!latestCfg.token || !latestCfg.gistId || !latestCfg.autoSync) return;
-        setSyncState({ status: 'syncing', label: '上傳中...' });
+        if (syncInFlightRef.current) return;
+        syncInFlightRef.current = true;
+        setSyncState({ status: 'syncing', label: '合併上傳中...' });
         try {
-          await pushToGist(latestCfg.token, latestCfg.gistId);
+          const res = await safeAutoPushToGist(latestCfg.token, latestCfg.gistId);
           const timeLabel = new Date().toLocaleTimeString('zh-TW', {
             hour: '2-digit',
             minute: '2-digit',
             hour12: false,
           });
-          setSyncState({ status: 'synced', label: `已同步 ${timeLabel}` });
+          setSyncState({
+            status: 'synced',
+            label: res?.merged ? `已合併同步 ${timeLabel}` : `已同步 ${timeLabel}`,
+          });
         } catch {
           setSyncState({ status: 'error', label: '上傳失敗' });
+        } finally {
+          syncInFlightRef.current = false;
         }
       }, 1500);
     };

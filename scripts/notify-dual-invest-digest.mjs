@@ -14,6 +14,7 @@ import {
 import { GIST_FILENAME } from '../src/utils/gistSync.js';
 import { normalizePortfolioState } from '../src/utils/portfolioStore.js';
 import { computeDualMarketSignals } from '../src/utils/taMetrics.js';
+import { fetchSharedGistLedger, formatGistDegradeNotice } from './lib/gistLedger.mjs';
 import { dispatchMultiChannelPush } from './watch-binance-alpha-airdrops.mjs';
 
 const BINANCE_REST_HOSTS = [
@@ -43,6 +44,8 @@ export function parseCliArgs(argv = []) {
       if (val === '1605' || val === '2230' || val === 'auto') {
         args.window = val;
       }
+    } else if (a === '--privacy') {
+      args.privacy = true;
     } else if (a === '--window' && argv[i + 1]) {
       const val = String(argv[i + 1]).trim().toLowerCase();
       if (val === '1605' || val === '2230' || val === 'auto') {
@@ -271,6 +274,8 @@ export function buildDualInvestDigestMessage({
   windowMode = '2230',
   priceSource = 'baseline',
   testMode = false,
+  privacyMode = false,
+  gistError = '',
 } = {}) {
   const resolvedWindow = windowMode === '1605' ? '1605' : '2230';
   const windowLabel = WINDOW_LABELS[resolvedWindow];
@@ -294,7 +299,9 @@ export function buildDualInvestDigestMessage({
     const chgStr = `${chg >= 0 ? '+' : ''}${chg.toFixed(2)}%`;
     const allocStr =
       !coin.isSkipped && Number(coin.principalUsd) >= 10
-        ? `建議投入 $${Number(coin.principalUsd).toFixed(2)} U`
+        ? privacyMode
+          ? '建議投入 •••••'
+          : `建議投入 $${Number(coin.principalUsd).toFixed(2)} U`
         : `觀望 (${coin.skipReason || '未達下單條件'})`;
 
     const trend = coin.trend16h;
@@ -321,6 +328,10 @@ export function buildDualInvestDigestMessage({
     `📡 行情來源：${priceSource === 'binance_rest' ? 'Binance REST 即時' : priceSource === 'mixed' ? '部分即時＋快照備援' : 'COINS_CONFIG 快照備援'}`,
   ];
 
+  const degradeNotice = formatGistDegradeNotice(gistError);
+  if (degradeNotice) {
+    lines.push(degradeNotice);
+  }
   if (staleness?.isStale) {
     lines.push(`⚠️ 總經行事曆過期預警（14 天內無 Tier-1 事件）：${staleness.message}`);
   }
@@ -344,83 +355,8 @@ export function buildDualInvestDigestMessage({
  * Fetches live portfolio & Dual Investment ledger from GitHub Gist when configured,
  * falling back cleanly to PORTFOLIO_BASELINE when skipped, unconfigured, or unreachable.
  */
-export async function fetchDigestGistLedger({
-  env = process.env,
-  fetchImpl = fetch,
-  skipNetwork = false,
-  timeoutMs = 5000,
-} = {}) {
-  const token = String(env.CWS_GIST_TOKEN || '').trim();
-  const gistId = String(env.CWS_GIST_ID || '').trim();
-  if (skipNetwork || !token || !gistId) {
-    return {
-      portfolio: PORTFOLIO_BASELINE,
-      openRecords: [],
-      allRecords: [],
-      ledgerSource: 'snapshot',
-    };
-  }
-  try {
-    const res = await fetchImpl(`https://api.github.com/gists/${gistId}`, {
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: 'application/vnd.github+json',
-        'X-GitHub-Api-Version': '2022-11-28',
-      },
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    if (!res.ok) {
-      return {
-        portfolio: PORTFOLIO_BASELINE,
-        openRecords: [],
-        allRecords: [],
-        ledgerSource: 'snapshot',
-      };
-    }
-    const gistObj = await res.json();
-    const targetFile = gistObj?.files?.[GIST_FILENAME];
-    let rawContent = targetFile?.content || '';
-    if (targetFile?.truncated && targetFile?.raw_url) {
-      const rawRes = await fetchImpl(targetFile.raw_url, {
-        headers: { Authorization: `Bearer ${token}` },
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-      if (rawRes.ok) rawContent = await rawRes.text();
-    }
-    if (!rawContent) {
-      return {
-        portfolio: PORTFOLIO_BASELINE,
-        openRecords: [],
-        allRecords: [],
-        ledgerSource: 'snapshot',
-      };
-    }
-    const parsed = JSON.parse(rawContent);
-    const portData = parsed?.data?.cws_v17_portfolio_state;
-    const rawDual = parsed?.data?.cws_v17_dual_invest;
-    const normalizedDual = rawDual ? normalizeDualInvestState(rawDual) : null;
-    const hasPortfolio =
-      portData &&
-      typeof portData === 'object' &&
-      portData.binanceAvailableUsdt !== null &&
-      portData.binanceAvailableUsdt !== '' &&
-      Number.isFinite(Number(portData.binanceAvailableUsdt));
-    const allRecords = Array.isArray(normalizedDual?.records) ? normalizedDual.records : [];
-    const openRecords = allRecords.filter((r) => r && r.outcome === 'open');
-    return {
-      portfolio: hasPortfolio ? normalizePortfolioState(portData) : PORTFOLIO_BASELINE,
-      openRecords,
-      allRecords,
-      ledgerSource: hasPortfolio || normalizedDual ? 'gist' : 'snapshot',
-    };
-  } catch {
-    return {
-      portfolio: PORTFOLIO_BASELINE,
-      openRecords: [],
-      allRecords: [],
-      ledgerSource: 'snapshot',
-    };
-  }
+export async function fetchDigestGistLedger(opts = {}) {
+  return fetchSharedGistLedger(opts);
 }
 
 /**
@@ -430,6 +366,7 @@ export async function runDualDigest({
   window = 'auto',
   dryRun = false,
   testMode = false,
+  privacyMode,
   skipNetwork,
   nowMs = Date.now(),
   portfolio: overridePortfolio = null,
@@ -499,6 +436,11 @@ export async function runDualDigest({
   });
   const staleness = evaluateMacroCalendarStaleness(radarEvents, safeNow, 14);
 
+  const resolvedPrivacy =
+    privacyMode !== undefined
+      ? Boolean(privacyMode)
+      : String(env.WEALTH_LOOP_PRIVACY || '').toLowerCase() === 'true';
+
   const message = buildDualInvestDigestMessage({
     decision,
     slot,
@@ -506,6 +448,8 @@ export async function runDualDigest({
     windowMode,
     priceSource: marketData.priceSource,
     testMode,
+    privacyMode: resolvedPrivacy,
+    gistError: gistData.gistError || '',
   });
 
   const deliveries = await dispatchMultiChannelPush(message, {
@@ -538,7 +482,9 @@ async function main() {
     window: args.window,
     dryRun: args.dryRun,
     testMode: args.test,
+    privacyMode: args.privacy ? true : undefined,
   });
+  const isActionsEnv = process.env.GITHUB_ACTIONS === 'true';
   console.log(
     JSON.stringify(
       {
@@ -554,7 +500,7 @@ async function main() {
         isStale14d: res.staleness?.isStale,
         strikes: res.message?.strikes,
         title: res.message?.title,
-        body: res.message?.body,
+        ...(isActionsEnv ? { bodyRedacted: true } : { body: res.message?.body }),
         deliveries: res.deliveries,
       },
       null,

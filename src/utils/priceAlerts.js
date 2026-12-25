@@ -1,7 +1,8 @@
-import { PORTFOLIO_UPDATED_EVENT, readPortfolioState } from './portfolioStore';
+import { PORTFOLIO_UPDATED_EVENT, readPortfolioState } from './portfolioStore.js';
 
 export const ALERT_CONFIG_KEY = 'cws_v17_alert_config';
 export const ALERT_HISTORY_KEY = 'cws_v17_alert_history';
+export const ALERT_COOLDOWNS_KEY = 'cws_v17_alert_cooldowns';
 export const ALERT_HISTORY_UPDATED_EVENT = 'cws-alert-history-updated';
 
 const LIVE_PRICE_SOURCES = new Set(['ws', 'rest', 'okx-rest']);
@@ -279,17 +280,57 @@ export async function sendAlertNotification({ title, body, config, skipSound = f
   return { webhookAttempted: false, webhookOk: true, webhookStatus: null, webhookError: '' };
 }
 
-const lastTriggered = {};
+let lastTriggeredMem = {};
+
+function readAlertCooldowns() {
+  try {
+    if (typeof localStorage === 'undefined') return lastTriggeredMem;
+    const raw = localStorage.getItem(ALERT_COOLDOWNS_KEY);
+    if (!raw) return lastTriggeredMem;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object') {
+      lastTriggeredMem = { ...parsed, ...lastTriggeredMem };
+    }
+  } catch {
+    // ignore
+  }
+  return lastTriggeredMem;
+}
+
+function writeAlertCooldowns(map) {
+  lastTriggeredMem = map;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(ALERT_COOLDOWNS_KEY, JSON.stringify(map));
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function resetAlertCooldowns() {
+  lastTriggeredMem = {};
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(ALERT_COOLDOWNS_KEY);
+    }
+  } catch {
+    // ignore
+  }
+}
 
 export function evaluatePriceAlerts(prices, config) {
   if (!config?.enabled || !prices) return [];
   const nowMs = Date.now();
   const cooldownMs = (config.cooldownMinutes || 15) * 60 * 1000;
   const triggered = [];
+  const cooldowns = { ...readAlertCooldowns() };
+  let cooldownDirty = false;
 
   const checkTrigger = (key, title, body) => {
-    if (lastTriggered[key] && nowMs - lastTriggered[key] < cooldownMs) return;
-    lastTriggered[key] = nowMs;
+    if (cooldowns[key] && nowMs - cooldowns[key] < cooldownMs) return;
+    cooldowns[key] = nowMs;
+    cooldownDirty = true;
     triggered.push({ key, title, body });
   };
 
@@ -380,7 +421,8 @@ export function evaluatePriceAlerts(prices, config) {
     if (!Number.isFinite(live) || live <= 0) continue;
     const tranches = Array.isArray(tpPlans[sym]) ? tpPlans[sym] : [];
     for (const tranche of tranches) {
-      if (!tranche || !(tranche.targetPrice > 0) || !(tranche.sellPct > 0)) continue;
+      if (!tranche || tranche.status === 'executed') continue;
+      if (!(tranche.targetPrice > 0) || !(tranche.sellPct > 0)) continue;
       if (live >= tranche.targetPrice) {
         checkTrigger(
           `tp-${sym}-${tranche.id}`,
@@ -392,6 +434,9 @@ export function evaluatePriceAlerts(prices, config) {
   }
 
   if (triggered.length > 0) {
+    if (cooldownDirty) {
+      writeAlertCooldowns(cooldowns);
+    }
     appendAlertHistory(triggered);
     if (config?.soundEnabled) {
       playAlertBeep();
@@ -406,21 +451,34 @@ export function evaluatePriceAlerts(prices, config) {
       });
     }
     if (config?.webhookUrl && /^https?:\/\//i.test(config.webhookUrl)) {
-      if (triggered.length === 1) {
+      const dispatchTitle =
+        triggered.length === 1
+          ? triggered[0].title
+          : `🔔 同時觸發 ${triggered.length} 筆價格預警`;
+      const dispatchBody =
+        triggered.length === 1
+          ? triggered[0].body
+          : triggered.map((t) => `• ${t.title}：${t.body}`).join('\n');
+      Promise.resolve(
         postWebhookMessage(
           config.webhookUrl,
-          triggered[0].title,
-          triggered[0].body,
+          dispatchTitle,
+          dispatchBody,
           config?.useProxy !== false
-        );
-      } else {
-        postWebhookMessage(
-          config.webhookUrl,
-          `🔔 同時觸發 ${triggered.length} 筆價格預警`,
-          triggered.map((t) => `• ${t.title}：${t.body}`).join('\n'),
-          config?.useProxy !== false
-        );
-      }
+        )
+      )
+        .then((res) => {
+          if (res && res.webhookAttempted && !res.webhookOk) {
+            appendAlertHistory([
+              {
+                key: `webhook-err-${nowMs}`,
+                title: '⚠️ Webhook 推播失敗',
+                body: `${res.webhookError || '未知錯誤'}（原提醒：${dispatchTitle}）`,
+              },
+            ]);
+          }
+        })
+        .catch(() => {});
     }
   }
   return triggered;
