@@ -1,4 +1,177 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
+
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+let modalIdSeq = 0;
+const openModalStack = [];
+let savedBodyOverflow = null;
+
+export function ModalShell({
+  isOpen,
+  onClose,
+  ariaLabel,
+  maxWidthClass = 'max-w-lg',
+  align = 'center',
+  className = '',
+  children,
+}) {
+  const panelRef = useRef(null);
+  const prevFocusRef = useRef(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  useEffect(() => {
+    if (!isOpen || typeof document === 'undefined' || typeof window === 'undefined') return undefined;
+    const id = ++modalIdSeq;
+    prevFocusRef.current = document.activeElement;
+    if (openModalStack.length === 0) {
+      savedBodyOverflow = document.body.style.overflow;
+      document.body.style.overflow = 'hidden';
+    }
+    openModalStack.push(id);
+
+    // Move focus into the dialog once on open without re-running on parent re-renders
+    if (panelRef.current && !panelRef.current.contains(document.activeElement)) {
+      try {
+        panelRef.current.focus();
+      } catch {
+        // ignore focus errors in non-DOM envs
+      }
+    }
+
+    const onKeyDown = (e) => {
+      // Only the topmost open modal handles Escape and Tab trapping
+      if (openModalStack[openModalStack.length - 1] !== id) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onCloseRef.current?.();
+        return;
+      }
+      if (e.key !== 'Tab' || !panelRef.current) return;
+      const focusables = Array.from(panelRef.current.querySelectorAll(FOCUSABLE_SELECTOR)).filter(
+        (el) => el.offsetParent !== null
+      );
+      if (focusables.length === 0) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (e.shiftKey) {
+        if (document.activeElement === first || !panelRef.current.contains(document.activeElement)) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (document.activeElement === last || !panelRef.current.contains(document.activeElement)) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      const idx = openModalStack.lastIndexOf(id);
+      if (idx !== -1) openModalStack.splice(idx, 1);
+      if (openModalStack.length === 0) {
+        document.body.style.overflow = savedBodyOverflow ?? '';
+        savedBodyOverflow = null;
+      }
+      const prevEl = prevFocusRef.current;
+      if (prevEl && (openModalStack.length === 0 || prevEl.isConnected)) {
+        try {
+          prevEl.focus?.();
+        } catch {
+          // ignore detached node
+        }
+      }
+    };
+  }, [isOpen]);
+
+  if (!isOpen) return null;
+
+  const alignClass = align === 'top' ? 'items-start pt-[10vh]' : 'items-center';
+
+  return (
+    <div
+      className={`fixed inset-0 z-50 flex justify-center bg-slate-950/60 p-3 sm:p-4 backdrop-blur-sm ${alignClass}`}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onCloseRef.current?.();
+      }}
+    >
+      <div
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label={ariaLabel}
+        tabIndex={-1}
+        className={`cws-bento w-full ${maxWidthClass} max-h-[92vh] overflow-y-auto shadow-2xl border outline-none ${className}`}
+        style={{
+          backgroundColor: 'var(--bg-card)',
+          borderColor: 'var(--border-strong)',
+        }}
+      >
+        {children}
+      </div>
+    </div>
+  );
+}
+
+export function ConfirmDialog({
+  isOpen,
+  title = '確認操作',
+  message = '',
+  confirmLabel = '確定',
+  cancelLabel = '取消',
+  tone = 'accent',
+  onConfirm,
+  onCancel,
+}) {
+  if (!isOpen) return null;
+  const confirmStyle =
+    tone === 'danger'
+      ? { backgroundColor: 'var(--negative)', color: '#ffffff' }
+      : { backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' };
+
+  return (
+    <ModalShell
+      isOpen={isOpen}
+      onClose={onCancel}
+      ariaLabel={title}
+      maxWidthClass="max-w-md"
+      className="p-5 space-y-4"
+    >
+      <div className="space-y-1.5">
+        <h3 className="text-base font-bold" style={{ color: 'var(--text-primary)' }}>
+          {title}
+        </h3>
+        {message && (
+          <p
+            className="text-xs sm:text-sm leading-relaxed whitespace-pre-line break-words"
+            style={{ color: 'var(--text-secondary)' }}
+          >
+            {message}
+          </p>
+        )}
+      </div>
+      <div className="flex items-center justify-end gap-2 pt-2 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+        <button
+          type="button"
+          onClick={onCancel}
+          className="px-4 py-2 min-h-[40px] rounded-xl text-xs font-semibold cws-elevated hover:opacity-90"
+        >
+          {cancelLabel}
+        </button>
+        <button
+          type="button"
+          onClick={onConfirm}
+          className="px-4 py-2 min-h-[40px] rounded-xl text-xs font-bold transition hover:opacity-90"
+          style={confirmStyle}
+        >
+          {confirmLabel}
+        </button>
+      </div>
+    </ModalShell>
+  );
+}
 
 export function SectionHeader({
   icon: Icon,

@@ -40,13 +40,39 @@ const KIND_ICON = {
   allocation_drift: Scale,
 };
 
-export default function DailyAutopilotBar({
+function getAutopilotDismissKey() {
+  const dateKey = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Taipei' });
+  return `cws_v17_autopilot_dismissed_${dateKey}`;
+}
+
+function readDismissedIds() {
+  try {
+    if (typeof sessionStorage === 'undefined') return {};
+    const raw = sessionStorage.getItem(getAutopilotDismissKey());
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeDismissedIds(next) {
+  try {
+    if (typeof sessionStorage === 'undefined') return;
+    sessionStorage.setItem(getAutopilotDismissKey(), JSON.stringify(next || {}));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function DailyAutopilotBar({
   actions = [],
   ritualProgress = null,
   onExecuteAction,
 }) {
   const [expanded, setExpanded] = useState(() => actions.some((a) => a.severity === 'high'));
-  const [dismissedIds, setDismissedIds] = useState({});
+  const [dismissedIds, setDismissedIds] = useState(readDismissedIds);
   const userToggledRef = useRef(false);
 
   const visibleActions = actions.filter((a) => !dismissedIds[a.id]);
@@ -249,10 +275,16 @@ export default function DailyAutopilotBar({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setDismissedIds((prev) => ({ ...prev, [act.id]: true }))}
+                    onClick={() =>
+                      setDismissedIds((prev) => {
+                        const next = { ...prev, [act.id]: true };
+                        writeDismissedIds(next);
+                        return next;
+                      })
+                    }
                     aria-label="今日暫時略過此提示"
                     title="今日暫時略過此提示"
-                    className="p-1.5 rounded-lg hover:opacity-75"
+                    className="p-2 min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg hover:opacity-75"
                     style={{ color: 'var(--text-muted)' }}
                   >
                     <X className="w-3.5 h-3.5" />
@@ -266,3 +298,5 @@ export default function DailyAutopilotBar({
     </section>
   );
 }
+
+export default React.memo(DailyAutopilotBar);

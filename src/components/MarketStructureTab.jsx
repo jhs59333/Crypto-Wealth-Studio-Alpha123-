@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -31,7 +31,8 @@ import {
 import EtfFlowChart from './EtfFlowChart';
 import PerpetualFundingRadar from './PerpetualFundingRadar';
 import UsDebtChart from './UsDebtChart';
-const WolfyWaveTab = lazy(() => import('./WolfyWaveTab'));
+import { lazyWithChunkRetry } from '../utils/chunkRetry';
+const WolfyWaveTab = lazyWithChunkRetry(() => import('./WolfyWaveTab'));
 
 const MARKET_SUB_TABS = [
   { id: 'kline', label: 'K 線結構 & ETF' },
@@ -1928,7 +1929,8 @@ export default function MarketStructureTab({
       </div>
 
       {/* Sub-view 3: Macro & US Debt */}
-      <div className={activeSubTab === 'macro' ? 'space-y-5' : 'hidden'}>
+      {activeSubTab === 'macro' && (
+      <div className="space-y-5">
       {/* Section 4A: 零人工維護 · 即時總經與市場情緒脈動 */}
       <div className="cws-panel rounded-2xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2036,6 +2038,7 @@ export default function MarketStructureTab({
       {/* Section 4A-DEBT: 美國聯邦總國債趨勢圖表 */}
       <UsDebtChart us10yAnchor={liveMacro?.anchors?.us10y || null} />
       </div>
+      )}
 
       {/* Sub-view 1B: US Spot BTC / ETH ETF Flows */}
       <div className={activeSubTab === 'kline' ? 'space-y-5' : 'hidden'}>
@@ -2128,30 +2131,25 @@ export default function MarketStructureTab({
         />
 
         {showEtfTable && (
-          <div className="overflow-x-auto cws-card rounded-xl p-2 sm:p-3">
-            <table className="w-full text-xs border-collapse">
-              <thead>
-                <tr className="border-b text-left" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
-                  <th className="py-2 px-2">日期</th>
-                  <th className="py-2 px-2 text-right">當日總淨流</th>
-                  <th className="py-2 px-2 text-right">{etfTab === 'btc' ? 'IBIT (貝萊德)' : 'ETHA (貝萊德)'}</th>
-                  <th className="py-2 px-2 text-right">{etfTab === 'btc' ? 'FBTC (富達)' : 'FETH (富達)'}</th>
-                  <th className="py-2 px-2 text-right">{etfTab === 'btc' ? 'Grayscale (BTC/GBTC)' : 'ETHE (灰度)'}</th>
-                  <th className="py-2 px-2">備註 / 其他發行商</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
-                {etfRows.map((row) => {
-                  const isHoliday = row.status === '休市';
-                  const isPending = !isHoliday && typeof row.totalM !== 'number';
-                  const col1 = etfTab === 'btc' ? row.ibitM : row.ethaM;
-                  const col2 = etfTab === 'btc' ? row.fbtcM : row.fethM;
-                  const col3 = etfTab === 'btc' ? row.grayscaleM : row.etheM;
-                  return (
-                    <tr key={row.date} className={isHoliday ? 'opacity-65' : 'transition hover:opacity-95'}>
-                      <td className="py-2 px-2 font-num font-semibold whitespace-nowrap">{row.date}</td>
-                      <td
-                        className="py-2 px-2 text-right font-num font-bold whitespace-nowrap"
+          <div className="cws-card rounded-xl p-2 sm:p-3">
+            {/* Mobile ETF cards */}
+            <div className="md:hidden space-y-2">
+              {etfRows.map((row) => {
+                const isHoliday = row.status === '休市';
+                const isPending = !isHoliday && typeof row.totalM !== 'number';
+                const col1 = etfTab === 'btc' ? row.ibitM : row.ethaM;
+                const col2 = etfTab === 'btc' ? row.fbtcM : row.fethM;
+                const col3 = etfTab === 'btc' ? row.grayscaleM : row.etheM;
+                return (
+                  <div
+                    key={row.date}
+                    className={`rounded-xl p-3 space-y-1.5 text-xs border ${isHoliday ? 'opacity-65' : ''}`}
+                    style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-num font-bold">{row.date}</span>
+                      <span
+                        className="font-num font-bold"
                         style={{
                           color: isHoliday
                             ? 'var(--text-muted)'
@@ -2167,33 +2165,104 @@ export default function MarketStructureTab({
                             ? '待確認'
                             : '待結算'
                           : formatFlowM(row.totalM)}
-                      </td>
-                      <td className="py-2 px-2 text-right font-num whitespace-nowrap" style={{ color: flowColor(col1) }}>
-                        {isHoliday ? '—' : formatFlowM(col1)}
-                      </td>
-                      <td className="py-2 px-2 text-right font-num whitespace-nowrap" style={{ color: flowColor(col2) }}>
-                        {isHoliday ? '—' : formatFlowM(col2)}
-                      </td>
-                      <td className="py-2 px-2 text-right font-num whitespace-nowrap" style={{ color: flowColor(col3) }}>
-                        {isHoliday ? '—' : formatFlowM(col3)}
-                      </td>
-                      <td className="py-2 px-2 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                      </span>
+                    </div>
+                    {!isHoliday && (
+                      <div className="grid grid-cols-3 gap-2 text-[11px] font-num">
+                        <div>
+                          <div style={{ color: 'var(--text-muted)' }}>{etfTab === 'btc' ? 'IBIT' : 'ETHA'}</div>
+                          <div style={{ color: flowColor(col1) }}>{formatFlowM(col1)}</div>
+                        </div>
+                        <div>
+                          <div style={{ color: 'var(--text-muted)' }}>{etfTab === 'btc' ? 'FBTC' : 'FETH'}</div>
+                          <div style={{ color: flowColor(col2) }}>{formatFlowM(col2)}</div>
+                        </div>
+                        <div>
+                          <div style={{ color: 'var(--text-muted)' }}>{etfTab === 'btc' ? 'Grayscale' : 'ETHE'}</div>
+                          <div style={{ color: flowColor(col3) }}>{formatFlowM(col3)}</div>
+                        </div>
+                      </div>
+                    )}
+                    {row.note && (
+                      <div className="text-[11px] leading-snug" style={{ color: 'var(--text-secondary)' }}>
                         {row.note}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Desktop ETF table */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-xs border-collapse">
+                <thead>
+                  <tr className="border-b text-left" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
+                    <th className="py-2 px-2">日期</th>
+                    <th className="py-2 px-2 text-right">當日總淨流</th>
+                    <th className="py-2 px-2 text-right">{etfTab === 'btc' ? 'IBIT (貝萊德)' : 'ETHA (貝萊德)'}</th>
+                    <th className="py-2 px-2 text-right">{etfTab === 'btc' ? 'FBTC (富達)' : 'FETH (富達)'}</th>
+                    <th className="py-2 px-2 text-right">{etfTab === 'btc' ? 'Grayscale (BTC/GBTC)' : 'ETHE (灰度)'}</th>
+                    <th className="py-2 px-2">備註 / 其他發行商</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
+                  {etfRows.map((row) => {
+                    const isHoliday = row.status === '休市';
+                    const isPending = !isHoliday && typeof row.totalM !== 'number';
+                    const col1 = etfTab === 'btc' ? row.ibitM : row.ethaM;
+                    const col2 = etfTab === 'btc' ? row.fbtcM : row.fethM;
+                    const col3 = etfTab === 'btc' ? row.grayscaleM : row.etheM;
+                    return (
+                      <tr key={row.date} className={isHoliday ? 'opacity-65' : 'transition hover:opacity-95'}>
+                        <td className="py-2 px-2 font-num font-semibold whitespace-nowrap">{row.date}</td>
+                        <td
+                          className="py-2 px-2 text-right font-num font-bold whitespace-nowrap"
+                          style={{
+                            color: isHoliday
+                              ? 'var(--text-muted)'
+                              : isPending
+                              ? 'var(--warning)'
+                              : flowColor(row.totalM),
+                          }}
+                        >
+                          {isHoliday
+                            ? '休市 (無交易)'
+                            : isPending
+                            ? row.status === '待確認'
+                              ? '待確認'
+                              : '待結算'
+                            : formatFlowM(row.totalM)}
+                        </td>
+                        <td className="py-2 px-2 text-right font-num whitespace-nowrap" style={{ color: flowColor(col1) }}>
+                          {isHoliday ? '—' : formatFlowM(col1)}
+                        </td>
+                        <td className="py-2 px-2 text-right font-num whitespace-nowrap" style={{ color: flowColor(col2) }}>
+                          {isHoliday ? '—' : formatFlowM(col2)}
+                        </td>
+                        <td className="py-2 px-2 text-right font-num whitespace-nowrap" style={{ color: flowColor(col3) }}>
+                          {isHoliday ? '—' : formatFlowM(col3)}
+                        </td>
+                        <td className="py-2 px-2 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                          {row.note}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
       </div>
       </div>
 
       {/* Sub-view 2: 6-Coin Perpetual Funding Radar */}
-      <div className={activeSubTab === 'funding' ? 'space-y-5' : 'hidden'}>
-        <PerpetualFundingRadar syncTrigger={derivSyncNonce} />
-      </div>
+      {activeSubTab === 'funding' && (
+        <div className="space-y-5">
+          <PerpetualFundingRadar syncTrigger={derivSyncNonce} />
+        </div>
+      )}
 
       {/* Sub-view 4: Wolfy Wave Index (WWI) */}
       {activeSubTab === 'wolfy' && (

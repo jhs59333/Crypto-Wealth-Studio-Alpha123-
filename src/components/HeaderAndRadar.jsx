@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Bell,
@@ -135,6 +135,52 @@ function CorridorBar({ symbol, price, config }) {
   );
 }
 
+const MacroCountdownChip = React.memo(function MacroCountdownChip({ events }) {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      setNowMs(Date.now());
+    }, 1000);
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        setNowMs(Date.now());
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibility);
+    }
+    return () => {
+      clearInterval(timer);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibility);
+      }
+    };
+  }, []);
+  const sorted = useMemo(
+    () =>
+      [...(Array.isArray(events) ? events : [])].sort(
+        (a, b) => new Date(a.targetIso).getTime() - new Date(b.targetIso).getTime()
+      ),
+    [events]
+  );
+  const nextRadarEvent =
+    sorted.find((ev) => new Date(ev.targetIso).getTime() > nowMs - 2 * 3600 * 1000) ||
+    sorted[sorted.length - 1] ||
+    null;
+  if (!nextRadarEvent) return null;
+  return (
+    <>
+      <span className="hidden xl:inline opacity-40">·</span>
+      <span className="hidden xl:inline-flex items-center gap-1 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+        <Clock className="w-3 h-3" style={{ color: 'var(--warning)' }} />
+        <span className="truncate max-w-[160px]">{nextRadarEvent.title}</span>
+        <strong style={{ color: 'var(--accent)' }}>{formatCountdown(nextRadarEvent.targetIso, nowMs)}</strong>
+      </span>
+    </>
+  );
+});
+
 export default function HeaderAndRadar({
   theme,
   setTheme,
@@ -159,7 +205,6 @@ export default function HeaderAndRadar({
   onUpdateCurrencyPrefs,
   onOpenCommandPalette,
 }) {
-  const [nowMs, setNowMs] = useState(() => Date.now());
   const [radarExpanded, setRadarExpanded] = useState(() => {
     try {
       return localStorage.getItem('cws_v17_header_radar_open') === 'true';
@@ -213,11 +258,6 @@ export default function HeaderAndRadar({
   }, []);
 
   useEffect(() => {
-    const timer = setInterval(() => setNowMs(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, []);
-
-  useEffect(() => {
     if (!isSettingsOpen && !isAlertModalOpen) return;
     const onKeyDown = (e) => {
       if (e.key === 'Escape') {
@@ -249,14 +289,6 @@ export default function HeaderAndRadar({
   const btcChg = Number.isFinite(rawBtcChg) ? rawBtcChg : COINS_CONFIG[0].fallbackChange24h;
   const ethChg = Number.isFinite(rawEthChg) ? rawEthChg : COINS_CONFIG[1].fallbackChange24h;
   const ethBtcRatio = btcPrice > 0 ? ethPrice / btcPrice : 0;
-
-  const sortedRadarEvents = [...RADAR_EVENTS].sort(
-    (a, b) => new Date(a.targetIso).getTime() - new Date(b.targetIso).getTime()
-  );
-  const nextRadarEvent =
-    sortedRadarEvents.find((ev) => new Date(ev.targetIso).getTime() > nowMs - 2 * 3600 * 1000) ||
-    sortedRadarEvents[sortedRadarEvents.length - 1] ||
-    null;
 
   const isTwd = currencyPrefs?.currency === 'TWD';
   const fxRate = Number(currencyPrefs?.usdTwdRate || 32.5);
@@ -420,16 +452,7 @@ export default function HeaderAndRadar({
                   {ethChg >= 0 ? '+' : ''}{Number(ethChg).toFixed(1)}%
                 </span>
               </span>
-              {nextRadarEvent && (
-                <>
-                  <span className="hidden xl:inline opacity-40">·</span>
-                  <span className="hidden xl:inline-flex items-center gap-1 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                    <Clock className="w-3 h-3" style={{ color: 'var(--warning)' }} />
-                    <span className="truncate max-w-[160px]">{nextRadarEvent.title}</span>
-                    <strong style={{ color: 'var(--accent)' }}>{formatCountdown(nextRadarEvent.targetIso, nowMs)}</strong>
-                  </span>
-                </>
-              )}
+              <MacroCountdownChip events={RADAR_EVENTS} />
               {radarExpanded ? (
                 <ChevronUp className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
               ) : (
@@ -441,18 +464,30 @@ export default function HeaderAndRadar({
           {/* Right: Uncluttered Action Controls (Command Palette, Cloud Sync, Privacy Mask, Settings Popover) */}
           <div className="relative flex items-center gap-2 shrink-0">
             {onOpenCommandPalette && (
-              <button
-                type="button"
-                onClick={onOpenCommandPalette}
-                title="開啟快速跳轉與指令面板 (Ctrl/Cmd + K)"
-                aria-label="開啟快速跳轉指令面板"
-                className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold border transition hover:opacity-90"
-                style={{ backgroundColor: 'var(--bg-card)', color: 'var(--text-secondary)', borderColor: 'var(--border-subtle)' }}
-              >
-                <Search className="w-3.5 h-3.5" />
-                <span className="hidden xl:inline">快速跳轉</span>
-                <kbd className="cws-kbd">⌘K</kbd>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={onOpenCommandPalette}
+                  title="開啟快速跳轉與指令面板"
+                  aria-label="開啟快速指令面板"
+                  className="sm:hidden inline-flex items-center justify-center min-h-[36px] min-w-[36px] rounded-xl border transition hover:opacity-90"
+                  style={{ backgroundColor: 'var(--bg-card)', color: 'var(--text-secondary)', borderColor: 'var(--border-subtle)' }}
+                >
+                  <Search className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenCommandPalette}
+                  title="開啟快速跳轉與指令面板 (Ctrl/Cmd + K)"
+                  aria-label="開啟快速跳轉指令面板"
+                  className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold border transition hover:opacity-90"
+                  style={{ backgroundColor: 'var(--bg-card)', color: 'var(--text-secondary)', borderColor: 'var(--border-subtle)' }}
+                >
+                  <Search className="w-3.5 h-3.5" />
+                  <span className="hidden xl:inline">快速跳轉</span>
+                  <kbd className="cws-kbd">⌘K</kbd>
+                </button>
+              </>
             )}
             <button
               type="button"
