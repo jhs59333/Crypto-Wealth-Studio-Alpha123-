@@ -43,9 +43,9 @@ export const MACRO_LOCK_BUFFER_MS = 2 * 3600 * 1000;
 export const PRE_ROLLOVER_NOTIFY_MS = 10 * 60 * 1000; // 15:50 CST (10m before 16:00 CST)
 
 const TIER1_MACRO_RE =
-  /\b(FOMC|NFP|CPI|PCE|PPI)\b|最高級央行事件|一級就業催化劑|一級通膨催化劑|非農|通膨|利率決議|央行/i;
+  /\b(FOMC|NFP|CPI|PCE|PPI)\b|\(\s*Tier-1\s*\)|最高級央行事件|一級就業催化劑|一級通膨催化劑|非農|通膨|利率決議|央行/i;
 const TIER2_MACRO_RE =
-  /\b(ISM|PMI|ADP|CLAIMS|RETAIL)\b|一級就業與服務業數據|初領失業金|失業金|服務業|製造業|零售銷售/i;
+  /\b(ISM|PMI|ADP|CLAIMS|RETAIL)\b|\(\s*Tier-2\s*\)|一級就業與服務業數據|初領失業金|失業金|服務業|製造業|零售銷售|選擇權到期|期權到期|大額交割|options?\s*expiry/i;
 const ALPHA_EVENT_RE = /^alpha-|Alpha\s*競賽/i;
 const LEGACY_8H_RE = /00:00–08:00|08:00–16:00|16:00–24:00|8H/i;
 const sessionNotifiedEvents = new Set();
@@ -935,6 +935,45 @@ function resolveEthDeepWaterTarget(ethSpot, portfolio) {
   };
 }
 
+export function resolveBtcDeepWaterTarget(btcSpot, portfolio) {
+  const safeSpot = Number(btcSpot || 0);
+  const filledMap = portfolio?.realFilledOrderIds || {};
+  const orders = Array.isArray(portfolio?.deepWaterOrders) ? portfolio.deepWaterOrders : [];
+  const btcOrders = orders.filter(
+    (order) => order && String(order.symbol || '').toUpperCase() === 'BTC' && Number(order.limitPrice) > 0
+  );
+
+  const activeBelowSpot = btcOrders
+    .filter((order) => !filledMap[order.id] && Number(order.limitPrice) < safeSpot)
+    .sort((a, b) => Number(b.limitPrice) - Number(a.limitPrice));
+
+  if (activeBelowSpot.length > 0) {
+    const bestOrder = activeBelowSpot[0];
+    const line = Number(bestOrder.limitPrice);
+    const tick = ensureBuyLowStrike(line, safeSpot, BTC_STRIKE_TICK, 'BTC');
+    return {
+      line,
+      tick,
+      label: bestOrder.label ? `${fmtUsdText('BTC', tick)}（對齊 ${bestOrder.label}）` : `${fmtUsdText('BTC', tick)} 深水掛單`,
+    };
+  }
+
+  if (safeSpot > BTC_DEEP_WATER_TICK) {
+    return {
+      line: BTC_DEEP_WATER_LINE,
+      tick: BTC_DEEP_WATER_TICK,
+      label: '$52,750 深水基準',
+    };
+  }
+
+  const fallbackTick = ensureBuyLowStrike(safeSpot * 0.92, safeSpot, BTC_STRIKE_TICK, 'BTC');
+  return {
+    line: fallbackTick,
+    tick: fallbackTick,
+    label: `現價低於 $52,750，動態深水 ${fmtUsdText('BTC', fallbackTick)}`,
+  };
+}
+
 function fmtUsdText(sym, val) {
   const num = Number(val || 0);
   return `$${num.toLocaleString('en-US', {
@@ -1325,6 +1364,7 @@ export function computeDailyDualDecision({
   const btcLowGapGuard = btcTargetQty > 0 && btcGapQty / btcTargetQty < LOW_REMAINING_GAP_RATIO;
   const ethLowGapGuard = ethTargetQty > 0 && ethGapQty / ethTargetQty < LOW_REMAINING_GAP_RATIO;
 
+  const btcDeepTarget = resolveBtcDeepWaterTarget(btcSpot, portfolio);
   const ethDeepTarget = resolveEthDeepWaterTarget(ethSpot, portfolio);
   const macroStatus = evaluateMacroLockWindow(radarEvents, slot, safeNow);
   const currentTier1 = macroStatus.currentRoundTier1;
@@ -1462,8 +1502,8 @@ export function computeDailyDualDecision({
     const spot = sym === 'BTC' ? btcSpot : ethSpot;
     const tick = getTickSize(sym);
     const sig = resolvedSignals[sym];
-    const deepLine = sym === 'BTC' ? BTC_DEEP_WATER_LINE : ethDeepTarget.line;
-    const deepTick = sym === 'BTC' ? BTC_DEEP_WATER_TICK : ethDeepTarget.tick;
+    const deepLine = sym === 'BTC' ? btcDeepTarget.line : ethDeepTarget.line;
+    const deepTick = sym === 'BTC' ? btcDeepTarget.tick : ethDeepTarget.tick;
     const dMin = sym === 'BTC' ? 0.022 : 0.032;
     const dMax = 0.14;
     const sigmaFrac = (sig.sigmaEffPct || (sym === 'BTC' ? 3.0 : 4.2)) / 100;
@@ -1546,7 +1586,7 @@ export function computeDailyDualDecision({
       farStrike = ensureBuyLowStrike(nearStrike - tick, spot, tick, sym);
     }
 
-    const isDeepFar = sym === 'BTC' ? farStrike <= BTC_DEEP_WATER_TICK : farStrike <= ethDeepTarget.tick;
+    const isDeepFar = sym === 'BTC' ? farStrike <= btcDeepTarget.tick : farStrike <= ethDeepTarget.tick;
     return {
       nearStrike,
       farStrike,
@@ -1574,7 +1614,7 @@ export function computeDailyDualDecision({
       return { ...baseStrikes, isLowGapDeepUnlocked: false };
     }
     const tick = getTickSize(sym);
-    const deepCeiling = sym === 'BTC' ? BTC_DEEP_WATER_TICK : ethDeepTarget.tick;
+    const deepCeiling = sym === 'BTC' ? btcDeepTarget.tick : ethDeepTarget.tick;
     const candidate =
       spot > deepCeiling ? Math.min(baseStrikes.farStrike, deepCeiling) : baseStrikes.farStrike;
     const lockedDeepStrike = ensureBuyLowStrike(candidate, spot, tick, sym);
@@ -1619,31 +1659,53 @@ export function computeDailyDualDecision({
     ethStrikes.isSingleStrike ? ethStrikes.farStrike : ethStrikes.nearStrike
   );
 
-  const btcUnlockDeep = btcStrikes.farStrike <= BTC_DEEP_WATER_TICK;
-  const ethUnlockDeep = ethStrikes.farStrike <= ethDeepTarget.tick;
-  const totalCashCap =
-    btcUnlockDeep || ethUnlockDeep ? freeCashBeforeDeepWater : freeCashStandard;
-
-  const rawTotal = btcRawBudget + ethRawBudget;
-  let btcFinalBudget = 0;
-  let ethFinalBudget = 0;
-  let isCashCapped = false;
-
-  if (rawTotal > 0) {
-    if (totalCashCap <= 0) {
-      isCashCapped = true;
-    } else if (rawTotal <= totalCashCap) {
-      btcFinalBudget = btcRawBudget;
-      ethFinalBudget = ethRawBudget;
-    } else {
-      const scale = totalCashCap / rawTotal;
-      btcFinalBudget = floor2(btcRawBudget * scale);
-      ethFinalBudget = floor2(ethRawBudget * scale);
-      isCashCapped = true;
+  // Layered 50% deep-water reserve protection:
+  // Non-deep legs (near 40% or coins above their active deep tick) are strictly capped at freeCashStandard.
+  // Only coins with rawBudget > 0 and strike <= activeDeepTick may unlock the 50% deep-water reserve.
+  const splitCoinParts = (sym, rawBudget, strikes) => {
+    if (rawBudget <= 0) return { nonDeep: 0, deep: 0 };
+    const deepTick = sym === 'BTC' ? btcDeepTarget.tick : ethDeepTarget.tick;
+    if (strikes.isSingleStrike || rawBudget < MIN_SPLIT_COIN_USD) {
+      return strikes.farStrike <= deepTick
+        ? { nonDeep: 0, deep: rawBudget }
+        : { nonDeep: rawBudget, deep: 0 };
     }
-  }
+    const nearRaw = floor2(rawBudget * 0.4);
+    const farRaw = floor2(rawBudget - nearRaw);
+    const nearPart = strikes.nearStrike <= deepTick ? { nonDeep: 0, deep: nearRaw } : { nonDeep: nearRaw, deep: 0 };
+    const farPart = strikes.farStrike <= deepTick ? { nonDeep: 0, deep: farRaw } : { nonDeep: farRaw, deep: 0 };
+    return {
+      nonDeep: round2(nearPart.nonDeep + farPart.nonDeep),
+      deep: round2(nearPart.deep + farPart.deep),
+    };
+  };
 
-  const buildTranchesAndCoin = (sym, budgetUsd, strikes, gapQty, lowGapGuard, spot, change24h) => {
+  const btcParts = splitCoinParts('BTC', btcRawBudget, btcStrikes);
+  const ethParts = splitCoinParts('ETH', ethRawBudget, ethStrikes);
+
+  const nonDeepTotal = btcParts.nonDeep + ethParts.nonDeep;
+  const nonDeepScale =
+    nonDeepTotal > 0 ? Math.min(1, freeCashStandard / nonDeepTotal) : 1;
+  const btcNonDeepAlloc = floor2(btcParts.nonDeep * nonDeepScale);
+  const ethNonDeepAlloc = floor2(ethParts.nonDeep * nonDeepScale);
+  const totalNonDeepAlloc = round2(btcNonDeepAlloc + ethNonDeepAlloc);
+
+  const deepCashCap = Math.max(0, floor2(freeCashBeforeDeepWater - totalNonDeepAlloc));
+  const deepTotal = btcParts.deep + ethParts.deep;
+  const deepScale = deepTotal > 0 ? Math.min(1, deepCashCap / deepTotal) : 1;
+  const btcDeepAlloc = floor2(btcParts.deep * deepScale);
+  const ethDeepAlloc = floor2(ethParts.deep * deepScale);
+
+  const btcFinalBudget = round2(btcNonDeepAlloc + btcDeepAlloc);
+  const ethFinalBudget = round2(ethNonDeepAlloc + ethDeepAlloc);
+  const btcUnlockDeep = btcRawBudget > 0 && btcStrikes.farStrike <= btcDeepTarget.tick;
+  const ethUnlockDeep = ethRawBudget > 0 && ethStrikes.farStrike <= ethDeepTarget.tick;
+  const totalCashCap = btcUnlockDeep || ethUnlockDeep ? freeCashBeforeDeepWater : freeCashStandard;
+  const rawTotal = btcRawBudget + ethRawBudget;
+  const isCashCapped = rawTotal > 0 && btcFinalBudget + ethFinalBudget < rawTotal - 0.01;
+
+  const buildTranchesAndCoin = (sym, nonDeepAlloc, deepAlloc, strikes, gapQty, lowGapGuard, spot, change24h) => {
+    const budgetUsd = round2(nonDeepAlloc + deepAlloc);
     const sig = resolvedSignals[sym];
     const knife = knifeBySym[sym];
     const postEx = postExercise[sym];
@@ -1652,6 +1714,9 @@ export function computeDailyDualDecision({
     const tick = getTickSize(sym);
     const rawApr = Number(customAprs?.[sym]);
     const aprPct = Number.isFinite(rawApr) && rawApr >= 0 ? rawApr : DEFAULT_REFERENCE_APR;
+    const rawFarApr = customAprs?.far?.[sym];
+    const farAprNum = rawFarApr === '' || rawFarApr === null || rawFarApr === undefined ? NaN : Number(rawFarApr);
+    const farAprPct = Number.isFinite(farAprNum) && farAprNum > 0 ? farAprNum : aprPct;
     const rawSellApr = Number(customAprs?.sellHigh?.[sym]);
     const sellHighAprPct = Number.isFinite(rawSellApr) && rawSellApr >= 0 ? rawSellApr : aprPct;
 
@@ -1748,6 +1813,8 @@ export function computeDailyDualDecision({
     const effectiveBudget = belowMinimum ? 0 : budgetUsd;
 
     const makeTranche = (role, label, usd, strikePrice) => {
+      const isFarRole = role === 'far' || role === 'deep' || role === 'ref_far' || role === 'ref_deep';
+      const legAprPct = isFarRole ? farAprPct : aprPct;
       const discountPct = spot > 0 && strikePrice > 0 ? round2(((spot - strikePrice) / spot) * 100) : 0;
       const fairMeta = computeMinFairApr({
         spot,
@@ -1755,10 +1822,10 @@ export function computeDailyDualDecision({
         sigmaEffPct: sig.sigmaEffPct,
         tauDays: slot.tauDays,
       });
-      const estInterest1d = round2(usd * (aprPct / 100) * (TENOR_DAYS / DAYS_PER_YEAR));
+      const estInterest1d = round2(usd * (legAprPct / 100) * (TENOR_DAYS / DAYS_PER_YEAR));
       const flex1d = round2(usd * (BINANCE_FLEX_APR / 100) * (TENOR_DAYS / DAYS_PER_YEAR));
       const aprEvaluation = evaluateAprEdge({
-        aprPct,
+        aprPct: legAprPct,
         principalUsd: usd,
         minFairAprPct: fairMeta.minFairAprPct,
         tenorDays: TENOR_DAYS,
@@ -1769,7 +1836,8 @@ export function computeDailyDualDecision({
         principalUsd: usd,
         strikePrice,
         discountPct,
-        isDeepWater: sym === 'BTC' ? strikePrice <= BTC_DEEP_WATER_TICK : strikePrice <= ethDeepTarget.tick,
+        aprPct: legAprPct,
+        isDeepWater: sym === 'BTC' ? strikePrice <= btcDeepTarget.tick : strikePrice <= ethDeepTarget.tick,
         minFairAprPct: fairMeta.minFairAprPct,
         impliedExerciseProbPct: fairMeta.impliedExerciseProbPct,
         estInterest1d,
@@ -1779,6 +1847,9 @@ export function computeDailyDualDecision({
       };
     };
 
+    const deepTick = sym === 'BTC' ? btcDeepTarget.tick : ethDeepTarget.tick;
+    const nearIsDeep = strikes.nearStrike <= deepTick;
+    const farIsDeep = strikes.farStrike <= deepTick;
     const tranches = [];
     if (effectiveBudget >= MIN_ORDER_USD) {
       if (strikes.isSingleStrike || effectiveBudget < MIN_SPLIT_COIN_USD) {
@@ -1788,6 +1859,18 @@ export function computeDailyDualDecision({
           ? '深防單檔'
           : '精準單檔';
         tranches.push(makeTranche('far', singleLabel, effectiveBudget, strikes.farStrike));
+      } else if (!nearIsDeep && farIsDeep) {
+        // Strictly cap non-deep near leg at nonDeepAlloc so 50% deep-water reserve can never leak into near strike
+        const nearUsd = Math.min(floor2(effectiveBudget * 0.4), floor2(nonDeepAlloc));
+        const farUsd = floor2(effectiveBudget - nearUsd);
+        if (nearUsd < MIN_ORDER_USD && farUsd >= MIN_ORDER_USD) {
+          tranches.push(makeTranche('far', '深防單檔 (50%深水保護)', effectiveBudget, strikes.farStrike));
+        } else if (farUsd < MIN_ORDER_USD && nearUsd >= MIN_ORDER_USD) {
+          tranches.push(makeTranche('near', '近防單檔', nearUsd, strikes.nearStrike));
+        } else if (nearUsd >= MIN_ORDER_USD && farUsd >= MIN_ORDER_USD) {
+          tranches.push(makeTranche('near', '近防收息層 (40%)', nearUsd, strikes.nearStrike));
+          tranches.push(makeTranche('far', '深防接針層 (60%)', farUsd, strikes.farStrike));
+        }
       } else {
         const nearUsd = floor2(effectiveBudget * 0.4);
         const farUsd = floor2(effectiveBudget - nearUsd);
@@ -1802,7 +1885,7 @@ export function computeDailyDualDecision({
 
     const totalCoinPrincipal = round2(tranches.reduce((s, t) => s + t.principalUsd, 0));
     const primaryTranche = tranches[0] || makeTranche('reference', '觀望參考檔', 0, strikes.farStrike);
-    const deepTickTarget = sym === 'BTC' ? BTC_DEEP_WATER_TICK : ethDeepTarget.tick;
+    const deepTickTarget = sym === 'BTC' ? btcDeepTarget.tick : ethDeepTarget.tick;
     const fallbackDeep = ensureBuyLowStrike(
       spot * (sym === 'BTC' ? 0.92 : 0.9),
       spot,
@@ -1837,6 +1920,14 @@ export function computeDailyDualDecision({
     else if (knife.triggered) skipReason = `接飛刀熔斷觸發：${knife.reasons.join('；')}`;
     else if (totalCoinPrincipal < MIN_ORDER_USD) skipReason = '現金保留給定投／深水保護／低於幣安最低申購額 $10';
 
+    const farLegRef =
+      tranches.find((t) => t.role === 'far' || t.role === 'deep') || referenceStrikes.far;
+    const farEvalStatus = farLegRef?.aprEvaluation?.status || farLegRef?.aprEvaluation?.verdict || '';
+    const farSpotLimitRecommended = Boolean(
+      farLegRef &&
+        (farEvalStatus === 'low_yield_limit_better' || farEvalStatus === 'negative_ev')
+    );
+
     return {
       symbol: sym,
       tickSize: tick,
@@ -1856,6 +1947,8 @@ export function computeDailyDualDecision({
       isSkipped: totalCoinPrincipal <= 0,
       skipReason,
       suggestedAprPct: aprPct,
+      suggestedFarAprPct: farAprPct,
+      farSpotLimitRecommended,
       minFairAprPct: primaryTranche.minFairAprPct,
       impliedExerciseProbPct: primaryTranche.impliedExerciseProbPct,
       aprEvaluation: primaryTranche.aprEvaluation,
@@ -1878,7 +1971,8 @@ export function computeDailyDualDecision({
 
   const btcDecision = buildTranchesAndCoin(
     'BTC',
-    btcFinalBudget,
+    btcNonDeepAlloc,
+    btcDeepAlloc,
     btcStrikes,
     btcGapQty,
     btcLowGapGuard,
@@ -1887,7 +1981,8 @@ export function computeDailyDualDecision({
   );
   const ethDecision = buildTranchesAndCoin(
     'ETH',
-    ethFinalBudget,
+    ethNonDeepAlloc,
+    ethDeepAlloc,
     ethStrikes,
     ethGapQty,
     ethLowGapGuard,
@@ -2015,6 +2110,7 @@ export function createDefaultCoinConfig(sym) {
     tier: 'balanced',
     targetPrice: 0,
     aprPct: DEFAULT_REFERENCE_APR,
+    farAprPct: '',
     sellHighAprPct: DEFAULT_REFERENCE_APR,
     autoSyncToPortfolio: true,
   };
@@ -2059,6 +2155,8 @@ function normalizeCoinConfig(raw, sym, isLegacySchema = false) {
   if (isLegacySchema && LEGACY_8H_DEFAULT_APRS.has(aprPct)) {
     aprPct = DEFAULT_REFERENCE_APR;
   }
+  const rawFarApr = toFiniteOrNull(raw.farAprPct);
+  const farAprPct = rawFarApr !== null && rawFarApr > 0 ? rawFarApr : '';
   const rawSellApr = toFiniteOrNull(raw.sellHighAprPct);
   const sellHighAprPct =
     rawSellApr !== null && rawSellApr >= 0 ? rawSellApr : aprPct;
@@ -2072,12 +2170,13 @@ function normalizeCoinConfig(raw, sym, isLegacySchema = false) {
     tier: validTiers.has(raw.tier) ? raw.tier : def.tier,
     targetPrice: targetPrice !== null && targetPrice > 0 ? targetPrice : 0,
     aprPct,
+    farAprPct,
     sellHighAprPct,
     autoSyncToPortfolio: raw.autoSyncToPortfolio !== false,
   };
 }
 
-function normalizeDualInvestRecord(rec, isLegacySchema = false) {
+export function normalizeDualInvestRecord(rec, isLegacySchema = false) {
   if (!rec || typeof rec !== 'object') return null;
   const sym = String(rec.symbol || '').toUpperCase();
   if (sym !== 'BTC' && sym !== 'ETH') return null;
@@ -2183,6 +2282,7 @@ function normalizeDualInvestRecord(rec, isLegacySchema = false) {
     earnedInterestUsd,
     acquiredQty,
     effectiveEntryPrice,
+    ...(typeof rec.csvRowHash === 'string' && rec.csvRowHash ? { csvRowHash: rec.csvRowHash } : {}),
     syncedToPortfolio: Boolean(rec.syncedToPortfolio),
     portfolioSyncRefId: rec.portfolioSyncRefId ? String(rec.portfolioSyncRefId) : null,
     note: typeof rec.note === 'string' ? rec.note : '',

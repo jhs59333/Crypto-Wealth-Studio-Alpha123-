@@ -45,6 +45,7 @@ import {
   readDualInvestState,
 } from '../utils/dualInvestEngine';
 import { buildDailyAutopilotActions, computeDailyRitualProgress } from '../utils/autopilotEngine';
+import { computeDualMarketSignals } from '../utils/taMetrics';
 import { readDualTwapCache } from '../utils/dualTwap';
 import { readAlphaAccounts } from '../utils/alphaStore';
 import DualInvestmentPanel, { DualInvestCountdownBadge } from './DualInvestmentPanel';
@@ -54,6 +55,18 @@ import { MetricWell } from './ui/Primitives';
 
 function maskValue(privacyMode, formatted) {
   return privacyMode ? '•••••' : formatted;
+}
+
+function readCachedDualKlinesCoins() {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const rawKlines = localStorage.getItem('cws_v17_dual_klines_cache');
+    if (!rawKlines) return null;
+    const parsedK = JSON.parse(rawKlines);
+    return parsedK?.coins && typeof parsedK.coins === 'object' ? parsedK.coins : null;
+  } catch {
+    return null;
+  }
 }
 
 function formatBreakevenPct(held, avgPrice, currentPrice) {
@@ -103,6 +116,7 @@ export default function OverviewTab({
   const [dualOpenSummary, setDualOpenSummary] = useState(() =>
     getOpenDualInvestSummary(readDualInvestState().records)
   );
+  const [dualKlinesCoinsSnap, setDualKlinesCoinsSnap] = useState(readCachedDualKlinesCoins);
 
   const portfolioMountedRef = useRef(false);
   const skipNextPortfolioSaveRef = useRef(false);
@@ -168,19 +182,32 @@ export default function OverviewTab({
       const nextDual = readDualInvestState();
       setDualStateSnapshot(nextDual);
       setDualOpenSummary(getOpenDualInvestSummary(nextDual.records));
+      setDualKlinesCoinsSnap(readCachedDualKlinesCoins());
     };
     const onDualUpdated = (evt) => {
       const nextDual = evt?.detail?.state || readDualInvestState();
       setDualStateSnapshot(nextDual);
       setDualOpenSummary(getOpenDualInvestSummary(nextDual.records));
+      setDualKlinesCoinsSnap(readCachedDualKlinesCoins());
+    };
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        setDualKlinesCoinsSnap(readCachedDualKlinesCoins());
+      }
     };
     window.addEventListener(PORTFOLIO_UPDATED_EVENT, onPortfolioUpdated);
     window.addEventListener(CLOUD_APPLIED_EVENT, onCloudApplied);
     window.addEventListener(DUAL_INVEST_UPDATED_EVENT, onDualUpdated);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
     return () => {
       window.removeEventListener(PORTFOLIO_UPDATED_EVENT, onPortfolioUpdated);
       window.removeEventListener(CLOUD_APPLIED_EVENT, onCloudApplied);
       window.removeEventListener(DUAL_INVEST_UPDATED_EVENT, onDualUpdated);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
     };
   }, []);
 
@@ -202,8 +229,11 @@ export default function OverviewTab({
   const linkPrice = livePrice('LINK');
 
   const orderCalculations = useMemo(
-    () => summarizeDeepWaterOrders(portfolio, prices, fallbackPrices),
-    [portfolio, prices, fallbackPrices]
+    () =>
+      summarizeDeepWaterOrders(portfolio, prices, fallbackPrices, {
+        openLockedUsd: dualOpenSummary.openLockedUsd,
+      }),
+    [portfolio, prices, fallbackPrices, dualOpenSummary.openLockedUsd]
   );
 
   const handleRealFill = (order) => {
@@ -319,8 +349,11 @@ export default function OverviewTab({
   };
 
   const dailyDcaPreview = useMemo(
-    () => buildDailyDcaPreview(portfolio, prices),
-    [portfolio, prices]
+    () =>
+      buildDailyDcaPreview(portfolio, prices, {
+        openLockedUsd: dualOpenSummary.openLockedUsd,
+      }),
+    [portfolio, prices, dualOpenSummary.openLockedUsd]
   );
 
   const handleToggleGapAwareDca = () => {
@@ -333,7 +366,8 @@ export default function OverviewTab({
   };
 
   const handleExecuteDailyDca = (skipConfirm = false) => {
-    const preview = buildDailyDcaPreview(portfolio, prices);
+    const dcaOpts = { openLockedUsd: dualOpenSummary.openLockedUsd };
+    const preview = buildDailyDcaPreview(portfolio, prices, dcaOpts);
     if (!preview.executable) {
       window.alert(
         preview.gapAwareMode && preview.pausedExchanges.length > 0
@@ -351,7 +385,7 @@ export default function OverviewTab({
     }
 
     const dateKey = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Taipei' });
-    setPortfolio((prev) => executeDailyDca(prev, prices, dateKey).portfolio);
+    setPortfolio((prev) => executeDailyDca(prev, prices, dateKey, dcaOpts).portfolio);
 
     setDcaToast('已完成今日雙線定投實盤入帳！');
     setTimeout(() => setDcaToast(''), 3200);
@@ -446,6 +480,12 @@ export default function OverviewTab({
   const autopilotActions = useMemo(() => {
     const unreadIds = Array.isArray(alphaAnnState?.unreadIds) ? alphaAnnState.unreadIds : [];
     const alphaItems = Array.isArray(alphaAnnState?.items) ? alphaAnnState.items : [];
+    const cachedSignals = dualKlinesCoinsSnap
+      ? {
+          BTC: computeDualMarketSignals(dualKlinesCoinsSnap.BTC || {}, prices?.BTC || {}, 'BTC'),
+          ETH: computeDualMarketSignals(dualKlinesCoinsSnap.ETH || {}, prices?.ETH || {}, 'ETH'),
+        }
+      : null;
     return buildDailyAutopilotActions({
       portfolio,
       dualState: dualStateSnapshot,
@@ -455,10 +495,11 @@ export default function OverviewTab({
       alphaLatestTitle: alphaItems[0]?.title || '',
       alphaAccounts: readAlphaAccounts(),
       twapMap: readDualTwapCache(),
+      marketSignals: cachedSignals,
       nowMs: Date.now(),
       privacyMode,
     });
-  }, [portfolio, dualStateSnapshot, prices, radarEvents, alphaAnnState, privacyMode]);
+  }, [portfolio, dualStateSnapshot, prices, radarEvents, alphaAnnState, dualKlinesCoinsSnap, privacyMode]);
 
   const ritualProgress = useMemo(
     () =>
@@ -466,10 +507,11 @@ export default function OverviewTab({
         portfolio,
         dualState: dualStateSnapshot,
         alphaAccounts: readAlphaAccounts(),
+        prices,
         radarEvents,
         nowMs: Date.now(),
       }),
-    [portfolio, dualStateSnapshot, radarEvents, alphaAnnState]
+    [portfolio, dualStateSnapshot, prices, radarEvents, alphaAnnState]
   );
 
   const handleExecuteAutopilotAction = (action) => {
@@ -493,6 +535,14 @@ export default function OverviewTab({
     }
     if (action.kind === 'take_profit_hit') {
       onJumpToWealth?.(action.payload);
+      return;
+    }
+    if (action.kind === 'allocation_drift') {
+      onJumpToWealth?.({ subTab: 'allocation' });
+      return;
+    }
+    if (action.kind === 'macro_calendar_stale') {
+      onJumpToMarket?.('macro');
       return;
     }
     if (action.kind === 'alpha_airdrop_unread' || action.kind === 'alpha_checkin_pending') {

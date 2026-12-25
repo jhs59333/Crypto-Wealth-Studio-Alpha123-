@@ -79,10 +79,12 @@ import {
   normalizeDualInvestState,
   parseSettlementTimeMs,
   readDualInvestState,
+  resolveBtcDeepWaterTarget,
   round2,
   settleDualInvestRecord,
   triggerDailyRolloverNotification,
 } from '../utils/dualInvestEngine';
+import { computeWolfyWave, estimateFallbackTipHeight } from '../utils/wolfyWaveEngine';
 import DualTrendRadar from './DualTrendRadar';
 
 export {
@@ -143,7 +145,7 @@ function maskValue(privacyMode, text) {
 }
 
 function resolveActiveDeepTick(sym, spot, portfolio) {
-  if (sym === 'BTC') return BTC_DEEP_WATER_TICK;
+  if (sym === 'BTC') return resolveBtcDeepWaterTarget(spot, portfolio).tick;
   const ethTick = getTickSize('ETH');
   const filledMap = portfolio?.realFilledOrderIds || {};
   const orders = Array.isArray(portfolio?.deepWaterOrders) ? portfolio.deepWaterOrders : [];
@@ -573,6 +575,24 @@ export default function DualInvestmentPanel({
         Number.isFinite(Number(dualState.eth?.aprPct))
           ? Number(dualState.eth.aprPct)
           : DEFAULT_REFERENCE_APR,
+      far: {
+        BTC:
+          dualState.btc?.farAprPct !== '' &&
+          dualState.btc?.farAprPct !== null &&
+          dualState.btc?.farAprPct !== undefined &&
+          Number.isFinite(Number(dualState.btc?.farAprPct)) &&
+          Number(dualState.btc?.farAprPct) > 0
+            ? Number(dualState.btc.farAprPct)
+            : undefined,
+        ETH:
+          dualState.eth?.farAprPct !== '' &&
+          dualState.eth?.farAprPct !== null &&
+          dualState.eth?.farAprPct !== undefined &&
+          Number.isFinite(Number(dualState.eth?.farAprPct)) &&
+          Number(dualState.eth?.farAprPct) > 0
+            ? Number(dualState.eth.farAprPct)
+            : undefined,
+      },
       sellHigh: {
         BTC:
           dualState.btc?.sellHighAprPct !== '' &&
@@ -596,7 +616,14 @@ export default function DualInvestmentPanel({
             : DEFAULT_REFERENCE_APR,
       },
     }),
-    [dualState.btc?.aprPct, dualState.eth?.aprPct, dualState.btc?.sellHighAprPct, dualState.eth?.sellHighAprPct]
+    [
+      dualState.btc?.aprPct,
+      dualState.eth?.aprPct,
+      dualState.btc?.farAprPct,
+      dualState.eth?.farAprPct,
+      dualState.btc?.sellHighAprPct,
+      dualState.eth?.sellHighAprPct,
+    ]
   );
 
   const allRecords = useMemo(() => dualState.records || [], [dualState.records]);
@@ -1180,6 +1207,14 @@ export default function DualInvestmentPanel({
       return;
     }
 
+    const legEval = (rec.tranches || []).find((t) => t.role === role)?.aprEvaluation || rec.aprEvaluation;
+    if (legEval?.status === 'negative_ev' && typeof window !== 'undefined' && typeof window.confirm === 'function') {
+      const msg = privacyMode
+        ? `⚠️ 此筆 ${sym} 雙幣低買評估為「負期望值 (APR 低於 fairApr)」\n確定仍要記錄此單嗎？`
+        : `⚠️ 此筆 ${sym} 雙幣低買（$${ticket.principalUsd.toFixed(2)} U @ ${formatPriceUsd(sym, ticket.strikePrice)}）評估為負 EV（APR ${ticket.aprPct}% < fairApr）。\n確定仍要記錄此單嗎？`;
+      if (!window.confirm(msg)) return;
+    }
+
     const existingRecords = Array.isArray(dualState.records) ? dualState.records : [];
     const alreadyOpenSame = existingRecords.some(
       (r) =>
@@ -1387,6 +1422,14 @@ export default function DualInvestmentPanel({
     if (candidateLegs.length === 0) {
       showToast('目前為熔斷封鎖或剩餘可動用資金不足，無可申購分檔');
       return;
+    }
+
+    const hasNegEv = candidateLegs.some(({ tr }) => tr.aprEvaluation?.status === 'negative_ev');
+    if (hasNegEv && typeof window !== 'undefined' && typeof window.confirm === 'function') {
+      const confirmMsg = privacyMode
+        ? '⚠️ 本輪包含負 EV（APR 低於公平門檻）分檔，確定仍要一鍵記錄嗎？'
+        : '⚠️ 本輪包含負 EV（APR 低於公平門檻）分檔，建議核對幣安實盤 APR 或改掛現貨深水單。確定仍要記錄嗎？';
+      if (!window.confirm(confirmMsg)) return;
     }
 
     for (const { sym, tr } of candidateLegs) {
@@ -1626,6 +1669,16 @@ export default function DualInvestmentPanel({
           : `${sym} 非深水防線點位不可動用 50% 深水預備金（上限 $${maxCap.toFixed(2)} U，退守 <= $${deepTick.toLocaleString('en-US')} 方可解鎖）`
       );
       return;
+    }
+    const manualCoinRec = activeDecision.coins?.[sym];
+    const manualOverrideRisk =
+      Boolean(manualCoinRec?.knifeStatus?.triggered) ||
+      manualCoinRec?.aprEvaluation?.status === 'negative_ev';
+    if (manualOverrideRisk && typeof window !== 'undefined' && typeof window.confirm === 'function') {
+      const reason = manualCoinRec?.knifeStatus?.triggered ? '接飛刀熔斷生效中' : '負 EV (APR 低於 fairApr)';
+      if (!window.confirm(`⚠️ ${sym} 目前為「${reason}」，確定手動覆寫並記錄此筆雙幣單嗎？`)) {
+        return;
+      }
     }
     const nowIso = hasNowOverride
       ? new Date(effectiveNowMs).toISOString()
@@ -2360,6 +2413,16 @@ export default function DualInvestmentPanel({
                       }}
                       className="w-20 rounded-lg px-2 py-1 text-xs font-num font-bold cws-input"
                     />
+                    <span className="font-semibold ml-1">遠檔 APR% (選填)：</span>
+                    <input
+                      type={privacyMode ? 'password' : 'number'}
+                      min="0"
+                      step="1"
+                      placeholder={String(manual.cfg.aprPct ?? DEFAULT_REFERENCE_APR)}
+                      value={manual.cfg.farAprPct ?? ''}
+                      onChange={(e) => updateCoinConfig(sym, { farAprPct: e.target.value })}
+                      className="w-16 rounded-lg px-2 py-1 text-xs font-num cws-input"
+                    />
                     <span className="text-[11px] font-num" style={{ color: 'var(--text-muted)' }}>
                       公平門檻 minFairApr：
                       <strong className="ml-1" style={{ color: 'var(--accent)' }}>
@@ -2375,6 +2438,11 @@ export default function DualInvestmentPanel({
                 {rec.aprEvaluation?.status !== 'fair_ev' && (
                   <div className="text-[11px]" style={{ color: rec.aprEvaluation?.status === 'low_yield_limit_better' ? 'var(--warning)' : 'var(--negative)' }}>
                     {rec.aprEvaluation?.message}
+                  </div>
+                )}
+                {rec.farSpotLimitRecommended && (
+                  <div className="text-[11px] font-semibold" style={{ color: 'var(--warning)' }}>
+                    💡 遠檔獨立評估建議：遠檔 APR（{rec.suggestedFarAprPct}%）偏低，本輪建議僅開近防 40%，深防 60% 改留現貨深水限價單＋活期。
                   </div>
                 )}
               </div>
@@ -2661,6 +2729,24 @@ export default function DualInvestmentPanel({
                       </span>
                     </div>
 
+                    {(() => {
+                      const wwiSnap = computeWolfyWave(estimateFallbackTipHeight());
+                      const wwiVal = Number(wwiSnap?.wwi ?? 0.5);
+                      const wwiLabel =
+                        wwiVal < 0.25
+                          ? '週期冰點築底，謹防過早賤賣底倉'
+                          : wwiVal > 0.75
+                          ? '進入主升／過熱區，優先分批止盈或搭高賣'
+                          : '中性過渡區，維持成本底線保護';
+                      return (
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] px-2.5 py-1.5 rounded-lg" style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-secondary)' }}>
+                          <span>狼波週期紀律錨點（WWI <strong className="font-num">{wwiVal.toFixed(2)}</strong>）</span>
+                          <span className="font-semibold" style={{ color: wwiVal > 0.75 ? 'var(--warning)' : wwiVal < 0.25 ? 'var(--positive)' : 'var(--accent)' }}>
+                            {wwiLabel}
+                          </span>
+                        </div>
+                      );
+                    })()}
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-semibold">高賣實盤 APR (%)：</span>
                       <input

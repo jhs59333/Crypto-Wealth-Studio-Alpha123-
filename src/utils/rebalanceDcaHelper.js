@@ -165,6 +165,7 @@ export function computeGapAdjustedDcaWeights({
   rows = [],
   currentWeights = {},
   totalWeight = 100,
+  respectTargetQtyCap = false,
 } = {}) {
   const safeTotalWeight =
     Number.isFinite(Number(totalWeight)) && Number(totalWeight) > 0
@@ -188,11 +189,27 @@ export function computeGapAdjustedDcaWeights({
 
   const gapUsdBySym = {};
   const scoreBySym = {};
+  const cappedBySym = {};
   let totalGapUsdRaw = 0;
   let totalScore = 0;
 
   for (const sym of COCKPIT_SYMBOLS) {
-    const { gapUsd, score } = resolveRowGap(rowBySym[sym]);
+    const row = rowBySym[sym];
+    const targetQty = Number(row?.targetQty);
+    const heldQty = Number(row?.heldQty);
+    const isQtyCapped =
+      Boolean(respectTargetQtyCap) &&
+      Number.isFinite(targetQty) &&
+      targetQty > 0 &&
+      Number.isFinite(heldQty) &&
+      heldQty >= targetQty * 0.999;
+    cappedBySym[sym] = isQtyCapped;
+    if (isQtyCapped) {
+      gapUsdBySym[sym] = 0;
+      scoreBySym[sym] = 0;
+      continue;
+    }
+    const { gapUsd, score } = resolveRowGap(row);
     gapUsdBySym[sym] = Number(gapUsd.toFixed(2));
     scoreBySym[sym] = score;
     totalGapUsdRaw += gapUsd;
@@ -216,6 +233,7 @@ export function computeGapAdjustedDcaWeights({
       newWeight,
       delta,
       gapUsd: gapUsdBySym[sym],
+      cappedByTargetQty: Boolean(cappedBySym[sym]),
     };
   });
 
@@ -242,6 +260,7 @@ export function computeGapAdjustedDcaWeights({
         newWeight: newW,
         delta: newW - oldW,
         gapUsd: gapUsdBySym[sym],
+        cappedByTargetQty: Boolean(cappedBySym[sym]),
       };
     });
     const subChanged = subChanges.some((c) => c.delta !== 0);

@@ -91,6 +91,7 @@ export default function CsvReconcileModal({
   const [dualState, setDualState] = useState(readDualInvestState);
   const [selectedMap, setSelectedMap] = useState({});
   const [statusFilter, setStatusFilter] = useState('all');
+  const [markSettledDualSynced, setMarkSettledDualSynced] = useState(true);
   const [importFeedback, setImportFeedback] = useState(null);
 
   const fileInputRef = useRef(null);
@@ -240,7 +241,9 @@ export default function CsvReconcileModal({
 
     if (dualItems.length > 0) {
       const latestDual = readDualInvestState();
-      const dualRes = applyReconciledDualRows(latestDual, dualItems);
+      const dualRes = applyReconciledDualRows(latestDual, dualItems, {
+        markSynced: markSettledDualSynced,
+      });
       dualApplied = Number(dualRes?.appliedCount || 0);
       if (dualApplied > 0 && dualRes?.nextDualState) {
         const savedDual = saveDualInvestState(dualRes.nextDualState, { origin: 'csv-reconcile' });
@@ -518,6 +521,16 @@ export default function CsvReconcileModal({
                     全部取消
                   </button>
                 </div>
+                {allItems.some((it) => it.kind === 'dual' && it.outcome !== 'open') && (
+                  <label className="w-full flex items-center gap-2 pt-1 text-[11px] cursor-pointer" style={{ color: 'var(--text-secondary)' }}>
+                    <input
+                      type="checkbox"
+                      checked={markSettledDualSynced}
+                      onChange={(e) => setMarkSettledDualSynced(e.target.checked)}
+                    />
+                    <span>已結算雙幣僅補記歷史追蹤（不重複改寫實盤餘額）</span>
+                  </label>
+                )}
               </div>
             )}
 
