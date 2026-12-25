@@ -3,6 +3,10 @@ import React, { useEffect, useRef } from 'react';
 const FOCUSABLE_SELECTOR =
   'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
+let modalIdSeq = 0;
+const openModalStack = [];
+let savedBodyOverflow = null;
+
 export function ModalShell({
   isOpen,
   onClose,
@@ -14,17 +18,34 @@ export function ModalShell({
 }) {
   const panelRef = useRef(null);
   const prevFocusRef = useRef(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     if (!isOpen || typeof document === 'undefined' || typeof window === 'undefined') return undefined;
+    const id = ++modalIdSeq;
     prevFocusRef.current = document.activeElement;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
+    if (openModalStack.length === 0) {
+      savedBodyOverflow = document.body.style.overflow;
+      document.body.style.overflow = 'hidden';
+    }
+    openModalStack.push(id);
+
+    // Move focus into the dialog once on open without re-running on parent re-renders
+    if (panelRef.current && !panelRef.current.contains(document.activeElement)) {
+      try {
+        panelRef.current.focus();
+      } catch {
+        // ignore focus errors in non-DOM envs
+      }
+    }
 
     const onKeyDown = (e) => {
+      // Only the topmost open modal handles Escape and Tab trapping
+      if (openModalStack[openModalStack.length - 1] !== id) return;
       if (e.key === 'Escape') {
         e.preventDefault();
-        onClose?.();
+        onCloseRef.current?.();
         return;
       }
       if (e.key !== 'Tab' || !panelRef.current) return;
@@ -48,14 +69,22 @@ export function ModalShell({
     window.addEventListener('keydown', onKeyDown);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
-      document.body.style.overflow = prevOverflow;
-      try {
-        prevFocusRef.current?.focus?.();
-      } catch {
-        // ignore detached node
+      const idx = openModalStack.lastIndexOf(id);
+      if (idx !== -1) openModalStack.splice(idx, 1);
+      if (openModalStack.length === 0) {
+        document.body.style.overflow = savedBodyOverflow ?? '';
+        savedBodyOverflow = null;
+      }
+      const prevEl = prevFocusRef.current;
+      if (prevEl && (openModalStack.length === 0 || prevEl.isConnected)) {
+        try {
+          prevEl.focus?.();
+        } catch {
+          // ignore detached node
+        }
       }
     };
-  }, [isOpen, onClose]);
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -65,7 +94,7 @@ export function ModalShell({
     <div
       className={`fixed inset-0 z-50 flex justify-center bg-slate-950/60 p-3 sm:p-4 backdrop-blur-sm ${alignClass}`}
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose?.();
+        if (e.target === e.currentTarget) onCloseRef.current?.();
       }}
     >
       <div
@@ -73,7 +102,8 @@ export function ModalShell({
         role="dialog"
         aria-modal="true"
         aria-label={ariaLabel}
-        className={`cws-bento w-full ${maxWidthClass} max-h-[92vh] overflow-y-auto shadow-2xl border ${className}`}
+        tabIndex={-1}
+        className={`cws-bento w-full ${maxWidthClass} max-h-[92vh] overflow-y-auto shadow-2xl border outline-none ${className}`}
         style={{
           backgroundColor: 'var(--bg-card)',
           borderColor: 'var(--border-strong)',
