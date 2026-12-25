@@ -54,6 +54,22 @@ test('1. api/send-alert.js enforces method 405, SSRF allowlist & same-origin gua
     validateRequestOrigin({ headers: { host: 'app.vercel.app', origin: 'https://evil.example.com' } }).ok,
     false
   );
+  assert.equal(
+    validateRequestOrigin({ headers: { host: 'app.vercel.app', origin: 'https://evil-attacker.vercel.app' } }).ok,
+    false
+  );
+
+  // Third-party *.vercel.app cross-origin POST -> 403
+  const resVercel403 = createMockRes();
+  await sendAlertHandler(
+    {
+      method: 'POST',
+      headers: { host: 'app.vercel.app', origin: 'https://evil-attacker.vercel.app' },
+      body: { webhookUrl: 'https://discord.com/api/webhooks/1/a', title: 't', body: 'b' },
+    },
+    resVercel403
+  );
+  assert.equal(resVercel403.statusCode, 403);
 
   // Cross-origin POST -> 403
   const res403 = createMockRes();

@@ -3,7 +3,21 @@ import { normalizePortfolioState } from '../../src/utils/portfolioStore.js';
 import { normalizeDualInvestState } from '../../src/utils/dualInvestEngine.js';
 import { GIST_FILENAME } from '../../src/utils/gistSync.js';
 
+export const ALPHA_WATCH_GIST_FILENAME = 'cws_v17_alpha_watch_state.json';
+
 export { GIST_FILENAME };
+
+async function readGistFileContent(fileObj, token, fetchImpl, timeoutMs) {
+  let rawContent = fileObj?.content || '';
+  if (fileObj?.truncated && fileObj?.raw_url) {
+    const rawRes = await fetchImpl(fileObj.raw_url, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (rawRes.ok) rawContent = await rawRes.text();
+  }
+  return rawContent;
+}
 
 export function formatGistDegradeNotice(gistError) {
   const err = String(gistError || '').trim();
@@ -59,15 +73,26 @@ export async function fetchSharedGistLedger({
     }
 
     const gistObj = await res.json();
-    const targetFile = gistObj?.files?.[GIST_FILENAME];
-    let rawContent = targetFile?.content || '';
-    if (targetFile?.truncated && targetFile?.raw_url) {
-      const rawRes = await fetchImpl(targetFile.raw_url, {
-        headers: { Authorization: `Bearer ${token}` },
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-      if (rawRes.ok) rawContent = await rawRes.text();
+
+    // Read isolated alpha watcher state file first (immune to browser pushToGist overwrites)
+    let isolatedWatchState = null;
+    const watchFile = gistObj?.files?.[ALPHA_WATCH_GIST_FILENAME];
+    if (watchFile) {
+      try {
+        const rawWatchContent = await readGistFileContent(watchFile, token, fetchImpl, timeoutMs);
+        if (rawWatchContent) {
+          const parsedWatch = JSON.parse(rawWatchContent);
+          if (parsedWatch && typeof parsedWatch === 'object') {
+            isolatedWatchState = parsedWatch;
+          }
+        }
+      } catch {
+        // fall back to legacy embedded field below
+      }
     }
+
+    const targetFile = gistObj?.files?.[GIST_FILENAME];
+    const rawContent = await readGistFileContent(targetFile, token, fetchImpl, timeoutMs);
     if (!rawContent) {
       return {
         portfolio: PORTFOLIO_BASELINE,
@@ -76,7 +101,7 @@ export async function fetchSharedGistLedger({
         allRecords: [],
         alphaAccounts: [],
         autoBalanceUnlogged: true,
-        alphaWatchState: null,
+        alphaWatchState: isolatedWatchState,
         ledgerSource: 'snapshot',
         gistError: 'Gist 內容為空',
         rawGistPayload: null,
@@ -87,7 +112,9 @@ export async function fetchSharedGistLedger({
     const portData = parsed?.data?.cws_v17_portfolio_state;
     const rawDual = parsed?.data?.cws_v17_dual_invest;
     const rawAlphaAccounts = parsed?.data?.cws_v17_alpha_accounts;
-    const rawWatchState = parsed?.data?.cws_v17_alpha_watch_state || null;
+    const legacyWatchState = parsed?.data?.cws_v17_alpha_watch_state || null;
+    const finalWatchState =
+      isolatedWatchState || (legacyWatchState && typeof legacyWatchState === 'object' ? legacyWatchState : null);
 
     const normalizedDual = rawDual ? normalizeDualInvestState(rawDual) : null;
     const allRecords = Array.isArray(normalizedDual?.records) ? normalizedDual.records : [];
@@ -111,8 +138,7 @@ export async function fetchSharedGistLedger({
       allRecords,
       alphaAccounts,
       autoBalanceUnlogged,
-      alphaWatchState:
-        rawWatchState && typeof rawWatchState === 'object' ? rawWatchState : null,
+      alphaWatchState: finalWatchState,
       ledgerSource: hasPortfolio || normalizedDual || alphaAccounts.length > 0 ? 'gist' : 'snapshot',
       gistError: '',
       rawGistPayload: parsed,
@@ -137,7 +163,6 @@ export async function saveGistAlphaWatchState({
   env = process.env,
   fetchImpl = fetch,
   watchState,
-  rawGistPayload = null,
   timeoutMs = 5000,
 } = {}) {
   const token = String(env.CWS_GIST_TOKEN || '').trim();
@@ -146,21 +171,7 @@ export async function saveGistAlphaWatchState({
     return { ok: false, skipped: true };
   }
   try {
-    let basePayload = rawGistPayload;
-    if (!basePayload || typeof basePayload !== 'object' || !basePayload.data) {
-      const latest = await fetchSharedGistLedger({ env, fetchImpl, timeoutMs });
-      basePayload = latest.rawGistPayload;
-    }
-    if (!basePayload || typeof basePayload !== 'object' || !basePayload.data) {
-      return { ok: false, skipped: true };
-    }
-    const nextPayload = {
-      ...basePayload,
-      data: {
-        ...basePayload.data,
-        cws_v17_alpha_watch_state: watchState,
-      },
-    };
+    // Patch ONLY the isolated watcher file so user sync payload in GIST_FILENAME is never touched
     const res = await fetchImpl(`https://api.github.com/gists/${gistId}`, {
       method: 'PATCH',
       headers: {
@@ -171,8 +182,8 @@ export async function saveGistAlphaWatchState({
       },
       body: JSON.stringify({
         files: {
-          [GIST_FILENAME]: {
-            content: JSON.stringify(nextPayload, null, 2),
+          [ALPHA_WATCH_GIST_FILENAME]: {
+            content: JSON.stringify(watchState, null, 2),
           },
         },
       }),

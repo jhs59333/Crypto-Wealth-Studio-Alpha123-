@@ -132,21 +132,29 @@ export async function fetchDailyTwapSummary({
   const endMs = Date.parse(`${dateKey}T16:00:00+08:00`);
   if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return '';
 
+  const twapHosts = [
+    'https://data-api.binance.vision',
+    'https://api.binance.com',
+    'https://api1.binance.com',
+  ];
   const parts = [];
   for (const sym of ['BTC', 'ETH']) {
-    try {
-      const url = `https://data-api.binance.vision/api/v3/klines?symbol=${sym}USDT&interval=1m&startTime=${startMs}&endTime=${endMs - 1}&limit=30`;
-      const res = await fetchImpl(url, { signal: AbortSignal.timeout(4000) });
-      if (!res.ok) continue;
-      const rows = await res.json();
-      const closes = Array.isArray(rows)
-        ? rows.map((r) => Number(r?.[4])).filter((n) => Number.isFinite(n) && n > 0)
-        : [];
-      if (closes.length === 0) continue;
-      const avg = closes.reduce((a, b) => a + b, 0) / closes.length;
-      parts.push(`${sym} ${fmtUsd(sym, avg)}`);
-    } catch {
-      // omit on transient failure
+    for (const host of twapHosts) {
+      try {
+        const url = `${host}/api/v3/klines?symbol=${sym}USDT&interval=1m&startTime=${startMs}&endTime=${endMs - 1}&limit=30`;
+        const res = await fetchImpl(url, { signal: AbortSignal.timeout(4000) });
+        if (!res.ok) continue;
+        const rows = await res.json();
+        const closes = Array.isArray(rows)
+          ? rows.map((r) => Number(r?.[4])).filter((n) => Number.isFinite(n) && n > 0)
+          : [];
+        if (closes.length === 0) continue;
+        const avg = closes.reduce((a, b) => a + b, 0) / closes.length;
+        parts.push(`${sym} ${fmtUsd(sym, avg)}`);
+        break;
+      } catch {
+        // try next Binance host
+      }
     }
   }
   return parts.length > 0 ? `30m TWAP：${parts.join(' / ')}` : '';

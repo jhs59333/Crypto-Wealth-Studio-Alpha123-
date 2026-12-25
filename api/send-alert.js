@@ -18,12 +18,32 @@ export function validateRequestOrigin(req) {
     return { ok: false, error: 'Invalid Origin/Referer header' };
   }
   const srcHost = parsed.hostname.toLowerCase();
-  if (srcHost === 'localhost' || srcHost === '127.0.0.1' || srcHost.endsWith('.vercel.app')) {
+  if (srcHost === 'localhost' || srcHost === '127.0.0.1') {
     return { ok: true, host: srcHost };
   }
   const reqHostRaw = String(req?.headers?.['x-forwarded-host'] || req?.headers?.host || '').trim();
   const reqHost = reqHostRaw.split(',')[0].trim().split(':')[0].toLowerCase();
   if (reqHost && srcHost === reqHost) {
+    return { ok: true, host: srcHost };
+  }
+  const normalizeAllowedHost = (entry) => {
+    const trimmed = String(entry || '').trim();
+    if (!trimmed) return '';
+    try {
+      return new URL(trimmed.includes('://') ? trimmed : `https://${trimmed}`).hostname.toLowerCase();
+    } catch {
+      return trimmed.split('/')[0].split(':')[0].toLowerCase();
+    }
+  };
+  const envAllowedHosts = new Set(
+    [
+      process.env.VERCEL_URL,
+      ...String(process.env.ALLOWED_ALERT_ORIGINS || '').split(','),
+    ]
+      .map(normalizeAllowedHost)
+      .filter(Boolean)
+  );
+  if (envAllowedHosts.has(srcHost)) {
     return { ok: true, host: srcHost };
   }
   return { ok: false, error: `Cross-origin request from "${srcHost}" is not allowed` };

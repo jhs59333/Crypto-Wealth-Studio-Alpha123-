@@ -302,11 +302,19 @@ export async function runWatchPass({
       };
       outageDeliveries = await dispatchMultiChannelPush(outagePayload, { env, fetchImpl, dryRun, winNotify });
     }
-    await writeWatcherState(statePath, {
+    const nextState = {
       ...prev,
       consecutiveFailures: nextFailures,
       lastCheckedAt: nowIso,
-    });
+    };
+    await writeWatcherState(statePath, nextState);
+    if (
+      !dryRun &&
+      String(env.CWS_GIST_TOKEN || '').trim() &&
+      String(env.CWS_GIST_ID || '').trim()
+    ) {
+      await saveGistAlphaWatchState({ env, fetchImpl, watchState: nextState });
+    }
     return {
       ok: false,
       isFirstRun: !prev.initialized,
@@ -386,7 +394,8 @@ export async function runWatchPass({
     !dryRun &&
     String(env.CWS_GIST_TOKEN || '').trim() &&
     String(env.CWS_GIST_ID || '').trim() &&
-    JSON.stringify(persistedSeenIds) !== JSON.stringify(prev.seenIds)
+    (JSON.stringify(persistedSeenIds) !== JSON.stringify(prev.seenIds) ||
+      Number(prev.consecutiveFailures || 0) > 0)
   ) {
     await saveGistAlphaWatchState({ env, fetchImpl, watchState: nextState });
   }

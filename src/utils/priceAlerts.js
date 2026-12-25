@@ -289,7 +289,15 @@ function readAlertCooldowns() {
     if (!raw) return lastTriggeredMem;
     const parsed = JSON.parse(raw);
     if (parsed && typeof parsed === 'object') {
-      lastTriggeredMem = { ...parsed, ...lastTriggeredMem };
+      const merged = { ...parsed };
+      for (const [key, val] of Object.entries(lastTriggeredMem)) {
+        const memTs = Number(val || 0);
+        const storedTs = Number(merged[key] || 0);
+        if (memTs > storedTs) {
+          merged[key] = memTs;
+        }
+      }
+      lastTriggeredMem = merged;
     }
   } catch {
     // ignore
