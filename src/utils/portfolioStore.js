@@ -552,7 +552,9 @@ export function buildDailyDcaPreview(portfolio, prices, options = {}) {
 
   const bTotalW = binancePlan.reduce((s, x) => s + x.w, 0);
   const oTotalW = okxPlan.reduce((s, x) => s + x.w, 0);
-  const bBudget = Math.min(Number(safe.binanceAvailableUsdt || 0), Number(safe.binanceDailyDca || 0));
+  const openLockedUsd = Math.max(0, Number(options?.openLockedUsd || 0));
+  const freeBinanceUsdt = Math.max(0, Number(safe.binanceAvailableUsdt || 0) - openLockedUsd);
+  const bBudget = Math.min(freeBinanceUsdt, Number(safe.binanceDailyDca || 0));
   const oBudget = Math.min(Number(safe.okxAvailableUsdt || 0), Number(safe.okxDailyDca || 0));
 
   const lines = [];
@@ -988,7 +990,7 @@ export function savePortfolioState(next) {
   return normalized;
 }
 
-export function summarizeDeepWaterOrders(portfolio, prices = {}, fallbackPrices = {}) {
+export function summarizeDeepWaterOrders(portfolio, prices = {}, fallbackPrices = {}, options = {}) {
   const safePortfolio = portfolio && typeof portfolio === 'object' ? portfolio : createDefaultPortfolioState();
   const resolvedFallback = { ...fallbackPrices };
   for (const c of COINS_CONFIG) {
@@ -1041,7 +1043,8 @@ export function summarizeDeepWaterOrders(portfolio, prices = {}, fallbackPrices 
     .filter((o) => o.exchange === 'okx')
     .reduce((acc, o) => acc + o.limitCost, 0);
 
-  const binanceCash = Number(safePortfolio.binanceAvailableUsdt || 0);
+  const openLockedUsd = Math.max(0, Number(options?.openLockedUsd || 0));
+  const binanceCash = Math.max(0, Number(safePortfolio.binanceAvailableUsdt || 0) - openLockedUsd);
   const excessAfterAllOrders = Math.max(0, binanceCash - binanceTotalLimitCost);
   const binanceDca = Number(safePortfolio.binanceDailyDca || 0) > 0 ? Number(safePortfolio.binanceDailyDca) : 0;
   const runwayDaysFullLoad = binanceDca > 0 ? excessAfterAllOrders / binanceDca : 0;
@@ -1080,6 +1083,66 @@ export function summarizeDeepWaterOrders(portfolio, prices = {}, fallbackPrices 
     excessAfterAllOrders,
     runwayDaysFullLoad,
     pendingOrdersSummary,
+  };
+}
+
+/**
+ * Pure helper adjusting 90-day net worth chart stats for deposits/withdrawals
+ * so capital inflows/outflows do not distort investment PnL or TWR max drawdown.
+ */
+export function computeCashflowAdjustedNetWorthStats(chartData = [], tradeHistory = []) {
+  const rows = (Array.isArray(chartData) ? chartData : [])
+    .filter((pt) => pt && typeof pt.date === 'string' && Number.isFinite(Number(pt.totalUsd)))
+    .sort((a, b) => a.date.localeCompare(b.date));
+  if (rows.length === 0) {
+    return {
+      netCashflowUsd: 0,
+      adjustedPnlUsd: 0,
+      twrReturnPct: 0,
+      twrMaxDrawdownPct: 0,
+    };
+  }
+
+  const startDate = rows[0].date;
+  const endDate = rows[rows.length - 1].date;
+  const flowByDate = new Map();
+  let netCashflowUsd = 0;
+
+  for (const tx of Array.isArray(tradeHistory) ? tradeHistory : []) {
+    if (!tx || (tx.type !== 'deposit' && tx.type !== 'withdraw')) continue;
+    const dk = String(tx.dateKey || '').replace(/\//g, '-').slice(0, 10);
+    if (!dk || dk <= startDate || dk > endDate) continue;
+    const rawAmt = Number(tx.amountUsd ?? tx.totalProceedsUsd ?? tx.totalCostUsd ?? 0);
+    if (!Number.isFinite(rawAmt) || rawAmt <= 0) continue;
+    const signed = tx.type === 'deposit' ? rawAmt : -rawAmt;
+    flowByDate.set(dk, (flowByDate.get(dk) || 0) + signed);
+    netCashflowUsd += signed;
+  }
+
+  let twrIndex = 1;
+  let twrPeak = 1;
+  let twrMaxDd = 0;
+
+  for (let i = 1; i < rows.length; i += 1) {
+    const prevVal = Number(rows[i - 1].totalUsd || 0);
+    const currVal = Number(rows[i].totalUsd || 0);
+    const flow = flowByDate.get(rows[i].date) || 0;
+    if (prevVal > 0) {
+      const periodRet = (currVal - flow) / prevVal - 1;
+      const safeFactor = Number.isFinite(periodRet) ? Math.max(0.0001, 1 + periodRet) : 1;
+      twrIndex *= safeFactor;
+      if (twrIndex > twrPeak) twrPeak = twrIndex;
+      const dd = twrPeak > 0 ? ((twrIndex - twrPeak) / twrPeak) * 100 : 0;
+      if (dd < twrMaxDd) twrMaxDd = dd;
+    }
+  }
+
+  const rawDelta = Number(rows[rows.length - 1].totalUsd || 0) - Number(rows[0].totalUsd || 0);
+  return {
+    netCashflowUsd: Number(netCashflowUsd.toFixed(2)),
+    adjustedPnlUsd: Number((rawDelta - netCashflowUsd).toFixed(2)),
+    twrReturnPct: Number(((twrIndex - 1) * 100).toFixed(2)),
+    twrMaxDrawdownPct: Number(twrMaxDd.toFixed(2)),
   };
 }
 

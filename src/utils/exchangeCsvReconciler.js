@@ -1389,7 +1389,8 @@ export function applyReconciledSpotRows(portfolio, selectedItems = []) {
  * Purely and idempotently merges missing BTC/ETH 1D 16:00 CST Dual Investment rows
  * into dualState.records with schemaVersion 3 compatibility.
  */
-export function applyReconciledDualRows(dualState, selectedItems = []) {
+export function applyReconciledDualRows(dualState, selectedItems = [], options = {}) {
+  const markSynced = Boolean(options?.markSynced);
   const baseState = normalizeDualInvestState(
     dualState && typeof dualState === 'object' ? dualState : createDefaultDualInvestState()
   );
@@ -1420,7 +1421,7 @@ export function applyReconciledDualRows(dualState, selectedItems = []) {
     const detId =
       item.id && String(item.id).startsWith('csv-dual-') ? item.id : `csv-dual-${hashPart}`;
 
-    if (nextRecords.some((r) => r && r.id === detId)) {
+    if (nextRecords.some((r) => r && (r.id === detId || (item.rowHash && r.csvRowHash === item.rowHash)))) {
       continue;
     }
 
@@ -1500,7 +1501,8 @@ export function applyReconciledDualRows(dualState, selectedItems = []) {
       earnedInterestUsd: estInterestUsd,
       acquiredQty,
       effectiveEntryPrice,
-      syncedToPortfolio: false,
+      csvRowHash: item.rowHash ? String(item.rowHash) : '',
+      syncedToPortfolio: mappedOutcome !== 'open' && markSynced,
       note: `CSV 對帳匯入 ${sideLabel}${item.rawSummary ? ` · ${item.rawSummary}` : ''}`,
     };
 
