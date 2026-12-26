@@ -51,7 +51,9 @@ export default function EtfFlowChart({
   const chronoRows = useMemo(() => [...safeRows].reverse(), [safeRows]);
 
   const [selectedDate, setSelectedDate] = useState(() => {
-    const latestTrade = safeRows.find((r) => typeof r?.totalM === 'number');
+    const latestTrade = safeRows.find(
+      (r) => r?.status !== '休市' && typeof r?.totalM === 'number' && Number.isFinite(r.totalM)
+    );
     return latestTrade?.date || safeRows.find((r) => r?.status !== '休市')?.date || safeRows[0]?.date || '';
   });
 
@@ -66,7 +68,7 @@ export default function EtfFlowChart({
     const settledFlows = [];
 
     for (const r of chronoRows) {
-      if (typeof r?.totalM !== 'number' || !Number.isFinite(r.totalM)) continue;
+      if (r?.status === '休市' || typeof r?.totalM !== 'number' || !Number.isFinite(r.totalM)) continue;
       tradingDays += 1;
       sum += r.totalM;
       cumSeries.push({ date: shortDay(r.date), val: Number(sum.toFixed(1)) });
@@ -146,7 +148,9 @@ export default function EtfFlowChart({
 
   const activeRow =
     chronoRows.find((r) => r?.date === selectedDate) ||
-    safeRows.find((r) => typeof r?.totalM === 'number') ||
+    safeRows.find(
+      (r) => r?.status !== '休市' && typeof r?.totalM === 'number' && Number.isFinite(r.totalM)
+    ) ||
     safeRows.find((r) => r?.status !== '休市') ||
     safeRows[0] ||
     null;

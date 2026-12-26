@@ -342,8 +342,12 @@ test('5. Vite SSR renders EtfFlowChart and MarketStructureTab cleanly with ETF f
     const chartMod = await vite.ssrLoadModule('/src/components/EtfFlowChart.jsx');
     const marketMod = await vite.ssrLoadModule('/src/components/MarketStructureTab.jsx');
 
-    const btcTradingDays = ETF_DAILY_FLOW_TABLE.btc.filter((r) => typeof r.totalM === 'number').length;
-    const ethTradingDays = ETF_DAILY_FLOW_TABLE.eth.filter((r) => typeof r.totalM === 'number').length;
+    const btcTradingDays = ETF_DAILY_FLOW_TABLE.btc.filter(
+      (r) => r.status !== '休市' && typeof r.totalM === 'number'
+    ).length;
+    const ethTradingDays = ETF_DAILY_FLOW_TABLE.eth.filter(
+      (r) => r.status !== '休市' && typeof r.totalM === 'number'
+    ).length;
 
     const btcChartHtml = renderToStaticMarkup(
       React.createElement(chartMod.default, {
@@ -366,6 +370,36 @@ test('5. Vite SSR renders EtfFlowChart and MarketStructureTab cleanly with ETF f
     assert.ok(ethChartHtml.includes(`${ethTradingDays} 交易日`));
     assert.ok(ethChartHtml.includes('ETHA'));
     assert.equal(ethChartHtml.includes('NaN'), false);
+
+    // Leading holiday row with numeric 0.0 totalM must be excluded from default selection and tradingDays
+    const holidayChartHtml = renderToStaticMarkup(
+      React.createElement(chartMod.default, {
+        rows: [
+          {
+            date: '2026-12-25 (五)',
+            totalM: 0.0,
+            ibitM: 0.0,
+            fbtcM: 0.0,
+            grayscaleM: 0.0,
+            status: '休市',
+            note: '休市',
+          },
+          {
+            date: '2026-12-24 (四)',
+            totalM: 281.7,
+            ibitM: 135.7,
+            fbtcM: 140.8,
+            grayscaleM: 0.0,
+            status: '交易日',
+            note: 'ok',
+          },
+        ],
+        etfTab: 'btc',
+      })
+    );
+    assert.ok(holidayChartHtml.includes('IBIT'), 'Holiday row should not hide latest trading day issuer IBIT');
+    assert.ok(holidayChartHtml.includes('FBTC'), 'Holiday row should not hide latest trading day issuer FBTC');
+    assert.ok(holidayChartHtml.includes('1 交易日'), 'Holiday row with totalM=0.0 must not count as a trading day');
 
     // Blank string / NaN issuer fields must render 待公布 / 待結算 rather than $0.0M or NaN
     const blankRowChartHtml = renderToStaticMarkup(
