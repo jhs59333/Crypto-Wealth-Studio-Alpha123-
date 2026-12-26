@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { CornerDownLeft, Search, X } from 'lucide-react';
+import { ModalShell } from './ui/Primitives';
 
 function CommandPaletteModal({ isOpen, onClose, commands = [] }) {
   const [query, setQuery] = useState('');
@@ -25,15 +26,6 @@ function CommandPaletteModal({ isOpen, onClose, commands = [] }) {
     });
     return Array.from(map.entries());
   }, [filtered]);
-
-  useEffect(() => {
-    if (!isOpen || typeof document === 'undefined') return undefined;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    return () => {
-      document.body.style.overflow = prevOverflow;
-    };
-  }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -91,19 +83,14 @@ function CommandPaletteModal({ isOpen, onClose, commands = [] }) {
   if (!isOpen) return null;
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-slate-950/60 p-3 sm:p-6 pt-[12vh] backdrop-blur-sm"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose?.();
-      }}
+    <ModalShell
+      isOpen={isOpen}
+      onClose={onClose}
+      ariaLabel="快速指令面板"
+      align="top"
+      maxWidthClass="max-w-lg"
+      className="p-0 overflow-hidden"
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="快速指令面板"
-        className="cws-bento w-full max-w-lg overflow-hidden shadow-2xl border"
-        style={{ borderColor: 'var(--border-strong)' }}
-      >
         <div
           className="flex items-center gap-2.5 px-4 py-3 border-b"
           style={{ borderColor: 'var(--border-subtle)' }}
@@ -172,6 +159,7 @@ function CommandPaletteModal({ isOpen, onClose, commands = [] }) {
                       </span>
                       <span className="inline-flex items-center gap-2 shrink-0 text-[11px]" style={{ color: 'var(--text-muted)' }}>
                         {cmd.hint && <span className="truncate max-w-[140px]">{cmd.hint}</span>}
+                        {cmd.shortcut && <kbd className="cws-kbd">{cmd.shortcut}</kbd>}
                         {isActive && <CornerDownLeft className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />}
                       </span>
                     </button>
@@ -194,8 +182,7 @@ function CommandPaletteModal({ isOpen, onClose, commands = [] }) {
             <kbd className="cws-kbd">Esc</kbd> 關閉
           </span>
         </div>
-      </div>
-    </div>
+    </ModalShell>
   );
 }
 

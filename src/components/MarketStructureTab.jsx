@@ -32,6 +32,7 @@ import EtfFlowChart from './EtfFlowChart';
 import PerpetualFundingRadar from './PerpetualFundingRadar';
 import UsDebtChart from './UsDebtChart';
 import { lazyWithChunkRetry } from '../utils/chunkRetry';
+import { SegmentedTabs } from './ui/Primitives';
 const WolfyWaveTab = lazyWithChunkRetry(() => import('./WolfyWaveTab'));
 
 const MARKET_SUB_TABS = [
@@ -1061,21 +1062,12 @@ export default function MarketStructureTab({
     <div className="space-y-5">
       {/* Dribbble Sub-View Segmented Header */}
       <div className="cws-bento p-3.5 sm:px-5 flex flex-wrap items-center justify-between gap-3">
-        <div className="cws-segment-bar" role="tablist" aria-label="市場分析切換">
-          {MARKET_SUB_TABS.map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              aria-selected={activeSubTab === tab.id}
-              data-active={activeSubTab === tab.id}
-              onClick={() => selectSubTab(tab.id)}
-              className="cws-segment-btn"
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
+        <SegmentedTabs
+          items={MARKET_SUB_TABS}
+          value={activeSubTab}
+          onChange={selectSubTab}
+          ariaLabel="市場分析切換"
+        />
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
           {activeSubTab === 'kline' && (

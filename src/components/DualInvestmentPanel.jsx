@@ -86,6 +86,7 @@ import {
 } from '../utils/dualInvestEngine';
 import { computeWolfyWave, estimateFallbackTipHeight } from '../utils/wolfyWaveEngine';
 import DualTrendRadar from './DualTrendRadar';
+import { ConfirmDialog } from './ui/Primitives';
 
 export {
   DUAL_INVEST_STORAGE_KEY,
@@ -379,6 +380,7 @@ export default function DualInvestmentPanel({
     Number.isFinite(Number(nowMsOverride)) &&
     Number(nowMsOverride) > 0;
   const [dualState, setDualState] = useState(readDualInvestState);
+  const [confirmDialog, setConfirmDialog] = useState(null);
   const [nowMs, setNowMs] = useState(() =>
     isValidOverride ? Number(nowMsOverride) : Date.now()
   );
@@ -1189,72 +1191,83 @@ export default function DualInvestmentPanel({
     }
 
     const legEval = (rec.tranches || []).find((t) => t.role === role)?.aprEvaluation || rec.aprEvaluation;
-    if (legEval?.status === 'negative_ev' && typeof window !== 'undefined' && typeof window.confirm === 'function') {
-      const msg = privacyMode
-        ? `⚠️ 此筆 ${sym} 雙幣低買評估為「負期望值 (APR 低於 fairApr)」\n確定仍要記錄此單嗎？`
-        : `⚠️ 此筆 ${sym} 雙幣低買（$${ticket.principalUsd.toFixed(2)} U @ ${formatPriceUsd(sym, ticket.strikePrice)}）評估為負 EV（APR ${ticket.aprPct}% < fairApr）。\n確定仍要記錄此單嗎？`;
-      if (!window.confirm(msg)) return;
-    }
+    const commitLegRecord = () => {
+      const existingRecords = Array.isArray(dualState.records) ? dualState.records : [];
+      const alreadyOpenSame = existingRecords.some(
+        (r) =>
+          r.outcome === 'open' &&
+          (r.settlementTime === settlementLabel || r.nodeLabel === settlementLabel) &&
+          r.symbol === sym &&
+          Math.abs(Number(r.principalUsd) - ticket.principalUsd) < 0.01 &&
+          Math.abs(Number(r.targetPrice) - ticket.strikePrice) < 0.01
+      );
+      if (alreadyOpenSame) {
+        showToast(`本輪已存在相同 ${sym} ${formatPriceUsd(sym, ticket.strikePrice)} 進行中紀錄，未重複寫入`);
+        return;
+      }
 
-    const existingRecords = Array.isArray(dualState.records) ? dualState.records : [];
-    const alreadyOpenSame = existingRecords.some(
-      (r) =>
-        r.outcome === 'open' &&
-        (r.settlementTime === settlementLabel || r.nodeLabel === settlementLabel) &&
-        r.symbol === sym &&
-        Math.abs(Number(r.principalUsd) - ticket.principalUsd) < 0.01 &&
-        Math.abs(Number(r.targetPrice) - ticket.strikePrice) < 0.01
-    );
-    if (alreadyOpenSame) {
-      showToast(`本輪已存在相同 ${sym} ${formatPriceUsd(sym, ticket.strikePrice)} 進行中紀錄，未重複寫入`);
+      setDualState((prev) => {
+        const nextRecords = [...(prev.records || [])];
+        const key = sym.toLowerCase();
+        nextRecords.unshift({
+          id: `di-${sym.toLowerCase()}-${role}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          symbol: sym,
+          trancheRole: role,
+          nodeLabel: settlementLabel,
+          roundLabel: `1 天期 · ${trancheLabel}`,
+          settlementTime: settlementLabel,
+          tenorDays: TENOR_DAYS,
+          migratedFrom8h: false,
+          openedAt: nowIso,
+          settledAt: '',
+          dateKey: settlementDateKey,
+          outcome: 'open',
+          principalUsd: ticket.principalUsd,
+          targetPrice: ticket.strikePrice,
+          aprPct: ticket.aprPct,
+          earnedInterestUsd: ticket.estInterest1d,
+          acquiredQty: ticket.acquiredQty,
+          effectiveEntryPrice: ticket.effectiveEntryPrice,
+          syncedToPortfolio: false,
+          portfolioSyncRefId: null,
+          note: `低買單筆執行 (${trancheLabel} · 結算 ${settlementLabel})`,
+        });
+        return {
+          ...prev,
+          [key]: {
+            ...(prev[key] || createDefaultCoinConfig(sym)),
+            principalMode: 'custom',
+            customPrincipalUsd: String(ticket.principalUsd),
+            tier: rec.isDeepWater || role === 'far' ? 'deepwater' : 'custom',
+            targetPrice: ticket.strikePrice,
+            aprPct: ticket.aprPct,
+          },
+          records: nextRecords.slice(0, RECORDS_CAP),
+        };
+      });
+
+      showToast(
+        privacyMode
+          ? `已執行記錄 ${sym} 雙幣低買（${trancheLabel} @ ${formatPriceUsd(sym, ticket.strikePrice)} · 本金已遮罩）`
+          : `已執行記錄 ${sym} $${ticket.principalUsd.toFixed(2)} U @ ${formatPriceUsd(sym, ticket.strikePrice)}（${trancheLabel}）`
+      );
+    };
+
+    if (legEval?.status === 'negative_ev') {
+      const msg = privacyMode
+        ? `此筆 ${sym} 雙幣低買評估為「負期望值 (APR 低於 fairApr)」。\n確定仍要記錄此單嗎？`
+        : `此筆 ${sym} 雙幣低買（$${ticket.principalUsd.toFixed(2)} U @ ${formatPriceUsd(sym, ticket.strikePrice)}）評估為負 EV（APR ${ticket.aprPct}% < fairApr）。\n確定仍要記錄此單嗎？`;
+      setConfirmDialog({
+        title: '負期望值 (EV) 確認',
+        message: msg,
+        confirmLabel: '仍要記錄',
+        tone: 'danger',
+        onConfirm: commitLegRecord,
+      });
       return;
     }
 
-    setDualState((prev) => {
-      const nextRecords = [...(prev.records || [])];
-      const key = sym.toLowerCase();
-      nextRecords.unshift({
-        id: `di-${sym.toLowerCase()}-${role}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        symbol: sym,
-        trancheRole: role,
-        nodeLabel: settlementLabel,
-        roundLabel: `1 天期 · ${trancheLabel}`,
-        settlementTime: settlementLabel,
-        tenorDays: TENOR_DAYS,
-        migratedFrom8h: false,
-        openedAt: nowIso,
-        settledAt: '',
-        dateKey: settlementDateKey,
-        outcome: 'open',
-        principalUsd: ticket.principalUsd,
-        targetPrice: ticket.strikePrice,
-        aprPct: ticket.aprPct,
-        earnedInterestUsd: ticket.estInterest1d,
-        acquiredQty: ticket.acquiredQty,
-        effectiveEntryPrice: ticket.effectiveEntryPrice,
-        syncedToPortfolio: false,
-        portfolioSyncRefId: null,
-        note: `低買單筆執行 (${trancheLabel} · 結算 ${settlementLabel})`,
-      });
-      return {
-        ...prev,
-        [key]: {
-          ...(prev[key] || createDefaultCoinConfig(sym)),
-          principalMode: 'custom',
-          customPrincipalUsd: String(ticket.principalUsd),
-          tier: rec.isDeepWater || role === 'far' ? 'deepwater' : 'custom',
-          targetPrice: ticket.strikePrice,
-          aprPct: ticket.aprPct,
-        },
-        records: nextRecords.slice(0, RECORDS_CAP),
-      };
-    });
-
-    showToast(
-      privacyMode
-        ? `已執行記錄 ${sym} 雙幣低買（${trancheLabel} @ ${formatPriceUsd(sym, ticket.strikePrice)} · 本金已遮罩）`
-        : `已執行記錄 ${sym} $${ticket.principalUsd.toFixed(2)} U @ ${formatPriceUsd(sym, ticket.strikePrice)}（${trancheLabel}）`
-    );
+    commitLegRecord();
   };
 
   const handleCopySellHighTicket = ({ sym, strikePrice, coinQty, aprPct, trancheLabel }) => {
@@ -1405,49 +1418,9 @@ export default function DualInvestmentPanel({
       return;
     }
 
-    const hasNegEv = candidateLegs.some(({ tr }) => tr.aprEvaluation?.status === 'negative_ev');
-    if (hasNegEv && typeof window !== 'undefined' && typeof window.confirm === 'function') {
-      const confirmMsg = privacyMode
-        ? '⚠️ 本輪包含負 EV（APR 低於公平門檻）分檔，確定仍要一鍵記錄嗎？'
-        : '⚠️ 本輪包含負 EV（APR 低於公平門檻）分檔，建議核對幣安實盤 APR 或改掛現貨深水單。確定仍要記錄嗎？';
-      if (!window.confirm(confirmMsg)) return;
-    }
-
-    for (const { sym, tr } of candidateLegs) {
-      const alreadyOpenSame = existingRecords.some(
-        (r) =>
-          r.outcome === 'open' &&
-          (r.settlementTime === settlementLabel || r.nodeLabel === settlementLabel) &&
-          r.symbol === sym &&
-          Math.abs(Number(r.principalUsd) - tr.principalUsd) < 0.01 &&
-          Math.abs(Number(r.targetPrice) - tr.strikePrice) < 0.01
-      );
-      if (alreadyOpenSame) {
-        skippedList.push(`${sym} (${tr.label})`);
-      } else {
-        openedList.push(`${sym} (${tr.label})`);
-      }
-    }
-
-    setDualState((prev) => {
-      const nextRecords = [...(prev.records || [])];
-      const nextState = { ...prev };
-
-      for (const sym of DUAL_SYMBOLS) {
-        const rec = activeDecision.coins[sym];
-        const key = sym.toLowerCase();
-        nextState[key] = {
-          ...(prev[key] || createDefaultCoinConfig(sym)),
-          principalMode: 'custom',
-          customPrincipalUsd: rec.principalUsd >= MIN_ORDER_USD ? String(rec.principalUsd) : '0',
-          tier: rec.isDeepWater ? 'deepwater' : 'custom',
-          targetPrice: rec.strikePrice,
-          aprPct: rec.suggestedAprPct,
-        };
-      }
-
-      for (const { sym, rec, tr } of [...candidateLegs].reverse()) {
-        const alreadyOpenSame = nextRecords.some(
+    const commitBatchRecords = () => {
+      for (const { sym, tr } of candidateLegs) {
+        const alreadyOpenSame = existingRecords.some(
           (r) =>
             r.outcome === 'open' &&
             (r.settlementTime === settlementLabel || r.nodeLabel === settlementLabel) &&
@@ -1455,49 +1428,100 @@ export default function DualInvestmentPanel({
             Math.abs(Number(r.principalUsd) - tr.principalUsd) < 0.01 &&
             Math.abs(Number(r.targetPrice) - tr.strikePrice) < 0.01
         );
-        if (!alreadyOpenSame) {
-          const rate1d = (rec.suggestedAprPct / 100) * (TENOR_DAYS / DAYS_PER_YEAR);
-          const estInterest1d = tr.principalUsd * rate1d;
-          const acqQty = (tr.principalUsd + estInterest1d) / tr.strikePrice;
-          const effEntry = acqQty > 0 ? tr.principalUsd / acqQty : 0;
-
-          nextRecords.unshift({
-            id: `di-${sym.toLowerCase()}-${tr.role}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-            symbol: sym,
-            trancheRole: tr.role,
-            nodeLabel: settlementLabel,
-            roundLabel: `1 天期 · ${tr.label}`,
-            settlementTime: settlementLabel,
-            tenorDays: TENOR_DAYS,
-            migratedFrom8h: false,
-            openedAt: nowIso,
-            settledAt: '',
-            dateKey: settlementDateKey,
-            outcome: 'open',
-            principalUsd: round2(tr.principalUsd),
-            targetPrice: tr.strikePrice,
-            aprPct: rec.suggestedAprPct,
-            earnedInterestUsd: Number(estInterest1d.toFixed(6)),
-            acquiredQty: Number(acqQty.toFixed(8)),
-            effectiveEntryPrice: Number(effEntry.toFixed(4)),
-            syncedToPortfolio: false,
-            portfolioSyncRefId: null,
-            note: `每日 16:00 動態雙檔 (${tr.label} / ${activeDecision.regimeLabel})`,
-          });
+        if (alreadyOpenSame) {
+          skippedList.push(`${sym} (${tr.label})`);
+        } else {
+          openedList.push(`${sym} (${tr.label})`);
         }
       }
 
-      return {
-        ...nextState,
-        records: nextRecords.slice(0, RECORDS_CAP),
-      };
-    });
+      setDualState((prev) => {
+        const nextRecords = [...(prev.records || [])];
+        const nextState = { ...prev };
 
-    if (openedList.length > 0) {
-      showToast(`已記錄 ${openedList.length} 筆分檔申購（${settlementLabel}）`);
-    } else if (skippedList.length > 0) {
-      showToast(`相同條件本輪分檔已存在：${skippedList.join('、')}`);
+        for (const sym of DUAL_SYMBOLS) {
+          const rec = activeDecision.coins[sym];
+          const key = sym.toLowerCase();
+          nextState[key] = {
+            ...(prev[key] || createDefaultCoinConfig(sym)),
+            principalMode: 'custom',
+            customPrincipalUsd: rec.principalUsd >= MIN_ORDER_USD ? String(rec.principalUsd) : '0',
+            tier: rec.isDeepWater ? 'deepwater' : 'custom',
+            targetPrice: rec.strikePrice,
+            aprPct: rec.suggestedAprPct,
+          };
+        }
+
+        for (const { sym, rec, tr } of [...candidateLegs].reverse()) {
+          const alreadyOpenSame = nextRecords.some(
+            (r) =>
+              r.outcome === 'open' &&
+              (r.settlementTime === settlementLabel || r.nodeLabel === settlementLabel) &&
+              r.symbol === sym &&
+              Math.abs(Number(r.principalUsd) - tr.principalUsd) < 0.01 &&
+              Math.abs(Number(r.targetPrice) - tr.strikePrice) < 0.01
+          );
+          if (!alreadyOpenSame) {
+            const rate1d = (rec.suggestedAprPct / 100) * (TENOR_DAYS / DAYS_PER_YEAR);
+            const estInterest1d = tr.principalUsd * rate1d;
+            const acqQty = (tr.principalUsd + estInterest1d) / tr.strikePrice;
+            const effEntry = acqQty > 0 ? tr.principalUsd / acqQty : 0;
+
+            nextRecords.unshift({
+              id: `di-${sym.toLowerCase()}-${tr.role}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              symbol: sym,
+              trancheRole: tr.role,
+              nodeLabel: settlementLabel,
+              roundLabel: `1 天期 · ${tr.label}`,
+              settlementTime: settlementLabel,
+              tenorDays: TENOR_DAYS,
+              migratedFrom8h: false,
+              openedAt: nowIso,
+              settledAt: '',
+              dateKey: settlementDateKey,
+              outcome: 'open',
+              principalUsd: round2(tr.principalUsd),
+              targetPrice: tr.strikePrice,
+              aprPct: rec.suggestedAprPct,
+              earnedInterestUsd: Number(estInterest1d.toFixed(6)),
+              acquiredQty: Number(acqQty.toFixed(8)),
+              effectiveEntryPrice: Number(effEntry.toFixed(4)),
+              syncedToPortfolio: false,
+              portfolioSyncRefId: null,
+              note: `每日 16:00 動態雙檔 (${tr.label} / ${activeDecision.regimeLabel})`,
+            });
+          }
+        }
+
+        return {
+          ...nextState,
+          records: nextRecords.slice(0, RECORDS_CAP),
+        };
+      });
+
+      if (openedList.length > 0) {
+        showToast(`已記錄 ${openedList.length} 筆分檔申購（${settlementLabel}）`);
+      } else if (skippedList.length > 0) {
+        showToast(`相同條件本輪分檔已存在：${skippedList.join('、')}`);
+      }
+    };
+
+    const hasNegEv = candidateLegs.some(({ tr }) => tr.aprEvaluation?.status === 'negative_ev');
+    if (hasNegEv) {
+      const confirmMsg = privacyMode
+        ? '本輪包含負 EV（APR 低於公平門檻）分檔，確定仍要一鍵記錄嗎？'
+        : '本輪包含負 EV（APR 低於公平門檻）分檔，建議核對幣安實盤 APR 或改掛現貨深水單。確定仍要記錄嗎？';
+      setConfirmDialog({
+        title: '批次申購含負 EV 分檔',
+        message: confirmMsg,
+        confirmLabel: '仍要記錄',
+        tone: 'danger',
+        onConfirm: commitBatchRecords,
+      });
+      return;
     }
+
+    commitBatchRecords();
   };
 
   // Manual override data inside each unified coin card
@@ -1651,47 +1675,57 @@ export default function DualInvestmentPanel({
       );
       return;
     }
+    const commitManualRecord = () => {
+      const nowIso = hasNowOverride
+        ? new Date(effectiveNowMs).toISOString()
+        : new Date().toISOString();
+      const newRec = {
+        id: `di-${sym.toLowerCase()}-manual-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        symbol: sym,
+        trancheRole: 'manual',
+        nodeLabel: slotInfo.targetSettlementLabel,
+        roundLabel: '1 天期 · 手動微調',
+        settlementTime: slotInfo.targetSettlementLabel,
+        tenorDays: TENOR_DAYS,
+        migratedFrom8h: false,
+        openedAt: nowIso,
+        settledAt: '',
+        dateKey: slotInfo.targetSettlementDateKey,
+        outcome: 'open',
+        principalUsd: round2(d.principal),
+        targetPrice: d.effTarget,
+        aprPct: d.apr,
+        earnedInterestUsd: Number(d.estInterest1d.toFixed(6)),
+        acquiredQty: Number(d.acquiredQty.toFixed(8)),
+        effectiveEntryPrice: Number(d.effectiveEntryPrice.toFixed(4)),
+        syncedToPortfolio: false,
+        portfolioSyncRefId: null,
+        note: `${sym} 1 天期手動微調申購`,
+      };
+      setDualState((prev) => ({
+        ...prev,
+        records: [newRec, ...(prev.records || [])].slice(0, RECORDS_CAP),
+      }));
+      showToast(`已記錄 ${sym} 手動微調 1 天期申購（${slotInfo.targetSettlementLabel}）`);
+    };
+
     const manualCoinRec = activeDecision.coins?.[sym];
     const manualOverrideRisk =
       Boolean(manualCoinRec?.knifeStatus?.triggered) ||
       manualCoinRec?.aprEvaluation?.status === 'negative_ev';
-    if (manualOverrideRisk && typeof window !== 'undefined' && typeof window.confirm === 'function') {
+    if (manualOverrideRisk) {
       const reason = manualCoinRec?.knifeStatus?.triggered ? '接飛刀熔斷生效中' : '負 EV (APR 低於 fairApr)';
-      if (!window.confirm(`⚠️ ${sym} 目前為「${reason}」，確定手動覆寫並記錄此筆雙幣單嗎？`)) {
-        return;
-      }
+      setConfirmDialog({
+        title: '手動覆寫風控警示',
+        message: `${sym} 目前為「${reason}」，確定手動覆寫並記錄此筆雙幣單嗎？`,
+        confirmLabel: '確定覆寫',
+        tone: 'danger',
+        onConfirm: commitManualRecord,
+      });
+      return;
     }
-    const nowIso = hasNowOverride
-      ? new Date(effectiveNowMs).toISOString()
-      : new Date().toISOString();
-    const newRec = {
-      id: `di-${sym.toLowerCase()}-manual-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      symbol: sym,
-      trancheRole: 'manual',
-      nodeLabel: slotInfo.targetSettlementLabel,
-      roundLabel: '1 天期 · 手動微調',
-      settlementTime: slotInfo.targetSettlementLabel,
-      tenorDays: TENOR_DAYS,
-      migratedFrom8h: false,
-      openedAt: nowIso,
-      settledAt: '',
-      dateKey: slotInfo.targetSettlementDateKey,
-      outcome: 'open',
-      principalUsd: round2(d.principal),
-      targetPrice: d.effTarget,
-      aprPct: d.apr,
-      earnedInterestUsd: Number(d.estInterest1d.toFixed(6)),
-      acquiredQty: Number(d.acquiredQty.toFixed(8)),
-      effectiveEntryPrice: Number(d.effectiveEntryPrice.toFixed(4)),
-      syncedToPortfolio: false,
-      portfolioSyncRefId: null,
-      note: `${sym} 1 天期手動微調申購`,
-    };
-    setDualState((prev) => ({
-      ...prev,
-      records: [newRec, ...(prev.records || [])].slice(0, RECORDS_CAP),
-    }));
-    showToast(`已記錄 ${sym} 手動微調 1 天期申購（${slotInfo.targetSettlementLabel}）`);
+
+    commitManualRecord();
   };
 
   const syncRecordToPortfolio = (record) => {
@@ -1813,17 +1847,18 @@ export default function DualInvestmentPanel({
   };
 
   const handleDeleteRecord = (record) => {
-    if (
-      !window.confirm(
-        `確定刪除這筆 ${record.symbol} (${record.settlementTime || record.roundLabel || record.nodeLabel}) 紀錄嗎？\n（若已同步至實盤帳本，將保留帳本既有交易明細，僅移除雙幣追蹤紀錄）`
-      )
-    ) {
-      return;
-    }
-    setDualState((prev) => ({
-      ...prev,
-      records: prev.records.filter((r) => r.id !== record.id),
-    }));
+    setConfirmDialog({
+      title: '刪除雙幣追蹤紀錄',
+      message: `確定刪除這筆 ${record.symbol} (${record.settlementTime || record.roundLabel || record.nodeLabel}) 紀錄嗎？\n（若已同步至實盤帳本，將保留帳本既有交易明細，僅移除雙幣追蹤紀錄）`,
+      confirmLabel: '確定刪除',
+      tone: 'danger',
+      onConfirm: () => {
+        setDualState((prev) => ({
+          ...prev,
+          records: prev.records.filter((r) => r.id !== record.id),
+        }));
+      },
+    });
   };
 
   const handleExportCsv = () => {
@@ -3431,6 +3466,20 @@ export default function DualInvestmentPanel({
           </div>
         )}
       </div>
+      <ConfirmDialog
+        isOpen={Boolean(confirmDialog)}
+        title={confirmDialog?.title}
+        message={confirmDialog?.message}
+        confirmLabel={confirmDialog?.confirmLabel}
+        cancelLabel={confirmDialog?.cancelLabel}
+        tone={confirmDialog?.tone}
+        onCancel={() => setConfirmDialog(null)}
+        onConfirm={() => {
+          const fn = confirmDialog?.onConfirm;
+          setConfirmDialog(null);
+          fn?.();
+        }}
+      />
     </div>
   );
 }

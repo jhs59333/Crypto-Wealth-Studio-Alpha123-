@@ -53,7 +53,14 @@ import DualInvestCountdownBadge from './DualInvestCountdownBadge';
 const DualInvestmentPanel = lazyWithChunkRetry(() => import('./DualInvestmentPanel'));
 import DailyAutopilotBar from './DailyAutopilotBar';
 import DeepWaterOrdersCards from './DeepWaterOrdersCards';
-import { ConfirmDialog, MetricWell, ModalShell } from './ui/Primitives';
+import {
+  ConfirmDialog,
+  IntradayRangeBar,
+  MetricWell,
+  ModalShell,
+  SegmentedTabs,
+  StatusToast,
+} from './ui/Primitives';
 
 function maskValue(privacyMode, formatted) {
   return privacyMode ? '•••••' : formatted;
@@ -656,9 +663,13 @@ export default function OverviewTab({
     const gapCost = gapQty * item.price;
     const breakeven = formatBreakevenPct(held, avg, item.price);
     const safeChg = Number.isFinite(item.change24h) ? item.change24h : null;
+    const rawHigh = Number(prices?.[item.symbol]?.high24h);
+    const rawLow = Number(prices?.[item.symbol]?.low24h);
     return {
       ...item,
       change24h: safeChg,
+      high24h: Number.isFinite(rawHigh) && rawHigh > 0 ? rawHigh : null,
+      low24h: Number.isFinite(rawLow) && rawLow > 0 ? rawLow : null,
       held,
       avg,
       target,
@@ -826,9 +837,12 @@ export default function OverviewTab({
           </div>
 
           {dcaToast && (
-            <div role="status" aria-live="polite" className="rounded-xl px-3.5 py-2 text-xs font-semibold cws-badge-pos">
-              ✓ {dcaToast}
-            </div>
+            <StatusToast
+              message={`✓ ${dcaToast}`}
+              tone="pos"
+              onDismiss={() => setDcaToast('')}
+              className="w-full"
+            />
           )}
 
           {/* Dual-Exchange Liquidity Proportion Bar */}
@@ -1085,24 +1099,17 @@ export default function OverviewTab({
             <h2 className="text-sm font-bold tracking-wide" style={{ color: 'var(--text-secondary)' }}>
               6 幣實盤底倉配置（零槓桿）
             </h2>
-            <div className="cws-segment-bar" role="group" aria-label="篩選交易所幣種">
-              {[
+            <SegmentedTabs
+              items={[
                 { id: 'all', label: '全部 6 幣' },
                 { id: 'binance', label: 'Binance (3)' },
                 { id: 'okx', label: 'OKX RWA (3)' },
-              ].map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  data-active={exchangeFilter === opt.id}
-                  aria-pressed={exchangeFilter === opt.id}
-                  onClick={() => setExchangeFilter(opt.id)}
-                  className="cws-segment-btn !py-1 !px-2.5 !text-xs"
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
+              ]}
+              value={exchangeFilter}
+              onChange={setExchangeFilter}
+              ariaLabel="篩選交易所幣種"
+              size="sm"
+            />
           </div>
           <span className="text-xs font-num" style={{ color: 'var(--text-muted)' }}>
             Binance 主流＋ADA ｜ OKX RWA 鐵三角
@@ -1199,6 +1206,15 @@ export default function OverviewTab({
                       />
                     </div>
                   </div>
+                )}
+
+                {isFlagship && item.high24h && item.low24h && item.high24h > item.low24h && (
+                  <IntradayRangeBar
+                    low={item.low24h}
+                    high={item.high24h}
+                    current={item.price}
+                    decimals={item.avgDecimals === 0 ? 0 : item.avgDecimals}
+                  />
                 )}
 
                 <div

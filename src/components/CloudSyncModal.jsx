@@ -29,6 +29,7 @@ import {
   saveGistConfig,
   summarizeSyncPayload,
 } from '../utils/gistSync';
+import { ConfirmDialog, ModalShell } from './ui/Primitives';
 
 function fmtSyncTime(iso) {
   if (!iso) return '無紀錄';
@@ -53,7 +54,23 @@ export default function CloudSyncModal({ isOpen, onClose, syncState, onSyncSucce
   const [feedback, setFeedback] = useState(null);
   const [copiedId, setCopiedId] = useState(false);
   const [diffState, setDiffState] = useState({ loading: false, error: '', local: null, cloud: null });
+  const [confirmDialog, setConfirmDialog] = useState(null);
   const backupFileInputRef = useRef(null);
+
+  const askConfirm = (opts) =>
+    new Promise((resolve) => {
+      setConfirmDialog({
+        ...opts,
+        onConfirm: () => {
+          setConfirmDialog(null);
+          resolve(true);
+        },
+        onCancel: () => {
+          setConfirmDialog(null);
+          resolve(false);
+        },
+      });
+    });
 
   const loadDiffPreview = useCallback(async (tk, gid) => {
     const localSummary = summarizeSyncPayload(collectLocalSyncPayload());
@@ -89,15 +106,6 @@ export default function CloudSyncModal({ isOpen, onClose, syncState, onSyncSucce
     setFeedback(null);
     loadDiffPreview(cfg.token || '', cfg.gistId || '');
   }, [isOpen, loadDiffPreview]);
-
-  useEffect(() => {
-    if (!isOpen) return;
-    const onKeyDown = (e) => {
-      if (e.key === 'Escape') onClose?.();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
@@ -140,9 +148,13 @@ export default function CloudSyncModal({ isOpen, onClose, syncState, onSyncSucce
       }
 
       if (localCount > 0 && cloudCount > 0) {
-        const confirmPull = window.confirm(
-          `本機已有 ${localCount} 筆 Alpha 記帳，雲端 Gist 也有 ${cloudCount} 筆。\n\n按「確定」＝以雲端覆蓋本機\n按「取消」＝保留本機（接著可點「立即上傳」覆寫雲端）`
-        );
+        const confirmPull = await askConfirm({
+          title: '偵測到雙邊皆有 Alpha 記帳',
+          message: `本機已有 ${localCount} 筆 Alpha 記帳，雲端 Gist 也有 ${cloudCount} 筆。\n\n確認＝以雲端覆蓋本機\n取消＝保留本機（接著可點「立即上傳」覆寫雲端）`,
+          confirmLabel: '以雲端覆蓋',
+          cancelLabel: '保留本機',
+          tone: 'accent',
+        });
         if (!confirmPull) {
           loadDiffPreview(token, found.id);
           setFeedback({
@@ -195,9 +207,12 @@ export default function CloudSyncModal({ isOpen, onClose, syncState, onSyncSucce
       const cloudMs = diffState.cloud?.updatedAt ? Date.parse(diffState.cloud.updatedAt) : 0;
       const localMs = diffState.local?.updatedAt ? Date.parse(diffState.local.updatedAt) : 0;
       if (cloudMs > localMs + 1000) {
-        const proceed = window.confirm(
-          `注意：雲端快照時間（${fmtSyncTime(diffState.cloud.updatedAt)}）比本機（${fmtSyncTime(diffState.local.updatedAt)}）更新，確定要以本機資料覆蓋雲端嗎？`
-        );
+        const proceed = await askConfirm({
+          title: '確認覆寫較新的雲端備份',
+          message: `注意：雲端快照時間（${fmtSyncTime(diffState.cloud.updatedAt)}）比本機（${fmtSyncTime(diffState.local.updatedAt)}）更新，確定要以本機資料覆蓋雲端嗎？`,
+          confirmLabel: '確認覆寫',
+          tone: 'danger',
+        });
         if (!proceed) {
           setBusyAction('');
           return;
@@ -247,16 +262,19 @@ export default function CloudSyncModal({ isOpen, onClose, syncState, onSyncSucce
     const file = e.target.files?.[0];
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = (ev) => {
+    reader.onload = async (ev) => {
       try {
         const parsed = JSON.parse(String(ev.target?.result || ''));
         const summary = summarizeSyncPayload(parsed);
         if (!parsed?.data) {
           throw new Error('備份檔缺少 data 物件');
         }
-        const ok = window.confirm(
-          `確定還原這份全站備份嗎？\n時間戳：${fmtSyncTime(summary.updatedAt)}\nAlpha：${summary.alphaAccountCount} 帳號 / ${summary.alphaEntryCount} 筆\n自訂掛單：${summary.customOrderCount} 筆｜交易紀錄：${summary.tradeHistoryCount} 筆\n\n將覆蓋目前瀏覽器本機狀態。`
-        );
+        const ok = await askConfirm({
+          title: '確認還原全站 JSON 備份',
+          message: `時間戳：${fmtSyncTime(summary.updatedAt)}\nAlpha：${summary.alphaAccountCount} 帳號 / ${summary.alphaEntryCount} 筆\n自訂掛單：${summary.customOrderCount} 筆｜交易紀錄：${summary.tradeHistoryCount} 筆\n\n將覆蓋目前瀏覽器本機狀態。`,
+          confirmLabel: '確定還原',
+          tone: 'danger',
+        });
         if (!ok) return;
         const applied = importFullLocalBackup(parsed);
         onSyncSuccess?.('downloaded');
@@ -280,10 +298,14 @@ export default function CloudSyncModal({ isOpen, onClose, syncState, onSyncSucce
     setTimeout(() => setCopiedId(false), 1500);
   };
 
-  const handleClearConfig = () => {
-    if (!window.confirm('確定要清除此裝置上的 GitHub Token 與 Gist 綁定嗎？（不會刪除雲端 Gist 或本機記帳資料）')) {
-      return;
-    }
+  const handleClearConfig = async () => {
+    const ok = await askConfirm({
+      title: '解除裝置雲端同步綁定',
+      message: '確定要清除此裝置上的 GitHub Token 與 Gist 綁定嗎？（不會刪除雲端 Gist 或本機記帳資料）',
+      confirmLabel: '確認解除',
+      tone: 'danger',
+    });
+    if (!ok) return;
     setToken('');
     setGistId('');
     saveGistConfig({ token: '', gistId: '', lastSyncedAt: '', lastSyncDirection: '' });
@@ -294,18 +316,13 @@ export default function CloudSyncModal({ isOpen, onClose, syncState, onSyncSucce
   const cfg = readGistConfig();
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-3 sm:p-4 backdrop-blur-sm"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose?.();
-      }}
+    <ModalShell
+      isOpen={isOpen}
+      onClose={onClose}
+      ariaLabel="GitHub Gist 雲端同步與本機備份"
+      maxWidthClass="max-w-lg"
+      className="p-5 space-y-4"
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="GitHub Gist 雲端同步與本機備份"
-        className="cws-panel rounded-2xl w-full max-w-lg max-h-[92vh] overflow-y-auto p-5 space-y-4 shadow-2xl"
-      >
         <div className="flex items-center justify-between border-b pb-3" style={{ borderColor: 'var(--border-subtle)' }}>
           <div className="flex items-center gap-2">
             <Cloud className="w-5 h-5" style={{ color: 'var(--accent)' }} />
@@ -584,7 +601,16 @@ export default function CloudSyncModal({ isOpen, onClose, syncState, onSyncSucce
             </button>
           </div>
         )}
-      </div>
-    </div>
+      <ConfirmDialog
+        isOpen={Boolean(confirmDialog)}
+        title={confirmDialog?.title}
+        message={confirmDialog?.message}
+        confirmLabel={confirmDialog?.confirmLabel}
+        cancelLabel={confirmDialog?.cancelLabel}
+        tone={confirmDialog?.tone}
+        onConfirm={confirmDialog?.onConfirm}
+        onCancel={confirmDialog?.onCancel}
+      />
+    </ModalShell>
   );
 }

@@ -14,8 +14,8 @@
   --border-subtle: rgba(255, 255, 255, 0.07);
   --border-strong: rgba(255, 255, 255, 0.15);
   --text-primary: #f4f6fa;
-  --text-secondary: #98a4b8;
-  --text-muted: #647086;
+  --text-secondary: #b4bfd0;
+  --text-muted: #8a97ad;
   --accent: #2dd4bf;
   --accent-contrast: #041513;
   --accent-soft: rgba(45, 212, 191, 0.12);
@@ -64,7 +64,7 @@
   --border-strong: rgba(15, 23, 42, 0.16);
   --text-primary: #0f172a;
   --text-secondary: #475569;
-  --text-muted: #647086;
+  --text-muted: #526075;
   --accent: #0d9488;
   --accent-contrast: #ffffff;
   --accent-soft: rgba(13, 148, 136, 0.10);
@@ -383,6 +383,59 @@ body {
   border-radius: 9999px;
 }
 
+.cws-range-track {
+  position: relative;
+  height: 4px;
+  width: 100%;
+  border-radius: 9999px;
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  overflow: visible;
+}
+
+.cws-range-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  border-radius: 9999px;
+  background-color: var(--accent);
+  opacity: 0.72;
+}
+
+.cws-range-dot {
+  position: absolute;
+  top: 50%;
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  background-color: var(--text-primary);
+  border: 2px solid var(--accent);
+  transform: translate(-50%, -50%);
+}
+
+.cws-nav-pill-indicator {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  width: 24px;
+  height: 3px;
+  border-radius: 9999px;
+  background-color: var(--accent);
+  transform: translateX(-50%);
+}
+
+.cws-toast {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  border-radius: var(--radius-md);
+  padding: 0.5rem 0.75rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  box-shadow: var(--hud-glow);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -391,5 +444,26 @@ body {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+}
+
+@media (forced-colors: active) {
+  .cws-bento,
+  .cws-surface,
+  .cws-card,
+  .cws-well,
+  .cws-panel {
+    border: 1px solid CanvasText;
+  }
+  .cws-segment-btn[data-active='true'] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+  .cws-nav-pill-indicator,
+  .cws-nav-active-bar::before {
+    background-color: Highlight;
+  }
+  :where(button, a, input, select, textarea, [tabindex]):focus-visible {
+    outline: 2px solid Highlight;
   }
 }

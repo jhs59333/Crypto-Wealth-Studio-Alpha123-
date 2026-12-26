@@ -50,6 +50,7 @@ import {
   readAlphaAnnState,
 } from '../utils/alphaAnnouncementMonitor';
 import { buildTodayAlphaForecast } from '../utils/alphaAnnouncementCore';
+import { ConfirmDialog, ModalShell, StatusToast } from './ui/Primitives';
 
 const POWER2_AMOUNTS = [4096, 8192, 16384, 32768, 65536, 131072, 262144];
 const WEEKDAY_LABELS = ['日', '一', '二', '三', '四', '五', '六'];
@@ -315,6 +316,20 @@ export default function AlphaLedgerTab({
   const [simulateClaimToday, setSimulateClaimToday] = useState(false);
   const [quickCheckin, setQuickCheckin] = useState(null); // { accId, actualVolume, multiplier, balancePts, wearCost }
   const [batchCheckinNotice, setBatchCheckinNotice] = useState('');
+  const [confirmDialog, setConfirmDialog] = useState(null);
+  const [alphaToast, setAlphaToast] = useState(null);
+  const alphaToastTimerRef = useRef(null);
+  const showAlphaToast = (message, tone = 'info', ms = 3500) => {
+    if (alphaToastTimerRef.current) clearTimeout(alphaToastTimerRef.current);
+    setAlphaToast({ message, tone });
+    alphaToastTimerRef.current = setTimeout(() => {
+      alphaToastTimerRef.current = null;
+      setAlphaToast(null);
+    }, ms);
+  };
+  useEffect(() => () => {
+    if (alphaToastTimerRef.current) clearTimeout(alphaToastTimerRef.current);
+  }, []);
   const [alphaAnnState, setAlphaAnnState] = useState(readAlphaAnnState);
   const [alphaRadarOpen, setAlphaRadarOpen] = useState(true);
   const [alphaScanning, setAlphaScanning] = useState(false);
@@ -807,16 +822,17 @@ export default function AlphaLedgerTab({
   const handleDeleteAccount = (id) => {
     if (accounts.length <= 1) return;
     const targetAcc = accounts.find((a) => a.id === id);
-    if (
-      !window.confirm(
-        `確定要刪除帳號「${targetAcc?.name || id}」及其所有記帳紀錄嗎？此動作會同步更新雲端備份。`
-      )
-    ) {
-      return;
-    }
-    const remaining = accounts.filter((a) => a.id !== id);
-    setAccounts(remaining);
-    if (activeAccId === id) setActiveAccId(remaining[0].id);
+    setConfirmDialog({
+      title: '刪除 Alpha 帳號',
+      message: `確定要刪除帳號「${targetAcc?.name || id}」及其所有記帳紀錄嗎？此動作會同步更新雲端備份。`,
+      confirmLabel: '確定刪除',
+      tone: 'danger',
+      onConfirm: () => {
+        const remaining = accounts.filter((a) => a.id !== id);
+        setAccounts(remaining);
+        if (activeAccId === id) setActiveAccId(remaining[0].id);
+      },
+    });
   };
 
   const handleRenameSubmit = (e) => {
@@ -864,24 +880,26 @@ export default function AlphaLedgerTab({
               !Array.isArray(acc.entries)
           );
         if (!isValid) {
-          window.alert('JSON 格式不符：必須為包含 id、name、entries 的帳號陣列。');
+          showAlphaToast('JSON 格式不符：必須為包含 id、name、entries 的帳號陣列。', 'neg', 4500);
           return;
         }
         const entryCount = parsed.reduce(
           (sum, acc) => sum + Object.keys(acc.entries || {}).length,
           0
         );
-        if (
-          !window.confirm(
-            `確定要還原這份備份嗎？（共 ${parsed.length} 個帳號、${entryCount} 筆紀錄，將取代目前本機所有帳號資料）`
-          )
-        ) {
-          return;
-        }
-        setAccounts(parsed);
-        setActiveAccId(parsed[0].id);
+        setConfirmDialog({
+          title: '還原 Alpha 備份 JSON',
+          message: `確定要還原這份備份嗎？（共 ${parsed.length} 個帳號、${entryCount} 筆紀錄，將取代目前本機所有帳號資料）`,
+          confirmLabel: '確定還原',
+          tone: 'danger',
+          onConfirm: () => {
+            setAccounts(parsed);
+            setActiveAccId(parsed[0].id);
+            showAlphaToast(`已還原 ${parsed.length} 個帳號、${entryCount} 筆 Alpha 紀錄`, 'pos');
+          },
+        });
       } catch {
-        window.alert('無法解析 JSON 檔案，請確認備份檔未損毀。');
+        showAlphaToast('無法解析 JSON 檔案，請確認備份檔未損毀。', 'neg', 4500);
       }
     };
     reader.readAsText(file);
@@ -2682,21 +2700,16 @@ export default function AlphaLedgerTab({
 
       {/* Quick Entry Modal (with Multi-Airdrop & Wear-Bps Anomaly Alert) */}
       {modalDay && modalDraft && activeModalSlot && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-sm"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) {
-              setModalDay(null);
-              setClaimContextNote('');
-            }
+        <ModalShell
+          isOpen
+          onClose={() => {
+            setModalDay(null);
+            setClaimContextNote('');
           }}
+          ariaLabel="Alpha 每日快速記帳"
+          maxWidthClass="max-w-lg"
+          className="p-5 space-y-4"
         >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Alpha 每日快速記帳"
-            className="cws-panel rounded-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto p-5 space-y-4 shadow-2xl"
-          >
             <div className="flex items-center justify-between pb-2 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
               <h3 className="text-base font-bold">
                 快速記帳 · {activeModalSlot.dateKey} (週{activeModalSlot.weekday})
@@ -3024,9 +3037,31 @@ export default function AlphaLedgerTab({
                 </button>
               </div>
             </div>
-          </div>
+        </ModalShell>
+      )}
+      {alphaToast && (
+        <div className="fixed bottom-24 lg:bottom-6 right-4 z-50 max-w-sm">
+          <StatusToast
+            message={alphaToast.message}
+            tone={alphaToast.tone}
+            onDismiss={() => setAlphaToast(null)}
+          />
         </div>
       )}
+      <ConfirmDialog
+        isOpen={Boolean(confirmDialog)}
+        title={confirmDialog?.title}
+        message={confirmDialog?.message}
+        confirmLabel={confirmDialog?.confirmLabel}
+        cancelLabel={confirmDialog?.cancelLabel}
+        tone={confirmDialog?.tone}
+        onCancel={() => setConfirmDialog(null)}
+        onConfirm={() => {
+          const fn = confirmDialog?.onConfirm;
+          setConfirmDialog(null);
+          fn?.();
+        }}
+      />
     </div>
   );
 }

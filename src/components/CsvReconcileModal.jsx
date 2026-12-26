@@ -25,6 +25,7 @@ import {
   parseExchangeCsv,
   reconcileCsvRows,
 } from '../utils/exchangeCsvReconciler';
+import { ModalShell } from './ui/Primitives';
 
 const SOURCE_OPTIONS = [
   { id: 'auto', label: 'Auto 自動偵測' },
@@ -286,18 +287,13 @@ export default function CsvReconcileModal({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-3 sm:p-4 backdrop-blur-sm"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose?.();
-      }}
+    <ModalShell
+      isOpen
+      onClose={onClose}
+      ariaLabel="交易所 CSV 本地對帳匯入"
+      maxWidthClass="max-w-5xl"
+      className="p-4 sm:p-5 space-y-4"
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="交易所 CSV 本地對帳匯入"
-        className="cws-panel rounded-2xl w-full max-w-5xl max-h-[92vh] overflow-y-auto p-4 sm:p-5 space-y-4 shadow-2xl"
-      >
         {/* Header */}
         <div
           className="flex flex-wrap items-start justify-between gap-3 border-b pb-3"
@@ -740,7 +736,6 @@ export default function CsvReconcileModal({
             </button>
           </div>
         </div>
-      </div>
-    </div>
+    </ModalShell>
   );
 }

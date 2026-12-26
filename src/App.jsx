@@ -1493,9 +1493,22 @@ export default function App() {
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const onGlobalKey = (e) => {
-      if ((e.metaKey || e.ctrlKey) && String(e.key || '').toLowerCase() === 'k') {
+      const key = String(e.key || '').toLowerCase();
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && key === 'k') {
         e.preventDefault();
         setIsCommandOpen((prev) => !prev);
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && key === 'p') {
+        const tag = String(e.target?.tagName || '').toUpperCase();
+        const isEditable =
+          tag === 'INPUT' ||
+          tag === 'TEXTAREA' ||
+          tag === 'SELECT' ||
+          Boolean(e.target?.isContentEditable);
+        if (isEditable) return;
+        e.preventDefault();
+        setPrivacyMode((prev) => !prev);
       }
     };
     window.addEventListener('keydown', onGlobalKey);
@@ -1514,7 +1527,7 @@ export default function App() {
       { id: 'tab-market-wolfy', group: '分頁導覽', label: '前往 市場總經 · 狼波週期 (WWI)', hint: '純區塊四階段模型', keywords: 'wolfy wwi cycle halving', icon: LineChart, onSelect: () => { setMarketSubTab('wolfy'); setActiveTab('market'); } },
       { id: 'tab-buzz', group: '分頁導覽', label: '前往 幣圈熱點', hint: '百萬社群與 10 大賽道', keywords: 'buzz community news ct', icon: Flame, onSelect: () => { setBuzzViewMode('all'); setActiveTab('buzz'); } },
       { id: 'tab-buzz-5y', group: '分頁導覽', label: '前往 5年爆發推演', hint: '2027–2031 結構賽道', keywords: '5y 5年 爆發 rwa stablecoin ai zk', icon: Compass, onSelect: () => { setBuzzViewMode('outlook5y'); setActiveTab('buzz'); } },
-      { id: 'act-privacy', group: '快捷設定', label: privacyMode ? '關閉外出隱私遮罩' : '開啟外出隱私遮罩', hint: '遮罩金額與顆數', keywords: 'privacy mask 隱私', icon: privacyMode ? Eye : EyeOff, onSelect: () => setPrivacyMode((p) => !p) },
+      { id: 'act-privacy', group: '快捷設定', label: privacyMode ? '關閉外出隱私遮罩' : '開啟外出隱私遮罩', hint: '遮罩金額與顆數', shortcut: '⌘⇧P', keywords: 'privacy mask 隱私', icon: privacyMode ? Eye : EyeOff, onSelect: () => setPrivacyMode((p) => !p) },
       { id: 'act-theme', group: '快捷設定', label: theme === 'paper' ? '切換為「純黑微光」主題' : '切換為「極簡霧白」主題', hint: '深色 / 淺色外觀', keywords: 'theme dark light 主題', icon: theme === 'paper' ? Moon : Sun, onSelect: () => setTheme((t) => (t === 'paper' ? 'cyber' : 'paper')) },
       { id: 'act-font', group: '快捷設定', label: fontScale === 'large' ? '切回標準字級' : '開啟 A+ 護眼大字', hint: '+12.5% 字級', keywords: 'font large 大字', icon: ShieldCheck, onSelect: () => setFontScale((s) => (s === 'large' ? 'normal' : 'large')) },
       { id: 'act-currency', group: '快捷設定', label: currencyPrefs?.currency === 'TWD' ? '切換顯示幣別為 USD' : '切換顯示幣別為 TWD', hint: '美金 / 新台幣', keywords: 'currency usd twd 匯率', icon: Coins, onSelect: () => handleUpdateCurrencyPrefs({ currency: currencyPrefs?.currency === 'TWD' ? 'USD' : 'TWD' }) },
@@ -1641,7 +1654,9 @@ export default function App() {
           <div className="grid grid-cols-2 gap-1.5">
             <button
               type="button"
+              aria-pressed={privacyMode}
               onClick={() => setPrivacyMode((p) => !p)}
+              title="快速切換隱私模式 (Ctrl/Cmd + Shift + P)"
               className="flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-semibold transition"
               style={
                 privacyMode
@@ -1974,6 +1989,7 @@ export default function App() {
               className="relative flex flex-col items-center justify-center gap-0.5 min-h-[52px] py-1.5 rounded-xl text-[11px] font-semibold transition"
               style={{ color: active ? 'var(--accent)' : 'var(--text-muted)' }}
             >
+              {active && <span className="cws-nav-pill-indicator" aria-hidden="true" />}
               <span
                 className="p-1.5 rounded-xl transition"
                 style={active ? { backgroundColor: 'var(--accent-soft)' } : undefined}

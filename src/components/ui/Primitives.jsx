@@ -284,3 +284,154 @@ export function EmptyStateCard({
     </div>
   );
 }
+
+/**
+ * WAI-ARIA APG Segmented Tabs with roving tabindex and ArrowLeft/ArrowRight/Home/End support.
+ */
+export function SegmentedTabs({
+  items = [],
+  value,
+  onChange,
+  ariaLabel,
+  className = '',
+  size = 'md',
+}) {
+  const btnRefs = useRef([]);
+  const safeItems = Array.isArray(items) ? items : [];
+  const activeIdx = Math.max(
+    0,
+    safeItems.findIndex((it) => it.id === value)
+  );
+
+  const handleKeyDown = (e, idx) => {
+    const len = safeItems.length;
+    if (len === 0) return;
+    let nextIdx = -1;
+    if (e.key === 'ArrowRight') nextIdx = (idx + 1) % len;
+    else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + len) % len;
+    else if (e.key === 'Home') nextIdx = 0;
+    else if (e.key === 'End') nextIdx = len - 1;
+    if (nextIdx === -1) return;
+    e.preventDefault();
+    const nextItem = safeItems[nextIdx];
+    if (nextItem) {
+      onChange?.(nextItem.id);
+      btnRefs.current[nextIdx]?.focus?.();
+    }
+  };
+
+  const padClass = size === 'sm' ? 'px-2.5 py-1 text-[11px] min-h-[28px]' : '';
+
+  return (
+    <div className={`cws-segment-bar ${className}`} role="tablist" aria-label={ariaLabel}>
+      {safeItems.map((item, idx) => {
+        const active = item.id === value || (activeIdx === idx && !safeItems.some((it) => it.id === value));
+        const Icon = item.icon;
+        return (
+          <button
+            key={item.id}
+            ref={(el) => {
+              btnRefs.current[idx] = el;
+            }}
+            type="button"
+            role="tab"
+            aria-selected={active}
+            tabIndex={active ? 0 : -1}
+            data-active={active ? 'true' : 'false'}
+            onClick={() => onChange?.(item.id)}
+            onKeyDown={(e) => handleKeyDown(e, idx)}
+            className={`cws-segment-btn ${padClass}`}
+          >
+            {Icon && <Icon className="w-3.5 h-3.5 shrink-0" />}
+            <span>{item.label}</span>
+            {item.badge !== undefined && item.badge !== null && item.badge !== '' && (
+              <span className="font-num text-[10px] px-1.5 py-0.5 rounded-full cws-badge-neutral">
+                {item.badge}
+              </span>
+            )}
+            {typeof item.count === 'number' && (
+              <span className="font-num text-[10px] opacity-80">({item.count})</span>
+            )}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/**
+ * Calm, eye-safe 24H intraday price range bar (low -> current -> high) with tabular-nums readouts.
+ */
+export function IntradayRangeBar({
+  low,
+  high,
+  current,
+  decimals = 0,
+  label = '24H 區間',
+  className = '',
+}) {
+  const lo = Number(low);
+  const hi = Number(high);
+  const cur = Number(current);
+  if (!Number.isFinite(lo) || !Number.isFinite(hi) || !Number.isFinite(cur) || hi <= lo || lo <= 0) {
+    return null;
+  }
+  const pct = Math.max(0, Math.min(100, ((cur - lo) / (hi - lo)) * 100));
+  const fmt = (n) =>
+    `$${n.toLocaleString('en-US', {
+      minimumFractionDigits: decimals,
+      maximumFractionDigits: decimals,
+    })}`;
+
+  return (
+    <div className={`space-y-1 ${className}`}>
+      <div className="flex items-center justify-between gap-2 text-[11px] font-num" style={{ color: 'var(--text-muted)' }}>
+        <span className="truncate">
+          {label} · <strong style={{ color: 'var(--text-secondary)' }}>{pct.toFixed(0)}%</strong>
+        </span>
+        <span className="shrink-0">
+          {fmt(lo)} – {fmt(hi)}
+        </span>
+      </div>
+      <div
+        className="cws-range-track"
+        role="img"
+        aria-label={`${label}：低點 ${fmt(lo)}，高點 ${fmt(hi)}，現價位於 ${pct.toFixed(0)}%`}
+      >
+        <div className="cws-range-fill" style={{ width: `${pct.toFixed(1)}%` }} />
+        <div className="cws-range-dot" style={{ left: `${pct.toFixed(1)}%` }} />
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Accessible non-blocking status toast (role="status" aria-live="polite").
+ */
+export function StatusToast({ message, tone = 'info', onDismiss, className = '' }) {
+  if (!message) return null;
+  const badgeClass =
+    tone === 'pos'
+      ? 'cws-badge-pos'
+      : tone === 'warn'
+      ? 'cws-badge-warn'
+      : tone === 'neg'
+      ? 'cws-badge-neg'
+      : 'cws-badge-info';
+
+  return (
+    <div role="status" aria-live="polite" className={`cws-toast ${badgeClass} ${className}`}>
+      <span className="flex-1 min-w-0 break-words">{message}</span>
+      {onDismiss && (
+        <button
+          type="button"
+          onClick={onDismiss}
+          aria-label="關閉提示"
+          className="px-1.5 py-0.5 rounded hover:opacity-75 text-xs font-bold shrink-0"
+        >
+          ×
+        </button>
+      )}
+    </div>
+  );
+}

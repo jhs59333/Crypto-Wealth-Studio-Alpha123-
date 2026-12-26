@@ -47,6 +47,7 @@ import { computeGapAdjustedDcaWeights } from '../utils/rebalanceDcaHelper';
 import { lazyWithChunkRetry } from '../utils/chunkRetry';
 const CsvReconcileModal = lazyWithChunkRetry(() => import('./CsvReconcileModal'));
 import WealthLedgerCards from './WealthLedgerCards';
+import { ConfirmDialog, SegmentedTabs } from './ui/Primitives';
 
 const DEFAULT_TARGET_ALLOCATION = {
   BTC: 40,
@@ -747,6 +748,7 @@ export default function WealthLedgerTab({
   const [allocNotice, setAllocNotice] = useState('');
   const [dcaAdjustFeedback, setDcaAdjustFeedback] = useState(null);
   const [csvModalOpen, setCsvModalOpen] = useState(false);
+  const [confirmDialog, setConfirmDialog] = useState(null);
 
   // Ledger filters
   const [activeSubTab, setActiveSubTab] = useState('allocation');
@@ -1394,19 +1396,20 @@ export default function WealthLedgerTab({
   }, [portfolio.tradeHistory, typeFilter, symbolFilter, exchangeFilter]);
 
   const handleDeleteLogRow = (row) => {
-    if (
-      !window.confirm(
-        `確定刪除此筆流水紀錄嗎？\n\n⚠️ 注意：安全刪除僅會移除此條帳本紀錄，不會回溯或更動目前現貨持倉顆數、持倉均價、累計已實現損益或可用 USDT 餘額。`
-      )
-    ) {
-      return;
-    }
-    commitPortfolio((prev) => ({
-      ...prev,
-      tradeHistory: (Array.isArray(prev.tradeHistory) ? prev.tradeHistory : []).filter(
-        (t) => t.id !== row.id
-      ),
-    }));
+    setConfirmDialog({
+      title: '安全刪除流水紀錄',
+      message: '確定刪除此筆流水紀錄嗎？\n\n⚠️ 注意：安全刪除僅會移除此條帳本紀錄，不會回溯或更動目前現貨持倉顆數、持倉均價、累計已實現損益或可用 USDT 餘額。',
+      confirmLabel: '確定刪除',
+      tone: 'danger',
+      onConfirm: () => {
+        commitPortfolio((prev) => ({
+          ...prev,
+          tradeHistory: (Array.isArray(prev.tradeHistory) ? prev.tradeHistory : []).filter(
+            (t) => t.id !== row.id
+          ),
+        }));
+      },
+    });
   };
 
   const handleExportCsv = () => {
@@ -1474,21 +1477,12 @@ export default function WealthLedgerTab({
     <div className="space-y-5">
       {/* Dribbble Sub-View Segmented Header */}
       <div className="cws-bento p-3.5 sm:px-5 flex flex-wrap items-center justify-between gap-3">
-        <div className="cws-segment-bar" role="tablist" aria-label="資產止盈切換">
-          {WEALTH_SUB_TABS.map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              aria-selected={activeSubTab === tab.id}
-              data-active={activeSubTab === tab.id}
-              onClick={() => setActiveSubTab(tab.id)}
-              className="cws-segment-btn"
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
+        <SegmentedTabs
+          items={WEALTH_SUB_TABS}
+          value={activeSubTab}
+          onChange={setActiveSubTab}
+          ariaLabel="資產止盈切換"
+        />
         <button
           type="button"
           onClick={() => setCsvModalOpen(true)}
@@ -2917,6 +2911,20 @@ export default function WealthLedgerTab({
           />
         </Suspense>
       )}
+      <ConfirmDialog
+        isOpen={Boolean(confirmDialog)}
+        title={confirmDialog?.title}
+        message={confirmDialog?.message}
+        confirmLabel={confirmDialog?.confirmLabel}
+        cancelLabel={confirmDialog?.cancelLabel}
+        tone={confirmDialog?.tone}
+        onCancel={() => setConfirmDialog(null)}
+        onConfirm={() => {
+          const fn = confirmDialog?.onConfirm;
+          setConfirmDialog(null);
+          fn?.();
+        }}
+      />
     </div>
   );
 }

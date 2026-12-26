@@ -43,6 +43,7 @@ import {
   sendAlertNotification,
 } from '../utils/priceAlerts';
 import { triggerTestAlphaAnnouncementAlert } from '../utils/alphaAnnouncementMonitor';
+import { ModalShell } from './ui/Primitives';
 
 const THEME_OPTIONS = [
   { id: 'cyber', label: '純黑微光', icon: Moon },
@@ -410,12 +411,15 @@ export default function HeaderAndRadar({
             >
               <ShieldCheck className="w-4 h-4" />
             </div>
-            <div className="hidden lg:flex items-center gap-2 shrink-0">
-              <h1 className="text-sm font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+            <div className="flex items-center gap-2 shrink-0 min-w-0">
+              <h1
+                className="text-xs sm:text-sm font-bold tracking-tight truncate max-w-[96px] sm:max-w-[160px] lg:max-w-none"
+                style={{ color: 'var(--text-primary)' }}
+              >
                 {activeTabLabel}
               </h1>
               <span
-                className="text-[11px] font-num px-2 py-0.5 rounded-full"
+                className="hidden lg:inline text-[11px] font-num px-2 py-0.5 rounded-full"
                 style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-muted)' }}
               >
                 熊市 D{SNAPSHOT_META.bearMarketDay}
@@ -516,6 +520,7 @@ export default function HeaderAndRadar({
 
             <button
               type="button"
+              aria-pressed={privacyMode}
               onClick={() => setPrivacyMode?.((p) => !p)}
               title={privacyMode ? '關閉外出隱私遮罩' : '開啟外出隱私遮罩'}
               className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-semibold border transition"
@@ -532,6 +537,7 @@ export default function HeaderAndRadar({
             <button
               type="button"
               aria-expanded={isSettingsOpen}
+              aria-haspopup="dialog"
               onClick={() => {
                 setManualRateDraft(String(fxRate));
                 setIsSettingsOpen((v) => !v);
@@ -853,18 +859,13 @@ export default function HeaderAndRadar({
 
       {/* Price, Custom Rules & Corridor Alert Settings Modal */}
       {isAlertModalOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3 sm:p-4 backdrop-blur-sm"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setIsAlertModalOpen(false);
-          }}
+        <ModalShell
+          isOpen={isAlertModalOpen}
+          onClose={() => setIsAlertModalOpen(false)}
+          ariaLabel="觸價與警報設定"
+          maxWidthClass="max-w-xl"
+          className="p-5 space-y-4"
         >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="觸價與警報設定"
-            className="cws-bento w-full max-w-xl max-h-[90vh] overflow-y-auto p-5 space-y-4 shadow-2xl"
-          >
             <div className="flex items-center justify-between pb-2 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
               <h3 className="text-base font-bold flex items-center gap-2">
                 <BellRing className="w-4 h-4" style={{ color: 'var(--accent)' }} />
@@ -1262,8 +1263,7 @@ export default function HeaderAndRadar({
                 </button>
               </div>
             </div>
-          </div>
-        </div>
+        </ModalShell>
       )}
     </header>
   );

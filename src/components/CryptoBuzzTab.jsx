@@ -23,6 +23,7 @@ import {
 } from '../utils/cryptoBuzzEngine';
 import FiveYearTrackSection from './FiveYearTrackSection';
 import { FORCE_REALTIME_SYNC_EVENT, isPageVisible } from '../utils/realtimeBus';
+import { SegmentedTabs } from './ui/Primitives';
 
 const BUZZ_VIEW_TABS = [
   { id: 'all', label: '全部總覽' },
@@ -352,21 +353,12 @@ export default function CryptoBuzzTab({ initialViewMode = 'all' }) {
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="cws-segment-bar" role="tablist" aria-label="B圈熱點切換">
-            {BUZZ_VIEW_TABS.map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                role="tab"
-                aria-selected={viewMode === t.id}
-                data-active={viewMode === t.id}
-                onClick={() => setViewMode(t.id)}
-                className="cws-segment-btn"
-              >
-                {t.label}
-              </button>
-            ))}
-          </div>
+          <SegmentedTabs
+            items={BUZZ_VIEW_TABS}
+            value={viewMode}
+            onChange={setViewMode}
+            ariaLabel="B圈熱點切換"
+          />
 
           {Array.isArray(activePayload.sources) && activePayload.sources.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
