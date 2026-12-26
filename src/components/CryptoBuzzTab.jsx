@@ -440,7 +440,7 @@ export default function CryptoBuzzTab({ initialViewMode = 'all' }) {
             type="button"
             onClick={() => fetchBuzz(true)}
             disabled={loading}
-            className="cws-btn-green inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold shadow-sm disabled:opacity-60"
+            className="cws-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold shadow-sm disabled:opacity-60"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             <span>{loading ? '掃描中...' : '立即刷新'}</span>

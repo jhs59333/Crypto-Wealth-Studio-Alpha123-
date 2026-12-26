@@ -154,10 +154,13 @@ export default function DualTrendRadar({ activeDecision, slotInfo }) {
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 text-xs font-bold" style={{ color: 'var(--accent)' }}>
-            <Compass className="w-4 h-4 shrink-0" />
-            每日 16:00 → 隔天 16:00 CST 自動趨勢判讀
-          </span>
+          <div>
+            <span className="inline-flex items-center gap-1.5 text-xs font-bold" style={{ color: 'var(--accent)' }}>
+              <Compass className="w-4 h-4 shrink-0" />
+              每日 16:00 → 隔天 16:00 CST 自動趨勢判讀
+            </span>
+            <span className="cws-section-underline" aria-hidden="true" />
+          </div>
           <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${badgeClass}`}>
             <TrendIcon regimeId={marketTrend.regimeId} />
             <span>

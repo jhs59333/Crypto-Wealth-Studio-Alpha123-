@@ -1105,10 +1105,13 @@ export default function WolfyWaveTab({ prices, privacyMode }) {
       {/* 2. Synchronized Dual-Pane Block-Height Interactive Chart */}
       <div className="cws-panel rounded-2xl p-4 sm:p-5 space-y-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-base font-bold flex items-center gap-2">
-            <TrendingUp className="w-4 h-4" style={{ color: 'var(--accent)' }} />
-            比特幣純區塊高度歷史走勢 × WWI 週期雙窗圖（Block Height X-Axis）
-          </h2>
+          <div>
+            <h2 className="text-base font-bold flex items-center gap-2">
+              <TrendingUp className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+              比特幣純區塊高度歷史走勢 × WWI 週期雙窗圖（Block Height X-Axis）
+            </h2>
+            <span className="cws-section-underline" aria-hidden="true" />
+          </div>
 
           {/* Toolbar */}
           <div className="flex flex-wrap items-center gap-1.5 text-xs">
@@ -1717,6 +1720,7 @@ export default function WolfyWaveTab({ prices, privacyMode }) {
               <BookOpen className="w-4 h-4" style={{ color: 'var(--accent)' }} />
               週期推演器、歷代 5 輪對照與狼波白箱原理
             </h3>
+            <span className="cws-section-underline" aria-hidden="true" />
             <p className="text-xs mt-0.5 font-num" style={{ color: 'var(--text-muted)' }}>
               白箱公式 s = (h + 78,750) mod 210,000 · 點擊展開區塊高度推演器、5 輪歷史驗證表與三大公理
             </p>
@@ -1863,26 +1867,27 @@ export default function WolfyWaveTab({ prices, privacyMode }) {
                   歷代 5 輪週期理論錨點 vs 實盤轉折驗證對照表
                 </h4>
                 <div className="overflow-x-auto">
-                  <table className="w-full text-xs text-left">
+                  <table className="w-full text-xs text-left border-collapse">
                     <thead>
-                      <tr className="border-b" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
-                        <th className="py-2 pr-3">週期</th>
-                        <th className="py-2 px-2">減半區塊 / 日期</th>
-                        <th className="py-2 px-2">理論牛頂 (WWI 1.0)</th>
-                        <th className="py-2 px-2">實盤頂點</th>
-                        <th className="py-2 px-2">理論熊底 (WWI 0.0)</th>
-                        <th className="py-2 pl-2">實盤底部 &amp; 誤差</th>
+                      <tr className="border-b" style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-elevated)', color: 'var(--text-muted)' }}>
+                        <th className="py-2.5 px-3 font-semibold">週期</th>
+                        <th className="py-2.5 px-3 font-semibold">減半區塊 / 日期</th>
+                        <th className="py-2.5 px-3 font-semibold">理論牛頂 (WWI 1.0)</th>
+                        <th className="py-2.5 px-3 font-semibold">實盤頂點</th>
+                        <th className="py-2.5 px-3 font-semibold">理論熊底 (WWI 0.0)</th>
+                        <th className="py-2.5 px-3 font-semibold">實盤底部 &amp; 誤差</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
+                    <tbody>
                       {WOLFY_HISTORICAL_CYCLES.map((row) => {
                         const isCurrent = row.cycle === liveWave.cycleNumber;
                         return (
                           <tr
                             key={row.cycle}
-                            style={isCurrent ? { backgroundColor: 'var(--accent-soft)' } : undefined}
+                            className="cws-table-row border-b last:border-b-0"
+                            style={isCurrent ? { borderColor: 'var(--border-subtle)', backgroundColor: 'var(--accent-soft)' } : { borderColor: 'var(--border-subtle)' }}
                           >
-                            <td className="py-2.5 pr-3 font-bold whitespace-nowrap">
+                            <td className="py-2.5 px-3 font-bold whitespace-nowrap">
                               {row.name}
                               {isCurrent && (
                                 <span className="ml-1.5 px-1.5 py-0.5 rounded text-[10px] font-bold" style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}>

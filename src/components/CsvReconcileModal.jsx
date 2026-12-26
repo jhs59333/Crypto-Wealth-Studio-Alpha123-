@@ -597,26 +597,26 @@ export default function CsvReconcileModal({
                   })}
                 </div>
 
-                <div className="hidden md:block cws-card overflow-x-auto max-h-[320px] overflow-y-auto">
-                  <table className="w-full text-left text-xs">
+                <div className="hidden md:block cws-card rounded-2xl overflow-x-auto max-h-[320px] overflow-y-auto">
+                  <table className="w-full text-left text-xs border-collapse">
                   <thead>
                     <tr
-                      className="border-b sticky top-0"
+                      className="border-b sticky top-0 z-10"
                       style={{
                         borderColor: 'var(--border-subtle)',
-                        backgroundColor: 'var(--bg-card)',
+                        backgroundColor: 'var(--bg-elevated)',
                         color: 'var(--text-muted)',
                       }}
                     >
-                      <th className="py-2 px-2.5 font-semibold w-9 text-center">匯入</th>
-                      <th className="py-2 px-2.5 font-semibold">對帳狀態</th>
-                      <th className="py-2 px-2.5 font-semibold">日期</th>
-                      <th className="py-2 px-2.5 font-semibold">來源 / 方向</th>
-                      <th className="py-2 px-2.5 font-semibold">幣別</th>
-                      <th className="py-2 px-2.5 font-semibold text-right">成交價 / 履約價</th>
-                      <th className="py-2 px-2.5 font-semibold text-right">數量</th>
-                      <th className="py-2 px-2.5 font-semibold text-right">金額 / 本金</th>
-                      <th className="py-2 px-2.5 font-semibold">比對說明</th>
+                      <th className="py-2.5 px-3 font-semibold w-10 text-center">匯入</th>
+                      <th className="py-2.5 px-3 font-semibold">對帳狀態</th>
+                      <th className="py-2.5 px-3 font-semibold">日期</th>
+                      <th className="py-2.5 px-3 font-semibold">來源 / 方向</th>
+                      <th className="py-2.5 px-3 font-semibold">幣別</th>
+                      <th className="py-2.5 px-3 font-semibold text-right">成交價 / 履約價</th>
+                      <th className="py-2.5 px-3 font-semibold text-right">數量</th>
+                      <th className="py-2.5 px-3 font-semibold text-right">金額 / 本金</th>
+                      <th className="py-2.5 px-3 font-semibold">比對說明</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -635,7 +635,7 @@ export default function CsvReconcileModal({
                           className="cws-table-row border-b last:border-b-0"
                           style={{ borderColor: 'var(--border-subtle)' }}
                         >
-                          <td className="py-2 px-2.5 text-center">
+                          <td className="py-2.5 px-3 text-center">
                             <input
                               type="checkbox"
                               checked={checked}
@@ -643,15 +643,15 @@ export default function CsvReconcileModal({
                               className="rounded accent-teal-600 cursor-pointer"
                             />
                           </td>
-                          <td className="py-2 px-2.5 whitespace-nowrap">
+                          <td className="py-2.5 px-3 whitespace-nowrap">
                             <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${badge.cls}`}>
                               {badge.label}
                             </span>
                           </td>
-                          <td className="py-2 px-2.5 font-num whitespace-nowrap" style={{ color: 'var(--text-secondary)' }}>
+                          <td className="py-2.5 px-3 font-num whitespace-nowrap" style={{ color: 'var(--text-secondary)' }}>
                             {item.dateKey || String(item.timestampIso || '').slice(0, 10) || '—'}
                           </td>
-                          <td className="py-2 px-2.5 whitespace-nowrap">
+                          <td className="py-2.5 px-3 whitespace-nowrap">
                             <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
                               {item.exchange}
                             </span>{' '}
@@ -659,22 +659,22 @@ export default function CsvReconcileModal({
                               {isDual ? '雙幣' : '現貨'} · {item.side}
                             </span>
                           </td>
-                          <td className="py-2 px-2.5 font-num font-bold" style={{ color: 'var(--text-primary)' }}>
+                          <td className="py-2.5 px-3 font-num font-bold" style={{ color: 'var(--text-primary)' }}>
                             {item.symbol}
                           </td>
-                          <td className="py-2 px-2.5 text-right font-num whitespace-nowrap" style={{ color: 'var(--text-primary)' }}>
+                          <td className="py-2.5 px-3 text-right font-num whitespace-nowrap" style={{ color: 'var(--text-primary)' }}>
                             {maskValue(privacyMode, formatPriceText(displayPrice))}
                           </td>
-                          <td className="py-2 px-2.5 text-right font-num whitespace-nowrap" style={{ color: 'var(--text-primary)' }}>
+                          <td className="py-2.5 px-3 text-right font-num whitespace-nowrap" style={{ color: 'var(--text-primary)' }}>
                             {displayQty > 0
                               ? maskValue(privacyMode, `${formatQtyText(displayQty, item.symbol)} ${item.symbol}`)
                               : '—'}
                           </td>
-                          <td className="py-2 px-2.5 text-right font-num font-semibold whitespace-nowrap" style={{ color: 'var(--accent)' }}>
+                          <td className="py-2.5 px-3 text-right font-num font-semibold whitespace-nowrap" style={{ color: 'var(--accent)' }}>
                             {maskValue(privacyMode, formatMoney(displayUsd || 0, currencyPrefs))}
                           </td>
                           <td
-                            className="py-2 px-2.5 text-[11px] max-w-[240px] truncate"
+                            className="py-2.5 px-3 text-[11px] max-w-[240px] truncate"
                             style={{ color: 'var(--text-secondary)' }}
                             title={item.matchReason || (privacyMode ? '•••••' : item.rawSummary) || ''}
                           >

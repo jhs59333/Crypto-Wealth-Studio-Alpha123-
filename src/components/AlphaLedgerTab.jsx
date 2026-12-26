@@ -1878,19 +1878,19 @@ export default function AlphaLedgerTab({
             <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-xs border-collapse">
               <thead>
-                <tr className="border-b" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
-                  <th className="py-2 px-2 text-left">帳號</th>
-                  <th className="py-2 px-2 text-center">今日進度 / 極速打卡</th>
-                  <th className="py-2 px-2 text-right">今日 15 日淨積分</th>
-                  <th className="py-2 px-2 text-right">3 日可達分</th>
-                  <th className="py-2 px-2 text-right">明日過期 (T-14)</th>
-                  <th className="py-2 px-2 text-right">{selectedMonth} 淨利</th>
-                  <th className="py-2 px-2 text-right">累計空投</th>
-                  <th className="py-2 px-2 text-right">累計磨損</th>
-                  <th className="py-2 px-2 text-right">歷史總淨利</th>
+                <tr className="border-b" style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-elevated)', color: 'var(--text-muted)' }}>
+                  <th className="py-2.5 px-3 text-left font-semibold">帳號</th>
+                  <th className="py-2.5 px-3 text-center font-semibold">今日進度 / 極速打卡</th>
+                  <th className="py-2.5 px-3 text-right font-semibold">今日 15 日淨積分</th>
+                  <th className="py-2.5 px-3 text-right font-semibold">3 日可達分</th>
+                  <th className="py-2.5 px-3 text-right font-semibold">明日過期 (T-14)</th>
+                  <th className="py-2.5 px-3 text-right font-semibold">{selectedMonth} 淨利</th>
+                  <th className="py-2.5 px-3 text-right font-semibold">累計空投</th>
+                  <th className="py-2.5 px-3 text-right font-semibold">累計磨損</th>
+                  <th className="py-2.5 px-3 text-right font-semibold">歷史總淨利</th>
                 </tr>
               </thead>
-              <tbody className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
+              <tbody>
                 {allAccountMatrix.rows.map((r) => {
                   const isActive = r.id === activeAccount.id;
                   const reachTarget = r.rolling3dMax >= targetThreshold;
@@ -1898,8 +1898,8 @@ export default function AlphaLedgerTab({
                     <tr
                       key={r.id}
                       onClick={() => setActiveAccId(r.id)}
-                      className="cursor-pointer hover:bg-white/[0.03] transition"
-                      style={isActive ? { backgroundColor: 'var(--accent-soft)' } : undefined}
+                      className="cws-table-row cursor-pointer border-b last:border-b-0"
+                      style={isActive ? { borderColor: 'var(--border-subtle)', backgroundColor: 'var(--accent-soft)' } : { borderColor: 'var(--border-subtle)' }}
                     >
                       <td className="py-2 px-2 font-semibold">
                         {r.name} {isActive && <span className="text-[10px] ml-1" style={{ color: 'var(--accent)' }}>●</span>}
@@ -2372,7 +2372,8 @@ export default function AlphaLedgerTab({
               <Coins className="w-4 h-4" style={{ color: 'var(--accent)' }} />
               {selectedMonth} 每日刷量記帳本（強制完整顯示 1～31 號）
             </h2>
-            <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+            <span className="cws-section-underline" aria-hidden="true" />
+            <p className="text-xs mt-1.5" style={{ color: 'var(--text-muted)' }}>
               支援「月曆格子」快速彈窗（含單日多空投明細與磨損異常警訊），或切換「1~31 明細表」即時編輯。公式：交易分 = floor(log2(實刷 × 倍率))
             </p>
           </div>
@@ -2508,28 +2509,28 @@ export default function AlphaLedgerTab({
           <div className="overflow-x-auto">
             <table className="w-full text-xs border-collapse">
               <thead>
-                <tr className="border-b" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
-                  <th className="py-2 px-2 text-left">日</th>
-                  <th className="py-2 px-2 text-center">週</th>
-                  <th className="py-2 px-2 text-center">倍率</th>
-                  <th className="py-2 px-2 text-right">實刷額 (U)</th>
-                  <th className="py-2 px-2 text-right">有效刷量</th>
-                  <th className="py-2 px-2 text-center">交易+餘額分</th>
-                  <th className="py-2 px-2 text-center">領獎扣分</th>
-                  <th className="py-2 px-2 text-right">磨損 (U)</th>
-                  <th className="py-2 px-2 text-left">空投項目</th>
-                  <th className="py-2 px-2 text-right">空投收入 (U)</th>
-                  <th className="py-2 px-2 text-right">當日淨利</th>
-                  <th className="py-2 px-2 text-center">操作</th>
+                <tr className="border-b" style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-elevated)', color: 'var(--text-muted)' }}>
+                  <th className="py-2.5 px-3 text-left font-semibold">日</th>
+                  <th className="py-2.5 px-3 text-center font-semibold">週</th>
+                  <th className="py-2.5 px-3 text-center font-semibold">倍率</th>
+                  <th className="py-2.5 px-3 text-right font-semibold">實刷額 (U)</th>
+                  <th className="py-2.5 px-3 text-right font-semibold">有效刷量</th>
+                  <th className="py-2.5 px-3 text-center font-semibold">交易+餘額分</th>
+                  <th className="py-2.5 px-3 text-center font-semibold">領獎扣分</th>
+                  <th className="py-2.5 px-3 text-right font-semibold">磨損 (U)</th>
+                  <th className="py-2.5 px-3 text-left font-semibold">空投項目</th>
+                  <th className="py-2.5 px-3 text-right font-semibold">空投收入 (U)</th>
+                  <th className="py-2.5 px-3 text-right font-semibold">當日淨利</th>
+                  <th className="py-2.5 px-3 text-center font-semibold">操作</th>
                 </tr>
               </thead>
-              <tbody className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
+              <tbody>
                 {daySlots31.map((slot) => {
                   if (!slot.isValid) {
                     return (
-                      <tr key={slot.day} className="opacity-45" style={{ backgroundColor: 'var(--bg-input)' }}>
-                        <td className="py-2 px-2 font-num font-bold">{slot.day}</td>
-                        <td colSpan={11} className="py-2 px-2 text-center" style={{ color: 'var(--text-muted)' }}>
+                      <tr key={slot.day} className="opacity-45 border-b last:border-b-0" style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-input)' }}>
+                        <td className="py-2.5 px-3 font-num font-bold">{slot.day}</td>
+                        <td colSpan={11} className="py-2.5 px-3 text-center" style={{ color: 'var(--text-muted)' }}>
                           非本月日期（鎖定）
                         </td>
                       </tr>
@@ -2538,7 +2539,8 @@ export default function AlphaLedgerTab({
                   return (
                     <tr
                       key={slot.day}
-                      style={slot.isToday ? { backgroundColor: 'var(--accent-soft)' } : undefined}
+                      className="cws-table-row border-b last:border-b-0"
+                      style={slot.isToday ? { borderColor: 'var(--border-subtle)', backgroundColor: 'var(--accent-soft)' } : { borderColor: 'var(--border-subtle)' }}
                     >
                       <td className="py-1.5 px-2 font-num font-bold">
                         {slot.day} {slot.isToday && <span className="text-[11px]" style={{ color: 'var(--positive)' }}>●</span>}

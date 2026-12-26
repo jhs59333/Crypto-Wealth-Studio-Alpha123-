@@ -2308,9 +2308,12 @@ export default function DualInvestmentPanel({
       {/* 2. Consolidated BTC & ETH Precision Cards (Folded summary + actionable strikes) */}
       <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-          <div className="text-xs sm:text-sm font-bold flex items-center gap-1.5" style={{ color: 'var(--accent)' }}>
-            <Sparkles className="w-4 h-4 shrink-0" />
-            <span>今日自動買低／高賣推薦點位（對齊 Binance 刻度 · 16:00 CST 結算）</span>
+          <div>
+            <div className="text-xs sm:text-sm font-bold flex items-center gap-1.5" style={{ color: 'var(--accent)' }}>
+              <Sparkles className="w-4 h-4 shrink-0" />
+              <span>今日自動買低／高賣推薦點位（對齊 Binance 刻度 · 16:00 CST 結算）</span>
+            </div>
+            <span className="cws-section-underline" aria-hidden="true" />
           </div>
           <span className="text-[11px] font-num" style={{ color: 'var(--text-muted)' }}>
             現價即時推算 · 點擊「帶入試算」可直接填入手動單
@@ -3174,6 +3177,7 @@ export default function DualInvestmentPanel({
               <TrendingUp className="w-4 h-4" style={{ color: 'var(--accent)' }} />
               每日 16:00 雙幣執行帳本與 30m TWAP 自動對帳（BTC &amp; ETH）
             </h3>
+            <span className="cws-section-underline" aria-hidden="true" />
             <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
               過 16:00 CST 自動讀取 15:30–16:00 現貨均價預判是否行權（確認後冪等寫入實盤帳本，向下相容歷史 8H 紀錄）。
             </p>
@@ -3291,7 +3295,15 @@ export default function DualInvestmentPanel({
             尚無符合條件的雙幣紀錄。請確認上方動態精度決策後點「一鍵套用並記錄本輪雙幣」。
           </div>
         ) : (
-          <div className="space-y-2">
+          <div className="cws-card rounded-2xl overflow-hidden border" style={{ borderColor: 'var(--border-subtle)' }}>
+            <div
+              className="hidden lg:flex items-center justify-between px-3 py-2.5 border-b text-[11px] font-semibold"
+              style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}
+              aria-hidden="true"
+            >
+              <span>結算節點 · 明細</span>
+              <span>操作</span>
+            </div>
             {filteredRecords.map((rec) => {
               const isOpen = rec.outcome === 'open';
               const isInterest = rec.outcome === 'interest';
@@ -3312,7 +3324,8 @@ export default function DualInvestmentPanel({
               return (
                 <div
                   key={rec.id}
-                  className="cws-elevated rounded-xl p-3 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5 text-xs"
+                  className="cws-table-row border-b last:border-b-0 py-2.5 px-3 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5 text-xs"
+                  style={{ borderColor: 'var(--border-subtle)' }}
                 >
                   <div className="space-y-1">
                     <div className="flex flex-wrap items-center gap-2">

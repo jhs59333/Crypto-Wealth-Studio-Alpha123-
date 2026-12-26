@@ -134,7 +134,7 @@ export default function FiveYearTrackSection({
 
   return (
     <section className="cws-bento p-5 space-y-4" aria-labelledby="five-year-thesis-heading">
-      {/* Header with Deep Navy Short Underline + Weekly Update Controls */}
+      {/* Header with Accent Short Underline + Weekly Update Controls */}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="space-y-1.5 max-w-3xl">
           <div className="flex flex-wrap items-center gap-2">
@@ -183,7 +183,7 @@ export default function FiveYearTrackSection({
               type="button"
               onClick={onRefreshTrackTokens}
               disabled={refreshDisabled}
-              className="cws-btn-green inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold shadow-sm disabled:opacity-60 disabled:cursor-not-allowed"
+              className="cws-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold shadow-sm disabled:opacity-60 disabled:cursor-not-allowed"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${trackTokensLoading ? 'animate-spin' : ''}`} />
               <span>

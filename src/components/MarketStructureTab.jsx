@@ -1130,6 +1130,7 @@ export default function MarketStructureTab({
                 </span>
               ) : null}
             </div>
+            <span className="cws-section-underline" aria-hidden="true" />
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -1713,7 +1714,8 @@ export default function MarketStructureTab({
               <Layers className="w-4 h-4" style={{ color: 'var(--accent)' }} />
               支撐位一鍵複製（{selectedSymbol}）
             </h3>
-            <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+            <span className="cws-section-underline" aria-hidden="true" />
+            <p className="text-xs mt-1.5" style={{ color: 'var(--text-muted)' }}>
               點擊下方技術支撐膠囊直接複製價位，快速前往總覽分頁或交易所調整深水限價單。
             </p>
           </div>
@@ -1780,7 +1782,8 @@ export default function MarketStructureTab({
               <SlidersHorizontal className="w-4 h-4" style={{ color: 'var(--accent)' }} />
               6 幣技術面矩陣（180D 日線）
             </h3>
-            <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+            <span className="cws-section-underline" aria-hidden="true" />
+            <p className="text-xs mt-1.5" style={{ color: 'var(--text-muted)' }}>
               點擊任一幣種即可切換上方技術結構圖表與支撐複製列，檢視與最近深水掛單的折扣距離。
             </p>
           </div>
@@ -1788,18 +1791,18 @@ export default function MarketStructureTab({
 
         {/* Desktop Table */}
         <div className="hidden md:block overflow-x-auto">
-          <table className="w-full text-xs">
+          <table className="w-full text-xs border-collapse">
             <thead>
-              <tr className="border-b" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
-                <th className="py-2 text-left">幣種</th>
-                <th className="py-2 text-right">即時現價</th>
-                <th className="py-2 text-center">RSI(14)</th>
-                <th className="py-2 text-right">MA200 偏離率</th>
-                <th className="py-2 text-right">ATR(14) 波動</th>
-                <th className="py-2 text-right">距最近未成交深水單</th>
+              <tr className="border-b" style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-elevated)', color: 'var(--text-muted)' }}>
+                <th className="py-2.5 px-3 text-left font-semibold">幣種</th>
+                <th className="py-2.5 px-3 text-right font-semibold">即時現價</th>
+                <th className="py-2.5 px-3 text-center font-semibold">RSI(14)</th>
+                <th className="py-2.5 px-3 text-right font-semibold">MA200 偏離率</th>
+                <th className="py-2.5 px-3 text-right font-semibold">ATR(14) 波動</th>
+                <th className="py-2.5 px-3 text-right font-semibold">距最近未成交深水單</th>
               </tr>
             </thead>
-            <tbody className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
+            <tbody>
               {matrixRows.map(({ cfg, liveP, change24h, struct, nearestOrder, nearestDistPct }) => {
                 const badge = getRsiBadge(struct?.rsi14);
                 const isSelected = cfg.symbol === selectedSymbol;
@@ -1807,16 +1810,16 @@ export default function MarketStructureTab({
                   <tr
                     key={cfg.symbol}
                     onClick={() => handleSelectCoin(cfg.symbol)}
-                    className="cursor-pointer transition hover:opacity-90"
-                    style={isSelected ? { backgroundColor: 'var(--accent-soft)' } : undefined}
+                    className="cws-table-row cursor-pointer border-b last:border-b-0"
+                    style={isSelected ? { borderColor: 'var(--border-subtle)', backgroundColor: 'var(--accent-soft)' } : { borderColor: 'var(--border-subtle)' }}
                   >
-                    <td className="py-2.5 font-bold">
+                    <td className="py-2.5 px-3 font-bold">
                       <span>{cfg.symbol}</span>
                       <span className="ml-1.5 text-[10px] font-normal" style={{ color: 'var(--text-muted)' }}>
                         {cfg.exchange}
                       </span>
                     </td>
-                    <td className="py-2.5 text-right font-num">
+                    <td className="py-2.5 px-3 text-right font-num">
                       <div className="font-bold">{fmtPrice(liveP, cfg.decimals)}</div>
                       <div
                         className="text-[10px]"
@@ -1931,7 +1934,8 @@ export default function MarketStructureTab({
               <Globe className="w-4 h-4" style={{ color: 'var(--accent)' }} />
               即時總經定價錨 × 恐慌貪婪 × 穩定幣供給（免維護自動同步）
             </h3>
-            <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+            <span className="cws-section-underline" aria-hidden="true" />
+            <p className="text-xs mt-1.5" style={{ color: 'var(--text-muted)' }}>
               全自動對接 Yahoo Finance 美股債匯、Alternative.me 恐慌貪婪指數與 DefiLlama 穩定幣市值，無須手動更新表格。
             </p>
           </div>
@@ -2051,7 +2055,8 @@ export default function MarketStructureTab({
                 {isLiveEtf ? 'LIVE (Farside)' : '快照基準'}
               </span>
             </div>
-            <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+            <span className="cws-section-underline" aria-hidden="true" />
+            <p className="text-xs mt-1.5" style={{ color: 'var(--text-muted)' }}>
               資料來源：{etfSourceLabel}
               {etfUpdatedAt ? ` ｜ 更新：${etfUpdatedAt}` : ''}
             </p>
@@ -2189,16 +2194,16 @@ export default function MarketStructureTab({
             <div className="hidden md:block overflow-x-auto">
               <table className="w-full text-xs border-collapse">
                 <thead>
-                  <tr className="border-b text-left" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
-                    <th className="py-2 px-2">日期</th>
-                    <th className="py-2 px-2 text-right">當日總淨流</th>
-                    <th className="py-2 px-2 text-right">{etfTab === 'btc' ? 'IBIT (貝萊德)' : 'ETHA (貝萊德)'}</th>
-                    <th className="py-2 px-2 text-right">{etfTab === 'btc' ? 'FBTC (富達)' : 'FETH (富達)'}</th>
-                    <th className="py-2 px-2 text-right">{etfTab === 'btc' ? 'Grayscale (BTC/GBTC)' : 'ETHE (灰度)'}</th>
-                    <th className="py-2 px-2">備註 / 其他發行商</th>
+                  <tr className="border-b text-left" style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-elevated)', color: 'var(--text-muted)' }}>
+                    <th className="py-2.5 px-3 font-semibold">日期</th>
+                    <th className="py-2.5 px-3 text-right font-semibold">當日總淨流</th>
+                    <th className="py-2.5 px-3 text-right font-semibold">{etfTab === 'btc' ? 'IBIT (貝萊德)' : 'ETHA (貝萊德)'}</th>
+                    <th className="py-2.5 px-3 text-right font-semibold">{etfTab === 'btc' ? 'FBTC (富達)' : 'FETH (富達)'}</th>
+                    <th className="py-2.5 px-3 text-right font-semibold">{etfTab === 'btc' ? 'Grayscale (BTC/GBTC)' : 'ETHE (灰度)'}</th>
+                    <th className="py-2.5 px-3 font-semibold">備註 / 其他發行商</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y" style={{ borderColor: 'var(--border-subtle)' }}>
+                <tbody>
                   {etfRows.map((row) => {
                     const isHoliday = row.status === '休市';
                     const isPending = !isHoliday && typeof row.totalM !== 'number';
@@ -2206,10 +2211,10 @@ export default function MarketStructureTab({
                     const col2 = etfTab === 'btc' ? row.fbtcM : row.fethM;
                     const col3 = etfTab === 'btc' ? row.grayscaleM : row.etheM;
                     return (
-                      <tr key={row.date} className={isHoliday ? 'opacity-65' : 'transition hover:opacity-95'}>
-                        <td className="py-2 px-2 font-num font-semibold whitespace-nowrap">{row.date}</td>
+                      <tr key={row.date} className={isHoliday ? 'opacity-65 border-b last:border-b-0' : 'cws-table-row border-b last:border-b-0'} style={{ borderColor: 'var(--border-subtle)' }}>
+                        <td className="py-2.5 px-3 font-num font-semibold whitespace-nowrap">{row.date}</td>
                         <td
-                          className="py-2 px-2 text-right font-num font-bold whitespace-nowrap"
+                          className="py-2.5 px-3 text-right font-num font-bold whitespace-nowrap"
                           style={{
                             color: isHoliday
                               ? 'var(--text-muted)'

@@ -32,18 +32,15 @@ function buildSamplePrices() {
   return out;
 }
 
-test('1. index.css defines Deep Navy L-Frame Light SaaS & Obsidian Dark design tokens', () => {
+test('1. index.css defines Obsidian Glow & Frosted White design tokens', () => {
   const css = fs.readFileSync(path.resolve('src/index.css'), 'utf8');
   assert.ok(css.includes('#090b0f'), 'Obsidian Glow dark background missing');
-  assert.ok(css.includes('#f8fafc'), 'Crisp light canvas background missing');
-  assert.ok(css.includes('#11224d'), 'Deep navy sidebar token missing');
-  assert.ok(css.includes('#142754'), 'Deep navy topbar token missing');
-  assert.ok(css.includes('#253d73'), 'Light navy pill collapse token missing');
-  assert.ok(css.includes('.cws-navy-sidebar'), 'Navy sidebar utility missing');
-  assert.ok(css.includes('.cws-navy-topbar'), 'Navy topbar utility missing');
+  assert.ok(css.includes('#2dd4bf'), 'Obsidian Glow teal accent missing');
+  assert.ok(css.includes('#f5f7fa'), 'Frosted White light background missing');
+  assert.ok(css.includes('#0d9488'), 'Frosted White teal accent missing');
   assert.ok(css.includes('.cws-section-underline'), 'Section underline utility missing');
-  assert.ok(css.includes('.cws-bento'), 'Bento card utility missing');
   assert.ok(css.includes('.cws-rail'), 'Left rail utility missing');
+  assert.ok(css.includes('.cws-bento'), 'Bento card utility missing');
   assert.ok(css.includes('.cws-bottom-nav'), 'Mobile bottom nav utility missing');
   assert.ok(css.includes('.cws-segment-bar'), 'Segmented switcher utility missing');
 });

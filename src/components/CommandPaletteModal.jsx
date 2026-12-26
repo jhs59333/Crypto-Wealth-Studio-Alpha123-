@@ -93,7 +93,7 @@ function CommandPaletteModal({ isOpen, onClose, commands = [] }) {
     >
         <div
           className="flex items-center gap-2.5 px-4 py-3 border-b"
-          style={{ borderColor: 'var(--border-subtle)' }}
+          style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-elevated)' }}
         >
           <Search className="w-4 h-4 shrink-0" style={{ color: 'var(--accent)' }} />
           <input
@@ -106,14 +106,14 @@ function CommandPaletteModal({ isOpen, onClose, commands = [] }) {
             }}
             placeholder="輸入分頁、賽道或快捷設定..."
             aria-label="搜尋分頁或指令"
-            className="w-full bg-transparent text-sm outline-none"
+            className="w-full bg-transparent text-sm outline-none focus-visible:outline-none"
             style={{ color: 'var(--text-primary)' }}
           />
           <button
             type="button"
             onClick={onClose}
             aria-label="關閉快速指令面板"
-            className="p-2 min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg hover:opacity-75 shrink-0"
+            className="p-2 min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg cws-elevated hover:opacity-75 shrink-0"
             style={{ color: 'var(--text-muted)' }}
           >
             <X className="w-4 h-4" />

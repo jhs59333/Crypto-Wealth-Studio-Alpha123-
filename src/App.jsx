@@ -473,7 +473,7 @@ export default function App() {
     document.documentElement.setAttribute('data-theme', theme);
     const metaTheme = document.querySelector('meta[name="theme-color"]');
     if (metaTheme) {
-      metaTheme.setAttribute('content', theme === 'paper' ? '#142754' : '#0f1d40');
+      metaTheme.setAttribute('content', theme === 'paper' ? '#f5f7fa' : '#090b0f');
     }
     safeStorageSet('cws_v17_theme', theme);
     if (themeMountedRef.current && !isApplyingRemote()) {
@@ -1571,38 +1571,38 @@ export default function App() {
       <a href="#main-content" className="cws-skip-link">
         跳至主內容
       </a>
-      {/* Desktop Deep Navy Seamless L-Frame Sidebar */}
+      {/* Desktop Frosted Glass Rail Sidebar */}
       <aside
         className={`hidden lg:flex lg:flex-col ${
           sidebarCollapsed ? 'lg:w-[72px]' : 'lg:w-[232px]'
-        } lg:shrink-0 sticky top-0 h-screen cws-navy-sidebar justify-between z-40 transition-[width] duration-200`}
+        } lg:shrink-0 sticky top-0 h-screen cws-rail border-r justify-between z-40 transition-[width] duration-200`}
       >
         <div className="flex flex-col min-h-0">
-          {/* Brand Lockup — seamlessly aligns with h-14 Deep Navy top bar */}
+          {/* Brand Lockup — aligns with h-14 top bar */}
           <div
             className={`h-14 shrink-0 flex items-center border-b ${
               sidebarCollapsed ? 'justify-center px-2' : 'px-4 gap-2.5'
             }`}
-            style={{ borderColor: 'var(--navy-border)' }}
+            style={{ borderColor: 'var(--border-subtle)' }}
           >
             <div
               className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
               style={{
-                backgroundColor: 'rgba(22, 139, 255, 0.22)',
-                color: '#ffffff',
-                border: '1px solid rgba(56, 189, 248, 0.35)',
+                backgroundColor: 'var(--accent-soft)',
+                color: 'var(--accent)',
+                border: '1px solid var(--border-subtle)',
               }}
             >
               <ShieldCheck className="w-4 h-4" />
             </div>
             {!sidebarCollapsed && (
               <div className="min-w-0">
-                <div className="text-sm font-bold tracking-tight text-white truncate">
+                <div className="text-sm font-bold tracking-tight truncate" style={{ color: 'var(--text-primary)' }}>
                   Crypto Wealth
                 </div>
                 <div
                   className="text-[10px] font-num truncate"
-                  style={{ color: 'var(--navy-text-muted)' }}
+                  style={{ color: 'var(--text-muted)' }}
                 >
                   v18 Precision Terminal
                 </div>
@@ -1611,7 +1611,7 @@ export default function App() {
           </div>
 
           <div className={`py-4 space-y-4 ${sidebarCollapsed ? 'px-2' : 'px-3'}`}>
-            {/* Light Navy (#253D73) Pill Collapse Button */}
+            {/* Collapse Button */}
             <button
               type="button"
               onClick={() => setSidebarCollapsed((c) => !c)}
@@ -1620,13 +1620,14 @@ export default function App() {
               title={sidebarCollapsed ? '展開側邊選單' : '收合側邊選單'}
               className={`w-full flex items-center ${
                 sidebarCollapsed ? 'justify-center px-0' : 'justify-between px-3'
-              } py-1.5 rounded-full text-xs font-semibold cws-navy-pill-btn`}
+              } py-1.5 rounded-full text-xs font-semibold cws-table-row`}
+              style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-primary)', border: '1px solid var(--border-subtle)' }}
             >
               {!sidebarCollapsed && (
                 <span className="inline-flex items-center gap-1.5 truncate">
                   <span
                     className="w-4 h-4 rounded-full inline-flex items-center justify-center shrink-0"
-                    style={{ backgroundColor: 'rgba(255, 255, 255, 0.16)' }}
+                    style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
                   >
                     <ChevronLeft className="w-3 h-3" />
                   </span>
@@ -1638,7 +1639,7 @@ export default function App() {
               ) : (
                 <span
                   className="text-[10px] opacity-80"
-                  style={{ color: 'var(--navy-text-muted)' }}
+                  style={{ color: 'var(--text-muted)' }}
                 >
                   收合
                 </span>
@@ -1652,7 +1653,8 @@ export default function App() {
               title="快速跳轉 (⌘K)"
               className={`w-full flex items-center ${
                 sidebarCollapsed ? 'justify-center px-0' : 'justify-between px-3'
-              } py-2 rounded-lg text-xs font-medium cws-navy-control`}
+              } py-2 rounded-lg text-xs font-medium cws-table-row`}
+              style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-secondary)', border: '1px solid var(--border-subtle)' }}
             >
               <span className="inline-flex items-center gap-2">
                 <Search className="w-3.5 h-3.5 shrink-0" />
@@ -1662,8 +1664,8 @@ export default function App() {
                 <kbd
                   className="font-num text-[10px] px-1.5 py-0.5 rounded"
                   style={{
-                    backgroundColor: 'rgba(255, 255, 255, 0.10)',
-                    color: 'var(--navy-text-muted)',
+                    backgroundColor: 'var(--bg-input)',
+                    color: 'var(--text-muted)',
                   }}
                 >
                   ⌘K
@@ -1678,7 +1680,7 @@ export default function App() {
                   {!sidebarCollapsed && (
                     <div
                       className="text-[10px] font-bold tracking-wider uppercase px-3 pb-1"
-                      style={{ color: '#93a8d1' }}
+                      style={{ color: 'var(--text-muted)' }}
                     >
                       {grp.label}
                     </div>
@@ -1697,9 +1699,14 @@ export default function App() {
                         onPointerEnter={() => TAB_PREFETCHERS[tab.id]?.().catch?.(() => {})}
                         onTouchStart={() => TAB_PREFETCHERS[tab.id]?.().catch?.(() => {})}
                         onClick={() => setActiveTab(tab.id)}
-                        className={`cws-navy-nav-item w-full flex items-center ${
+                        className={`cws-table-row ${active ? 'cws-nav-active-bar' : ''} w-full flex items-center ${
                           sidebarCollapsed ? 'justify-center px-0' : 'justify-between px-3'
                         } gap-2 py-2.5 rounded-lg text-[13px] font-semibold`}
+                        style={{
+                          backgroundColor: active ? 'var(--accent-soft)' : 'transparent',
+                          color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
+                          border: '1px solid transparent',
+                        }}
                       >
                         <span className="inline-flex items-center gap-2.5 min-w-0">
                           {Icon && <Icon className="w-4 h-4 shrink-0" />}
@@ -1709,7 +1716,7 @@ export default function App() {
                         {!sidebarCollapsed && tab.id === 'alpha' && alphaUnreadCount > 0 && (
                           <span
                             className="font-num text-[10px] px-1.5 py-0.5 rounded-full font-bold"
-                            style={{ backgroundColor: '#16a34a', color: '#ffffff' }}
+                            style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
                           >
                             {alphaUnreadCount}
                           </span>
@@ -1728,8 +1735,8 @@ export default function App() {
           <div
             className="rounded-xl p-2.5 space-y-2 text-xs border"
             style={{
-              backgroundColor: 'rgba(255, 255, 255, 0.06)',
-              borderColor: 'rgba(255, 255, 255, 0.10)',
+              backgroundColor: 'var(--bg-elevated)',
+              borderColor: 'var(--border-subtle)',
             }}
           >
             <div
@@ -1738,7 +1745,8 @@ export default function App() {
               }`}
             >
               <span
-                className="inline-flex items-center gap-1.5 min-w-0 font-medium text-[11px] text-white"
+                className="inline-flex items-center gap-1.5 min-w-0 font-medium text-[11px]"
+                style={{ color: 'var(--text-primary)' }}
                 title={isPaused ? '串流已暫停' : streamStatus.label}
               >
                 <Radio className="w-3.5 h-3.5 shrink-0" style={{ color: streamDotColor }} />
@@ -1758,8 +1766,8 @@ export default function App() {
                 className="flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-semibold transition"
                 style={
                   privacyMode
-                    ? { backgroundColor: '#f59e0b', color: '#1f1600' }
-                    : { backgroundColor: 'rgba(255, 255, 255, 0.10)', color: '#e2e8f0' }
+                    ? { backgroundColor: 'var(--accent-alt)', color: '#1f1600' }
+                    : { backgroundColor: 'var(--bg-card)', color: 'var(--text-secondary)', border: '1px solid var(--border-subtle)' }
                 }
               >
                 {privacyMode ? <EyeOff className="w-3.5 h-3.5 shrink-0" /> : <Eye className="w-3.5 h-3.5 shrink-0" />}
@@ -1771,7 +1779,7 @@ export default function App() {
                 title={theme === 'paper' ? '切換為深色模式' : '切換為淺色極簡模式'}
                 onClick={() => setTheme((t) => (t === 'paper' ? 'cyber' : 'paper'))}
                 className="flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-semibold transition"
-                style={{ backgroundColor: 'rgba(255, 255, 255, 0.10)', color: '#e2e8f0' }}
+                style={{ backgroundColor: 'var(--bg-card)', color: 'var(--text-secondary)', border: '1px solid var(--border-subtle)' }}
               >
                 {theme === 'paper' ? <Moon className="w-3.5 h-3.5 shrink-0" /> : <Sun className="w-3.5 h-3.5 shrink-0" />}
                 {!sidebarCollapsed && <span>{theme === 'paper' ? '深色' : '淺色'}</span>}

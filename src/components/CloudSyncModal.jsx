@@ -323,12 +323,14 @@ export default function CloudSyncModal({ isOpen, onClose, syncState, onSyncSucce
       maxWidthClass="max-w-lg"
       className="p-5 space-y-4"
     >
-        <div className="flex items-center justify-between border-b pb-3" style={{ borderColor: 'var(--border-subtle)' }}>
-          <div className="flex items-center gap-2">
-            <Cloud className="w-5 h-5" style={{ color: 'var(--accent)' }} />
+        <div className="flex items-center justify-between border-b pb-3.5" style={{ borderColor: 'var(--border-subtle)' }}>
+          <div className="flex items-center gap-2.5">
+            <span className="p-2 rounded-xl cws-elevated shrink-0" style={{ color: 'var(--accent)' }}>
+              <Cloud className="w-4 h-4" />
+            </span>
             <div>
               <h3 className="text-base font-bold">GitHub 私人 Gist 雲端同步 ＋ 全站單檔備份</h3>
-              <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+              <p className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
                 跨裝置同步雙帳戶持倉、自訂掛單、Alpha 帳本、警報規則與幣別設定
               </p>
             </div>
@@ -337,7 +339,7 @@ export default function CloudSyncModal({ isOpen, onClose, syncState, onSyncSucce
             type="button"
             onClick={onClose}
             aria-label="關閉雲端同步視窗"
-            className="p-1.5 rounded-lg hover:opacity-75"
+            className="p-1.5 rounded-lg cws-elevated hover:opacity-75"
           >
             <X className="w-4 h-4" />
           </button>
@@ -590,11 +592,11 @@ export default function CloudSyncModal({ isOpen, onClose, syncState, onSyncSucce
         )}
 
         {(cfg.token || cfg.gistId) && (
-          <div className="flex justify-end pt-1">
+          <div className="flex justify-end pt-3 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
             <button
               type="button"
               onClick={handleClearConfig}
-              className="inline-flex items-center gap-1 text-[11px] hover:underline"
+              className="inline-flex items-center gap-1 text-[11px] font-medium hover:underline"
               style={{ color: 'var(--negative)' }}
             >
               <Trash2 className="w-3.5 h-3.5" /> 解除此裝置綁定

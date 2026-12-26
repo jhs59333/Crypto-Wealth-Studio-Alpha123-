@@ -237,18 +237,24 @@ export default function EtfFlowChart({
 
       {/* Diverging Bar Chart + Cumulative Sparkline */}
       <div className="cws-elevated rounded-xl p-3 sm:p-4 space-y-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-          <div className="flex items-center gap-3">
-            <span className="inline-flex items-center gap-1.5">
+        <div className="flex flex-wrap items-end justify-between gap-2 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+          <div>
+            <h4 className="text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
+              每日淨流向分佈
+            </h4>
+            <span className="cws-section-underline" aria-hidden="true" />
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full cws-badge-neutral">
               <span className="w-2.5 h-2.5 rounded-sm inline-block" style={{ backgroundColor: 'var(--positive)' }} />
               淨流入（向上）
             </span>
-            <span className="inline-flex items-center gap-1.5">
+            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full cws-badge-neutral">
               <span className="w-2.5 h-2.5 rounded-sm inline-block" style={{ backgroundColor: 'var(--negative)' }} />
               淨流出（向下）
             </span>
+            <span>點擊或滑過任一柱狀可查看當日發行商明細</span>
           </div>
-          <span>點擊或滑過任一柱狀可查看當日發行商明細</span>
         </div>
 
         {cumLine && (

@@ -85,6 +85,12 @@ export default function DualTabWorkspace({
   return (
     <div className="space-y-5">
       <section className="cws-bento p-5 sm:p-6">
+        <div className="mb-4">
+          <h2 className="text-base sm:text-lg font-bold" style={{ color: 'var(--text-primary)' }}>
+            雙幣投資工作台
+          </h2>
+          <span className="cws-section-underline" aria-hidden="true" />
+        </div>
         <DualInvestmentPanel
           prices={prices}
           portfolio={portfolio}

@@ -417,6 +417,7 @@ function PerpetualFundingRadar({ syncTrigger = 0 }) {
             <Flame className="w-4 h-4" style={{ color: 'var(--accent)' }} />
             6 幣永續合約風控雷達
           </h3>
+          <span className="cws-section-underline" aria-hidden="true" />
           <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
             即時每秒串流 Binance 永續資金費率、動態年化成本、未平倉量 (OI)、多空帳戶比與結算倒數，對齊交易所實盤面板。
           </p>
@@ -489,7 +490,7 @@ function PerpetualFundingRadar({ syncTrigger = 0 }) {
           const countdown = formatFundingCountdown(d?.nextFundingTimeMs, nowMs);
 
           return (
-            <div key={cfg.symbol} className="cws-card rounded-xl p-3.5 space-y-2.5 text-xs">
+            <div key={cfg.symbol} className="cws-card rounded-2xl p-4 space-y-2.5 text-xs transition hover:opacity-95">
               <div className="flex items-center justify-between gap-2">
                 <div>
                   <span className="font-bold text-sm">{pairTitle}</span>

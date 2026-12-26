@@ -173,10 +173,10 @@ const MacroCountdownChip = React.memo(function MacroCountdownChip({ events }) {
   return (
     <>
       <span className="hidden xl:inline opacity-40">·</span>
-      <span className="hidden xl:inline-flex items-center gap-1 text-[11px]" style={{ color: '#cbd5e1' }}>
-        <Clock className="w-3 h-3" style={{ color: '#fbbf24' }} />
+      <span className="hidden xl:inline-flex items-center gap-1 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+        <Clock className="w-3 h-3" style={{ color: 'var(--warning)' }} />
         <span className="truncate max-w-[155px]">{nextRadarEvent.title}</span>
-        <strong className="font-num" style={{ color: '#7dd3fc' }}>{formatCountdown(nextRadarEvent.targetIso, nowMs)}</strong>
+        <strong className="font-num" style={{ color: 'var(--accent)' }}>{formatCountdown(nextRadarEvent.targetIso, nowMs)}</strong>
       </span>
     </>
   );
@@ -398,31 +398,31 @@ export default function HeaderAndRadar({
 
   return (
     <header className="relative z-30">
-      {/* Seamless Deep Navy Top Bar */}
-      <div className="cws-navy-topbar">
+      {/* Clean Translucent Top Bar */}
+      <div className="border-b backdrop-blur-md" style={{ backgroundColor: 'var(--bg-glass)', borderColor: 'var(--border-subtle)' }}>
         <div className="max-w-[1520px] mx-auto px-3 sm:px-6 lg:px-8">
           <div className="h-14 flex items-center justify-between gap-2 sm:gap-3">
             {/* Left: Page Context + Live BTC/ETH Tape + Macro Countdown */}
             <div className="flex items-center gap-2 sm:gap-3 min-w-0">
               <div
                 className="lg:hidden w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
-                style={{ backgroundColor: 'rgba(22, 139, 255, 0.25)', color: '#ffffff' }}
+                style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
               >
                 <ShieldCheck className="w-4 h-4" />
               </div>
               <div className="flex items-center gap-2 shrink-0 min-w-0">
-                <h1 className="text-xs sm:text-sm font-bold tracking-tight text-white truncate max-w-[96px] sm:max-w-[160px] lg:max-w-none">
+                <h1 className="text-xs sm:text-sm font-bold tracking-tight truncate max-w-[96px] sm:max-w-[160px] lg:max-w-none" style={{ color: 'var(--text-primary)' }}>
                   {activeTabLabel}
                 </h1>
                 <span
                   className="hidden lg:inline text-[11px] font-num px-2 py-0.5 rounded-full font-medium"
-                  style={{ backgroundColor: 'rgba(255, 255, 255, 0.12)', color: '#dbeafe' }}
+                  style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-secondary)' }}
                 >
                   熊市 D{SNAPSHOT_META.bearMarketDay}
                 </span>
               </div>
 
-              <div className="hidden lg:block h-4 w-px shrink-0" style={{ backgroundColor: 'rgba(255, 255, 255, 0.18)' }} />
+              <div className="hidden lg:block h-4 w-px shrink-0" style={{ backgroundColor: 'var(--border-strong)' }} />
 
               {/* Compact Live Market Ticker + Expand Toggle */}
               <button
@@ -430,38 +430,38 @@ export default function HeaderAndRadar({
                 onClick={toggleRadarExpanded}
                 aria-expanded={radarExpanded}
                 title={radarExpanded ? '收合 6 幣報價與走廊' : '展開 6 幣報價與戰術走廊'}
-                className="cws-navy-control inline-flex items-center gap-1.5 sm:gap-2.5 px-2 sm:px-2.5 py-1 rounded-full text-[11px] sm:text-xs font-num min-w-0 overflow-hidden"
+                className="cws-ctrl inline-flex items-center gap-1.5 sm:gap-2.5 px-2 sm:px-2.5 py-1 rounded-full text-[11px] sm:text-xs font-num min-w-0 overflow-hidden"
               >
                 <span
                   className="w-1.5 h-1.5 rounded-full shrink-0"
-                  style={{ backgroundColor: isPaused ? '#94a3b8' : streamStatus?.mode === 'ws' ? '#4ade80' : '#fbbf24' }}
+                  style={{ backgroundColor: isPaused ? 'var(--text-muted)' : streamStatus?.mode === 'ws' ? 'var(--positive)' : 'var(--warning)' }}
                   title={isPaused ? '串流已暫停' : streamStatus?.label}
                 />
                 <span className="whitespace-nowrap">
-                  <strong className="text-white">BTC</strong>{' '}
-                  <span className="text-slate-100">${btcPrice.toLocaleString('en-US', { maximumFractionDigits: 0 })}</span>{' '}
-                  <span style={{ color: btcChg >= 0 ? '#4ade80' : '#fca5a5' }}>
+                  <strong style={{ color: 'var(--text-primary)' }}>BTC</strong>{' '}
+                  <span style={{ color: 'var(--text-primary)' }}>${btcPrice.toLocaleString('en-US', { maximumFractionDigits: 0 })}</span>{' '}
+                  <span style={{ color: btcChg >= 0 ? 'var(--positive)' : 'var(--negative)' }}>
                     {btcChg >= 0 ? '+' : ''}{Number(btcChg).toFixed(1)}%
                   </span>
                 </span>
                 <span className="hidden sm:inline opacity-40">/</span>
                 <span className="hidden sm:inline truncate">
-                  <strong className="text-white">ETH</strong>{' '}
-                  <span className="text-slate-100">${ethPrice.toLocaleString('en-US', { maximumFractionDigits: 0 })}</span>{' '}
-                  <span style={{ color: ethChg >= 0 ? '#4ade80' : '#fca5a5' }}>
+                  <strong style={{ color: 'var(--text-primary)' }}>ETH</strong>{' '}
+                  <span style={{ color: 'var(--text-primary)' }}>${ethPrice.toLocaleString('en-US', { maximumFractionDigits: 0 })}</span>{' '}
+                  <span style={{ color: ethChg >= 0 ? 'var(--positive)' : 'var(--negative)' }}>
                     {ethChg >= 0 ? '+' : ''}{Number(ethChg).toFixed(1)}%
                   </span>
                 </span>
                 <MacroCountdownChip events={RADAR_EVENTS} />
                 {radarExpanded ? (
-                  <ChevronUp className="w-3.5 h-3.5 shrink-0 text-slate-300" />
+                  <ChevronUp className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
                 ) : (
-                  <ChevronDown className="w-3.5 h-3.5 shrink-0 text-slate-300" />
+                  <ChevronDown className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
                 )}
               </button>
             </div>
 
-            {/* Right: Crisp Navy-Adapted Action Controls */}
+            {/* Right: Theme-aware Action Controls */}
             <div className="relative flex items-center gap-1.5 sm:gap-2 shrink-0">
               {onOpenCommandPalette && (
                 <>
@@ -470,7 +470,7 @@ export default function HeaderAndRadar({
                     onClick={onOpenCommandPalette}
                     title="開啟快速跳轉與指令面板"
                     aria-label="開啟快速指令面板"
-                    className="sm:hidden cws-navy-control inline-flex items-center justify-center min-h-[34px] min-w-[34px] rounded-lg"
+                    className="sm:hidden cws-ctrl inline-flex items-center justify-center min-h-[34px] min-w-[34px] rounded-lg"
                   >
                     <Search className="w-4 h-4" />
                   </button>
@@ -479,13 +479,13 @@ export default function HeaderAndRadar({
                     onClick={onOpenCommandPalette}
                     title="開啟快速跳轉與指令面板 (Ctrl/Cmd + K)"
                     aria-label="開啟快速跳轉指令面板"
-                    className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold cws-navy-control"
+                    className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold cws-ctrl"
                   >
                     <Search className="w-3.5 h-3.5" />
                     <span className="hidden xl:inline">快速跳轉</span>
                     <kbd
                       className="font-num text-[10px] px-1 py-0.5 rounded"
-                      style={{ backgroundColor: 'rgba(255, 255, 255, 0.12)', color: '#dbeafe' }}
+                      style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-secondary)' }}
                     >
                       ⌘K
                     </kbd>
@@ -500,10 +500,10 @@ export default function HeaderAndRadar({
                 className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition"
                 style={
                   syncState?.status === 'error'
-                    ? { backgroundColor: 'rgba(239, 68, 68, 0.25)', color: '#fecaca', borderColor: 'rgba(248, 113, 113, 0.45)' }
+                    ? { backgroundColor: 'var(--neg-soft)', color: 'var(--neg-ink)', borderColor: 'var(--neg-border)' }
                     : syncState?.status === 'synced'
-                    ? { backgroundColor: 'rgba(22, 163, 74, 0.24)', color: '#bbf7d0', borderColor: 'rgba(74, 222, 128, 0.42)' }
-                    : { backgroundColor: 'rgba(255, 255, 255, 0.08)', color: '#ffffff', borderColor: 'rgba(255, 255, 255, 0.15)' }
+                    ? { backgroundColor: 'var(--pos-soft)', color: 'var(--pos-ink)', borderColor: 'var(--pos-border)' }
+                    : { backgroundColor: 'var(--bg-elevated)', color: 'var(--text-secondary)', borderColor: 'var(--border-subtle)' }
                 }
               >
                 {syncState?.status === 'syncing' ? (
@@ -522,7 +522,7 @@ export default function HeaderAndRadar({
                   onClick={() => setTheme((t) => (t === 'paper' ? 'cyber' : 'paper'))}
                   title={theme === 'paper' ? '切換為深色模式' : '切換為淺色極簡模式'}
                   aria-label="切換深色或淺色模式"
-                  className="cws-navy-control inline-flex items-center justify-center min-h-[34px] min-w-[34px] rounded-lg"
+                  className="cws-ctrl inline-flex items-center justify-center min-h-[34px] min-w-[34px] rounded-lg"
                 >
                   {theme === 'paper' ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
                 </button>
@@ -536,8 +536,8 @@ export default function HeaderAndRadar({
                 className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition"
                 style={
                   privacyMode
-                    ? { backgroundColor: '#f59e0b', color: '#1f1600', borderColor: '#f59e0b' }
-                    : { backgroundColor: 'rgba(255, 255, 255, 0.08)', color: '#ffffff', borderColor: 'rgba(255, 255, 255, 0.15)' }
+                    ? { backgroundColor: 'var(--accent-alt)', color: '#1f1600', borderColor: 'var(--accent-alt)' }
+                    : { backgroundColor: 'var(--bg-elevated)', color: 'var(--text-secondary)', borderColor: 'var(--border-subtle)' }
                 }
               >
                 {privacyMode ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
@@ -557,8 +557,8 @@ export default function HeaderAndRadar({
                 className="relative inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition"
                 style={
                   isSettingsOpen
-                    ? { backgroundColor: '#168bff', color: '#ffffff', borderColor: '#38bdf8' }
-                    : { backgroundColor: 'rgba(255, 255, 255, 0.08)', color: '#ffffff', borderColor: 'rgba(255, 255, 255, 0.15)' }
+                    ? { backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)', borderColor: 'var(--accent)' }
+                    : { backgroundColor: 'var(--bg-elevated)', color: 'var(--text-secondary)', borderColor: 'var(--border-subtle)' }
                 }
               >
                 <SlidersHorizontal className="w-3.5 h-3.5" />
@@ -566,7 +566,7 @@ export default function HeaderAndRadar({
                 {alertConfig?.enabled && (
                   <span
                     className="w-1.5 h-1.5 rounded-full"
-                    style={{ backgroundColor: '#4ade80' }}
+                    style={{ backgroundColor: 'var(--positive)' }}
                     title="警報啟用中"
                   />
                 )}

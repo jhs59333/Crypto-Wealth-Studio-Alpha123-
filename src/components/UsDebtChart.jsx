@@ -494,7 +494,8 @@ export default function UsDebtChart({ us10yAnchor = null }) {
               </span>
             ) : null}
           </div>
-          <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+          <span className="cws-section-underline" aria-hidden="true" />
+          <p className="text-xs mt-1.5" style={{ color: 'var(--text-muted)' }}>
             來源：美國財政部官方 Fiscal Data API（免 Key 每日債務餘額），對照法幣流動性擴張斜率與長期債務壓力。
           </p>
         </div>
@@ -547,7 +548,7 @@ export default function UsDebtChart({ us10yAnchor = null }) {
           {/* 3-Card KPI Strip */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             {/* KPI 1: Latest Total Debt */}
-            <div className="cws-card rounded-xl p-3.5 space-y-1">
+            <div className="cws-card rounded-2xl p-4 space-y-1.5">
               <div className="flex items-center justify-between gap-2 text-xs">
                 <span className="font-semibold" style={{ color: 'var(--text-secondary)' }}>
                   最新美國總國債
@@ -565,7 +566,7 @@ export default function UsDebtChart({ us10yAnchor = null }) {
             </div>
 
             {/* KPI 2: YoY New Debt */}
-            <div className="cws-card rounded-xl p-3.5 space-y-1">
+            <div className="cws-card rounded-2xl p-4 space-y-1.5">
               <div className="flex items-center justify-between gap-2 text-xs">
                 <span className="font-semibold" style={{ color: 'var(--text-secondary)' }}>
                   近一年新增債務（YoY）
@@ -602,7 +603,7 @@ export default function UsDebtChart({ us10yAnchor = null }) {
             </div>
 
             {/* KPI 3: 90D Daily Expansion Pace */}
-            <div className="cws-card rounded-xl p-3.5 space-y-1">
+            <div className="cws-card rounded-2xl p-4 space-y-1.5">
               <div className="flex items-center justify-between gap-2 text-xs">
                 <span className="font-semibold" style={{ color: 'var(--text-secondary)' }}>
                   近期日均增債速度

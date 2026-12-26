@@ -1505,6 +1505,7 @@ export default function WealthLedgerTab({
                 跨帳本總財富總覽（Spot + Cash + Alpha）
               </h2>
             </div>
+            <span className="cws-section-underline" aria-hidden="true" />
             <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
               即時彙總 Binance 現貨、OKX RWA 現貨、雙帳戶可用現金與 Alpha 空投累計淨收益
             </p>
@@ -1709,6 +1710,7 @@ export default function WealthLedgerTab({
               <h3 className="text-base font-bold" style={{ color: 'var(--text-primary)' }}>
                 90 日三層堆疊資產曲線
               </h3>
+              <span className="cws-section-underline" aria-hidden="true" />
               <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
                 Binance 現貨 × OKX RWA 現貨 × USDT 現金儲備，可疊加 Alpha 累計淨利走勢
               </p>
@@ -1755,6 +1757,7 @@ export default function WealthLedgerTab({
                 <span>6 幣分批止盈階梯試算器（Take-Profit Ladder）</span>
                 {tpOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
               </h3>
+              <span className="cws-section-underline" aria-hidden="true" />
               <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
                 設定分批目標價與比例，計算零成本翻滾價 (Free Roll Price) 與保留 Moonbag（{tpSymbol} 已設 {tpSummary.rows.length} 階
                 {tpSummary.freeRollPrice > 0
@@ -2136,6 +2139,7 @@ export default function WealthLedgerTab({
               <h3 className="text-base font-bold" style={{ color: 'var(--text-primary)' }}>
                 6 幣目標配置再平衡
               </h3>
+              <span className="cws-section-underline" aria-hidden="true" />
               <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
                 對比 6 幣實際市值佔比與可編輯目標配置比例，精算各幣種應補倉或減倉金額
               </p>
@@ -2373,6 +2377,7 @@ export default function WealthLedgerTab({
               <h3 className="text-base font-bold" style={{ color: 'var(--text-primary)' }}>
                 實盤交易流水帳本 × 賣出止盈／出入金入帳
               </h3>
+              <span className="cws-section-underline" aria-hidden="true" />
               <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
                 直接記帳實盤賣出止盈（自動入帳 USDT 並累計已實現損益）或雙帳戶出入金，並支援篩選與 UTF-8 CSV 匯出
               </p>
@@ -2776,10 +2781,10 @@ export default function WealthLedgerTab({
             目前篩選條件下尚無實盤交易流水紀錄。
           </div>
         ) : (
-          <div className="cws-card overflow-x-auto">
+          <div className="cws-card rounded-2xl overflow-x-auto border" style={{ borderColor: 'var(--border-subtle)' }}>
             <table className="w-full text-left text-xs">
               <thead>
-                <tr className="border-b" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
+                <tr className="border-b" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)', backgroundColor: 'var(--bg-elevated)' }}>
                   <th className="py-2.5 px-3 font-semibold">日期</th>
                   <th className="py-2.5 px-3 font-semibold">類型</th>
                   <th className="py-2.5 px-3 font-semibold">帳戶</th>
@@ -2796,15 +2801,15 @@ export default function WealthLedgerTab({
                   const isDeposit = row.type === 'deposit';
                   const isWithdraw = row.type === 'withdraw';
                   const isOrderFill = row.type === 'order-fill';
-                  const badgeColor = isSell
-                    ? 'var(--positive)'
+                  const badgeCls = isSell
+                    ? 'cws-badge-pos'
                     : isDeposit
-                    ? 'var(--accent)'
+                    ? 'cws-badge-info'
                     : isWithdraw
-                    ? 'var(--negative)'
+                    ? 'cws-badge-neg'
                     : isOrderFill
-                    ? 'var(--warning)'
-                    : 'var(--text-secondary)';
+                    ? 'cws-badge-warn'
+                    : 'cws-badge-neutral';
                   const typeLabel = isSell
                     ? '賣出止盈'
                     : isDeposit
@@ -2833,10 +2838,7 @@ export default function WealthLedgerTab({
                         {row.dateKey || String(row.timestamp || '').slice(0, 10) || '—'}
                       </td>
                       <td className="py-2.5 px-3 whitespace-nowrap">
-                        <span
-                          className="px-2 py-0.5 rounded-full text-[11px] font-semibold border"
-                          style={{ borderColor: badgeColor, color: badgeColor }}
-                        >
+                        <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${badgeCls}`}>
                           {typeLabel}
                         </span>
                       </td>
