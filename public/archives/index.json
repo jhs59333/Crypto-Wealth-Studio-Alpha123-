@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-22T01:05:00.000Z",
+  "updatedAt": "2026-12-26T01:05:00.000Z",
   "inlineDates": [
     "2026-11-29",
     "2026-11-28",
@@ -10,6 +10,16 @@
     "2026-11"
   ],
   "dates": [
+    {
+      "date": "2026-12-26",
+      "month": "2026-12",
+      "headline": "Deribit $9.5B 期權交割解除壓盤助 BTC 衝破 $50K 軋空逾 $308M、12/24 BTC ETF 大買 +$281.7M；東京核心 CPI 跳升至 3.1% 與 US 10Y 5.03% 續鎖高利率，恐懼指數仍僅 15"
+    },
+    {
+      "date": "2026-12-25",
+      "month": "2026-12",
+      "headline": "美中貿易休兵延長 6 個月助 S&P 站上 7,430／VIX 降至 14.82，11 月 Core PCE 年增升至 3.4% 鎖定 US 10Y 5.03%；BTC 軋空彈回 $48.4K 迎今日 $9B–$10B 期權交割、恐懼指數降至 10"
+    },
     {
       "date": "2026-12-22",
       "month": "2026-12",
@@ -332,6 +342,28 @@
       "hawkDims": 3,
       "doveDims": 1,
       "neutralDims": 2
+    },
+    {
+      "date": "2026-12-25",
+      "month": "2026-12",
+      "headline": "美中貿易休兵延長 6 個月助 S&P 站上 7,430／VIX 降至 14.82，11 月 Core PCE 年增升至 3.4% 鎖定 US 10Y 5.03%；BTC 軋空彈回 $48.4K 迎今日 $9B–$10B 期權交割、恐懼指數降至 10",
+      "doveConf": 58,
+      "hawkConf": 83,
+      "neutralConf": 93,
+      "hawkDims": 3,
+      "doveDims": 1,
+      "neutralDims": 2
+    },
+    {
+      "date": "2026-12-26",
+      "month": "2026-12",
+      "headline": "Deribit $9.5B 期權交割解除壓盤助 BTC 衝破 $50K 軋空逾 $308M、12/24 BTC ETF 大買 +$281.7M；東京核心 CPI 跳升至 3.1% 與 US 10Y 5.03% 續鎖高利率，恐懼指數仍僅 15",
+      "doveConf": 64,
+      "hawkConf": 80,
+      "neutralConf": 94,
+      "hawkDims": 2,
+      "doveDims": 1,
+      "neutralDims": 3
     }
   ]
 }
