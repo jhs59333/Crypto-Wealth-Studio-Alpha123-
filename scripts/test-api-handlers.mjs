@@ -180,7 +180,8 @@ test('3. api/live-news.js, alpha-announcements.js & wolfy-wave-live.js set nosni
     globalThis.fetch = origFetch;
   }
 
-  // Strictly enforce Vercel Hobby API cap (<= 12, currently 8)
+  // Strictly enforce Vercel Hobby API cap (<= 12, currently 9)
   const apiFiles = fs.readdirSync(path.resolve('api')).filter((f) => f.endsWith('.js'));
-  assert.equal(apiFiles.length, 8);
+  assert.equal(apiFiles.length, 9);
+  assert.ok(apiFiles.length <= 12);
 });

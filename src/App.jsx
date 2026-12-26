@@ -1,6 +1,8 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BellRing,
+  ChevronLeft,
+  ChevronRight,
   Coins,
   Compass,
   ExternalLink,
@@ -402,12 +404,15 @@ class ModalErrorBoundary extends React.Component {
 
 export default function App() {
   const [theme, setTheme] = useState(() => {
-    if (!safeStorageGet('cws_v17_cyber_init')) {
-      safeStorageSet('cws_v17_cyber_init', '1');
-      safeStorageSet('cws_v17_theme', 'cyber');
-      return 'cyber';
+    if (!safeStorageGet('cws_v18_navy_saas_init')) {
+      safeStorageSet('cws_v18_navy_saas_init', '1');
+      safeStorageSet('cws_v17_theme', 'paper');
+      return 'paper';
     }
     return normalizeThemeId(safeStorageGet('cws_v17_theme'));
+  });
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
+    return safeStorageGet('cws_v18_sidebar_collapsed') === 'true';
   });
   const [privacyMode, setPrivacyMode] = useState(() => {
     return safeStorageGet('cws_v17_privacy_mode') === 'true';
@@ -468,7 +473,7 @@ export default function App() {
     document.documentElement.setAttribute('data-theme', theme);
     const metaTheme = document.querySelector('meta[name="theme-color"]');
     if (metaTheme) {
-      metaTheme.setAttribute('content', theme === 'paper' ? '#f5f7fa' : '#090b0f');
+      metaTheme.setAttribute('content', theme === 'paper' ? '#142754' : '#0f1d40');
     }
     safeStorageSet('cws_v17_theme', theme);
     if (themeMountedRef.current && !isApplyingRemote()) {
@@ -482,6 +487,10 @@ export default function App() {
     document.documentElement.setAttribute('data-font-scale', fontScale);
     safeStorageSet('cws_v17_font_scale', fontScale);
   }, [fontScale]);
+
+  useEffect(() => {
+    safeStorageSet('cws_v18_sidebar_collapsed', String(sidebarCollapsed));
+  }, [sidebarCollapsed]);
 
   useEffect(() => {
     safeStorageSet('cws_v17_privacy_mode', String(privacyMode));
@@ -1562,122 +1571,212 @@ export default function App() {
       <a href="#main-content" className="cws-skip-link">
         跳至主內容
       </a>
-      {/* Desktop Left Rail Navigation (v18 Precision Terminal) */}
-      <aside className="hidden lg:flex lg:flex-col lg:w-[244px] lg:shrink-0 sticky top-0 h-screen cws-rail border-r px-3.5 py-5 justify-between z-40">
-        <div className="space-y-5">
-          {/* Brand Lockup */}
-          <div className="px-2 flex items-center gap-2.5">
+      {/* Desktop Deep Navy Seamless L-Frame Sidebar */}
+      <aside
+        className={`hidden lg:flex lg:flex-col ${
+          sidebarCollapsed ? 'lg:w-[72px]' : 'lg:w-[232px]'
+        } lg:shrink-0 sticky top-0 h-screen cws-navy-sidebar justify-between z-40 transition-[width] duration-200`}
+      >
+        <div className="flex flex-col min-h-0">
+          {/* Brand Lockup — seamlessly aligns with h-14 Deep Navy top bar */}
+          <div
+            className={`h-14 shrink-0 flex items-center border-b ${
+              sidebarCollapsed ? 'justify-center px-2' : 'px-4 gap-2.5'
+            }`}
+            style={{ borderColor: 'var(--navy-border)' }}
+          >
             <div
-              className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
-              style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)', border: '1px solid var(--surface-hairline)' }}
+              className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
+              style={{
+                backgroundColor: 'rgba(22, 139, 255, 0.22)',
+                color: '#ffffff',
+                border: '1px solid rgba(56, 189, 248, 0.35)',
+              }}
             >
-              <ShieldCheck className="w-5 h-5" />
+              <ShieldCheck className="w-4 h-4" />
             </div>
-            <div className="min-w-0">
-              <div className="text-sm font-bold tracking-tight truncate">Crypto Wealth</div>
-              <div className="text-[11px] font-num truncate" style={{ color: 'var(--text-muted)' }}>
-                v18 Precision Terminal
+            {!sidebarCollapsed && (
+              <div className="min-w-0">
+                <div className="text-sm font-bold tracking-tight text-white truncate">
+                  Crypto Wealth
+                </div>
+                <div
+                  className="text-[10px] font-num truncate"
+                  style={{ color: 'var(--navy-text-muted)' }}
+                >
+                  v18 Precision Terminal
+                </div>
               </div>
-            </div>
+            )}
           </div>
 
-          <button
-            type="button"
-            onClick={() => setIsCommandOpen(true)}
-            aria-label="開啟快速指令面板"
-            className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-xs font-medium border transition hover:opacity-90"
-            style={{ backgroundColor: 'var(--bg-input)', borderColor: 'var(--surface-hairline)', color: 'var(--text-muted)' }}
-          >
-            <span className="inline-flex items-center gap-2">
-              <Search className="w-3.5 h-3.5" />
-              <span>快速跳轉</span>
-            </span>
-            <kbd className="cws-kbd">⌘K</kbd>
-          </button>
+          <div className={`py-4 space-y-4 ${sidebarCollapsed ? 'px-2' : 'px-3'}`}>
+            {/* Light Navy (#253D73) Pill Collapse Button */}
+            <button
+              type="button"
+              onClick={() => setSidebarCollapsed((c) => !c)}
+              aria-expanded={!sidebarCollapsed}
+              aria-label={sidebarCollapsed ? '展開側邊選單' : '收合側邊選單'}
+              title={sidebarCollapsed ? '展開側邊選單' : '收合側邊選單'}
+              className={`w-full flex items-center ${
+                sidebarCollapsed ? 'justify-center px-0' : 'justify-between px-3'
+              } py-1.5 rounded-full text-xs font-semibold cws-navy-pill-btn`}
+            >
+              {!sidebarCollapsed && (
+                <span className="inline-flex items-center gap-1.5 truncate">
+                  <span
+                    className="w-4 h-4 rounded-full inline-flex items-center justify-center shrink-0"
+                    style={{ backgroundColor: 'rgba(255, 255, 255, 0.16)' }}
+                  >
+                    <ChevronLeft className="w-3 h-3" />
+                  </span>
+                  <span>主選單</span>
+                </span>
+              )}
+              {sidebarCollapsed ? (
+                <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <span
+                  className="text-[10px] opacity-80"
+                  style={{ color: 'var(--navy-text-muted)' }}
+                >
+                  收合
+                </span>
+              )}
+            </button>
 
-          {/* Grouped Primary Nav Items */}
-          <nav className="space-y-4" aria-label="主導覽選單">
-            {NAV_GROUPS.map((grp) => (
-              <div key={grp.id} className="space-y-1">
-                <div className="cws-nav-group-label px-3 pb-1">{grp.label}</div>
-                {TABS.filter((tab) => tab.group === grp.id).map((tab) => {
-                  const Icon = tab.icon;
-                  const active = activeTab === tab.id;
-                  return (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      aria-current={active ? 'page' : undefined}
-                      onPointerEnter={() => TAB_PREFETCHERS[tab.id]?.().catch?.(() => {})}
-                      onTouchStart={() => TAB_PREFETCHERS[tab.id]?.().catch?.(() => {})}
-                      onClick={() => setActiveTab(tab.id)}
-                      className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-[13px] font-semibold transition ${active ? 'cws-nav-active-bar' : 'hover:opacity-90'}`}
-                      style={
-                        active
-                          ? {
-                              backgroundColor: 'var(--accent-soft)',
-                              color: 'var(--accent)',
-                              border: '1px solid var(--surface-hairline)',
-                            }
-                          : {
-                              color: 'var(--text-secondary)',
-                              border: '1px solid transparent',
-                            }
-                      }
+            <button
+              type="button"
+              onClick={() => setIsCommandOpen(true)}
+              aria-label="開啟快速指令面板"
+              title="快速跳轉 (⌘K)"
+              className={`w-full flex items-center ${
+                sidebarCollapsed ? 'justify-center px-0' : 'justify-between px-3'
+              } py-2 rounded-lg text-xs font-medium cws-navy-control`}
+            >
+              <span className="inline-flex items-center gap-2">
+                <Search className="w-3.5 h-3.5 shrink-0" />
+                {!sidebarCollapsed && <span>快速跳轉</span>}
+              </span>
+              {!sidebarCollapsed && (
+                <kbd
+                  className="font-num text-[10px] px-1.5 py-0.5 rounded"
+                  style={{
+                    backgroundColor: 'rgba(255, 255, 255, 0.10)',
+                    color: 'var(--navy-text-muted)',
+                  }}
+                >
+                  ⌘K
+                </kbd>
+              )}
+            </button>
+
+            {/* Grouped Primary Nav Items */}
+            <nav className="space-y-4" aria-label="主導覽選單">
+              {NAV_GROUPS.map((grp) => (
+                <div key={grp.id} className="space-y-1">
+                  {!sidebarCollapsed && (
+                    <div
+                      className="text-[10px] font-bold tracking-wider uppercase px-3 pb-1"
+                      style={{ color: '#93a8d1' }}
                     >
-                      <span className="inline-flex items-center gap-2.5 min-w-0">
-                        {Icon && <Icon className="w-4 h-4 shrink-0" />}
-                        <span className="truncate">{tab.label}</span>
-                      </span>
-                      {tab.id === 'dual' && <DualRailCountdownChip />}
-                      {tab.id === 'alpha' && alphaUnreadCount > 0 && (
-                        <span className="font-num text-[10px] px-1.5 py-0.5 rounded-full cws-badge-pos font-bold">
-                          {alphaUnreadCount}
+                      {grp.label}
+                    </div>
+                  )}
+                  {TABS.filter((tab) => tab.group === grp.id).map((tab) => {
+                    const Icon = tab.icon;
+                    const active = activeTab === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        aria-current={active ? 'page' : undefined}
+                        aria-label={tab.label}
+                        title={sidebarCollapsed ? tab.label : undefined}
+                        data-active={active ? 'true' : 'false'}
+                        onPointerEnter={() => TAB_PREFETCHERS[tab.id]?.().catch?.(() => {})}
+                        onTouchStart={() => TAB_PREFETCHERS[tab.id]?.().catch?.(() => {})}
+                        onClick={() => setActiveTab(tab.id)}
+                        className={`cws-navy-nav-item w-full flex items-center ${
+                          sidebarCollapsed ? 'justify-center px-0' : 'justify-between px-3'
+                        } gap-2 py-2.5 rounded-lg text-[13px] font-semibold`}
+                      >
+                        <span className="inline-flex items-center gap-2.5 min-w-0">
+                          {Icon && <Icon className="w-4 h-4 shrink-0" />}
+                          {!sidebarCollapsed && <span className="truncate">{tab.label}</span>}
                         </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            ))}
-          </nav>
+                        {!sidebarCollapsed && tab.id === 'dual' && <DualRailCountdownChip />}
+                        {!sidebarCollapsed && tab.id === 'alpha' && alphaUnreadCount > 0 && (
+                          <span
+                            className="font-num text-[10px] px-1.5 py-0.5 rounded-full font-bold"
+                            style={{ backgroundColor: '#16a34a', color: '#ffffff' }}
+                          >
+                            {alphaUnreadCount}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              ))}
+            </nav>
+          </div>
         </div>
 
         {/* Bottom Rail Utility Dock */}
-        <div className="cws-card p-3 space-y-2.5 text-xs">
-          <div className="flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1.5 min-w-0 font-medium text-[11px]">
-              <Radio className="w-3.5 h-3.5 shrink-0" style={{ color: streamDotColor }} />
-              <span className="truncate">{isPaused ? '串流已暫停' : streamStatus.label}</span>
-            </span>
-          </div>
-          <div className="grid grid-cols-2 gap-1.5">
-            <button
-              type="button"
-              aria-pressed={privacyMode}
-              onClick={() => setPrivacyMode((p) => !p)}
-              title="快速切換隱私模式 (Ctrl/Cmd + Shift + P)"
-              className="flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-semibold transition"
-              style={
-                privacyMode
-                  ? { backgroundColor: 'var(--warn-soft)', color: 'var(--warn-ink)' }
-                  : { backgroundColor: 'var(--bg-elevated)', color: 'var(--text-secondary)' }
-              }
+        <div className={sidebarCollapsed ? 'p-2' : 'p-3'}>
+          <div
+            className="rounded-xl p-2.5 space-y-2 text-xs border"
+            style={{
+              backgroundColor: 'rgba(255, 255, 255, 0.06)',
+              borderColor: 'rgba(255, 255, 255, 0.10)',
+            }}
+          >
+            <div
+              className={`flex items-center gap-1.5 ${
+                sidebarCollapsed ? 'justify-center' : 'justify-between'
+              }`}
             >
-              {privacyMode ? <EyeOff className="w-3.5 h-3.5 shrink-0" /> : <Eye className="w-3.5 h-3.5 shrink-0" />}
-              <span>{privacyMode ? '隱私中' : '隱私'}</span>
-            </button>
-            <button
-              type="button"
-              aria-label="切換介面外觀主題"
-              title={theme === 'paper' ? '切換為純黑微光主題' : '切換為極簡霧白主題'}
-              onClick={() => setTheme((t) => (t === 'paper' ? 'cyber' : 'paper'))}
-              className="flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-semibold transition"
-              style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-secondary)' }}
-            >
-              {theme === 'paper' ? <Moon className="w-3.5 h-3.5 shrink-0" /> : <Sun className="w-3.5 h-3.5 shrink-0" />}
-              <span>{theme === 'paper' ? '霧白' : '微光'}</span>
-            </button>
+              <span
+                className="inline-flex items-center gap-1.5 min-w-0 font-medium text-[11px] text-white"
+                title={isPaused ? '串流已暫停' : streamStatus.label}
+              >
+                <Radio className="w-3.5 h-3.5 shrink-0" style={{ color: streamDotColor }} />
+                {!sidebarCollapsed && (
+                  <span className="truncate">
+                    {isPaused ? '串流已暫停' : streamStatus.label}
+                  </span>
+                )}
+              </span>
+            </div>
+            <div className={sidebarCollapsed ? 'flex flex-col gap-1.5' : 'grid grid-cols-2 gap-1.5'}>
+              <button
+                type="button"
+                aria-pressed={privacyMode}
+                onClick={() => setPrivacyMode((p) => !p)}
+                title="快速切換隱私模式 (Ctrl/Cmd + Shift + P)"
+                className="flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-semibold transition"
+                style={
+                  privacyMode
+                    ? { backgroundColor: '#f59e0b', color: '#1f1600' }
+                    : { backgroundColor: 'rgba(255, 255, 255, 0.10)', color: '#e2e8f0' }
+                }
+              >
+                {privacyMode ? <EyeOff className="w-3.5 h-3.5 shrink-0" /> : <Eye className="w-3.5 h-3.5 shrink-0" />}
+                {!sidebarCollapsed && <span>{privacyMode ? '隱私中' : '隱私'}</span>}
+              </button>
+              <button
+                type="button"
+                aria-label="切換介面外觀主題"
+                title={theme === 'paper' ? '切換為深色模式' : '切換為淺色極簡模式'}
+                onClick={() => setTheme((t) => (t === 'paper' ? 'cyber' : 'paper'))}
+                className="flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-semibold transition"
+                style={{ backgroundColor: 'rgba(255, 255, 255, 0.10)', color: '#e2e8f0' }}
+              >
+                {theme === 'paper' ? <Moon className="w-3.5 h-3.5 shrink-0" /> : <Sun className="w-3.5 h-3.5 shrink-0" />}
+                {!sidebarCollapsed && <span>{theme === 'paper' ? '深色' : '淺色'}</span>}
+              </button>
+            </div>
           </div>
         </div>
       </aside>
@@ -1710,7 +1809,7 @@ export default function App() {
           onOpenCommandPalette={() => setIsCommandOpen(true)}
         />
 
-        <main id="main-content" tabIndex={-1} className="flex-1 max-w-[1380px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-5 outline-none">
+        <main id="main-content" tabIndex={-1} className="flex-1 max-w-[1520px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-5 space-y-5 outline-none">
           {/* Single Consolidated Alert Strip */}
           {currentAlert && currentAlert.kind === 'alpha' && (
             <div className="rounded-2xl px-4 py-3 cws-badge-pos flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm">

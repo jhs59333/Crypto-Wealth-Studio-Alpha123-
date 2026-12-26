@@ -4,6 +4,8 @@
  * and the React UI (src/components/CryptoBuzzTab.jsx) share the exact same logic.
  */
 
+import { ensureTrackRecommendedTokens } from './trackTokensEngine.js';
+
 export const BUZZ_CACHE_KEY = 'cws_v17_crypto_buzz_cache';
 export const BUZZ_CACHE_TTL_MS = 3 * 60 * 1000;
 
@@ -1191,6 +1193,7 @@ export function computeFiveYearTrackSignals({ hotNarratives = [], discussions = 
 
     return {
       ...track,
+      recommendedTokens: ensureTrackRecommendedTokens(track),
       liveBuzzScore,
       liveChange24hPct,
       liveSentiment,

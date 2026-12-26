@@ -967,6 +967,9 @@ test('12. 5-Year (2027-2031) structural breakout tracks engine, portfolio alignm
 
   const ranked = rankCryptoBuzz({ discussions: [], cgTrendingCoins: [], cgCategories: [] });
   assert.equal(ranked.fiveYearTracks.length, 6);
+  for (const track of ranked.fiveYearTracks) {
+    assert.ok(Array.isArray(track.recommendedTokens) && track.recommendedTokens.length >= 3, `missing recommendedTokens for ${track.id}`);
+  }
   assert.equal(JSON.stringify(ranked.fiveYearTracks).includes('NaN'), false);
 
   // SSR rendering: FiveYearTrackSection (compact & expanded) + legacy CryptoBuzzTab cache without fiveYearTracks

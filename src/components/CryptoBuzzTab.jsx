@@ -22,6 +22,14 @@ import {
   writeCryptoBuzzCache,
 } from '../utils/cryptoBuzzEngine';
 import FiveYearTrackSection from './FiveYearTrackSection';
+import {
+  TRACK_TOKENS_API_URL,
+  TRACK_TOKENS_COOLDOWN_MS,
+  TRACK_TOKENS_SNAPSHOT_URL,
+  mergeTrackTokensPayloads,
+  readTrackTokensCache,
+  writeTrackTokensCache,
+} from '../utils/trackTokensEngine';
 import { FORCE_REALTIME_SYNC_EVENT, isPageVisible } from '../utils/realtimeBus';
 import { SegmentedTabs } from './ui/Primitives';
 
@@ -87,6 +95,12 @@ export default function CryptoBuzzTab({ initialViewMode = 'all' }) {
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [isCachedFallback, setIsCachedFallback] = useState(false);
+  const [trackTokensData, setTrackTokensData] = useState(() => readTrackTokensCache());
+  const [trackTokensLoading, setTrackTokensLoading] = useState(false);
+  const [trackTokensCooldownSec, setTrackTokensCooldownSec] = useState(0);
+  const [trackTokensStatusMsg, setTrackTokensStatusMsg] = useState('');
+  const trackTokensStatusTimerRef = useRef(null);
+  const trackTokensCooldownTimerRef = useRef(null);
 
   const [viewMode, setViewMode] = useState(initialViewMode || 'all');
 
@@ -161,8 +175,83 @@ export default function CryptoBuzzTab({ initialViewMode = 'all' }) {
     }
   }, []);
 
+  const showTrackTokensStatus = useCallback((msg, ms = 4500) => {
+    if (trackTokensStatusTimerRef.current) {
+      clearTimeout(trackTokensStatusTimerRef.current);
+    }
+    setTrackTokensStatusMsg(msg);
+    trackTokensStatusTimerRef.current = setTimeout(() => {
+      trackTokensStatusTimerRef.current = null;
+      setTrackTokensStatusMsg('');
+    }, ms);
+  }, []);
+
+  const startTrackTokensCooldown = useCallback(() => {
+    const endMs = Date.now() + TRACK_TOKENS_COOLDOWN_MS;
+    if (trackTokensCooldownTimerRef.current) {
+      clearInterval(trackTokensCooldownTimerRef.current);
+    }
+    setTrackTokensCooldownSec(Math.ceil(TRACK_TOKENS_COOLDOWN_MS / 1000));
+    trackTokensCooldownTimerRef.current = setInterval(() => {
+      const rem = Math.max(0, Math.ceil((endMs - Date.now()) / 1000));
+      setTrackTokensCooldownSec(rem);
+      if (rem <= 0) {
+        clearInterval(trackTokensCooldownTimerRef.current);
+        trackTokensCooldownTimerRef.current = null;
+      }
+    }, 1000);
+  }, []);
+
+  const loadWeeklyTrackTokensSnapshot = useCallback(async () => {
+    try {
+      const res = await fetch(TRACK_TOKENS_SNAPSHOT_URL, { cache: 'no-cache' });
+      if (!res.ok) return;
+      const snap = await res.json();
+      if (!snap || typeof snap !== 'object' || !snap.tracks) return;
+      setTrackTokensData((prev) => {
+        const merged = mergeTrackTokensPayloads(snap, prev);
+        if (merged && merged !== prev) {
+          writeTrackTokensCache(merged);
+        }
+        return merged;
+      });
+    } catch {
+      // Static snapshot optional; static fallback pool still protects rendering
+    }
+  }, []);
+
+  const handleRefreshTrackTokens = useCallback(async () => {
+    if (trackTokensLoading || trackTokensCooldownSec > 0) return;
+    setTrackTokensLoading(true);
+    try {
+      const res = await fetch(`${TRACK_TOKENS_API_URL}?force=1`, { cache: 'no-store' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const json = await res.json();
+      if (json && json.tracks && typeof json.tracks === 'object') {
+        if (json.isFallback) {
+          showTrackTokensStatus('即時資料源暫時異常，保留既有最新名單或以靜態備援顯示。');
+        } else {
+          setTrackTokensData((prev) => {
+            const merged = mergeTrackTokensPayloads(json, prev);
+            writeTrackTokensCache(merged);
+            return merged;
+          });
+          showTrackTokensStatus(`已更新推薦幣種（${json.updatedAtLabel || '剛剛'} · ${json.source || '動態規則'}）。`);
+        }
+        startTrackTokensCooldown();
+      } else {
+        throw new Error(json?.error || '資料格式異常');
+      }
+    } catch (err) {
+      showTrackTokensStatus(`更新推薦幣種失敗（${err?.message || '網路異常'}），已保留既有資料。`);
+    } finally {
+      setTrackTokensLoading(false);
+    }
+  }, [trackTokensLoading, trackTokensCooldownSec, showTrackTokensStatus, startTrackTokensCooldown]);
+
   useEffect(() => {
     fetchBuzz(false);
+    loadWeeklyTrackTokensSnapshot();
     const intervalId = setInterval(() => {
       if (isPageVisible()) {
         fetchBuzz(false);
@@ -187,6 +276,12 @@ export default function CryptoBuzzTab({ initialViewMode = 'all' }) {
       if (scrollTimerRef.current) {
         clearTimeout(scrollTimerRef.current);
       }
+      if (trackTokensStatusTimerRef.current) {
+        clearTimeout(trackTokensStatusTimerRef.current);
+      }
+      if (trackTokensCooldownTimerRef.current) {
+        clearInterval(trackTokensCooldownTimerRef.current);
+      }
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', onVisibility);
       }
@@ -194,7 +289,7 @@ export default function CryptoBuzzTab({ initialViewMode = 'all' }) {
         window.removeEventListener(FORCE_REALTIME_SYNC_EVENT, onForceSync);
       }
     };
-  }, [fetchBuzz]);
+  }, [fetchBuzz, loadWeeklyTrackTokensSnapshot]);
 
   const activePayload = data || EMPTY_BASELINE;
   const narrativeMetaById = useMemo(
@@ -335,7 +430,8 @@ export default function CryptoBuzzTab({ initialViewMode = 'all' }) {
                   : '待抓取即時源'}
               </span>
             </div>
-            <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+            <span className="cws-section-underline" aria-hidden="true" />
+            <p className="text-xs pt-0.5" style={{ color: 'var(--text-muted)' }}>
               直連 Telegram 百萬級幣圈／CT 同步頻道（WatcherGuru 642K、吳說 201K、Unfolded 115K、方程式新聞 73.5K、律動、Lookonchain、Ai姨）、PTT 數位貨幣板、V2EX 幣圈與 CoinGecko 全球熱搜（X 付費牆與 Reddit 403 透過 Telegram CT 頻道即時橋接；純市場觀察，不改動 6 幣零槓桿倉位）。
             </p>
           </div>
@@ -344,8 +440,7 @@ export default function CryptoBuzzTab({ initialViewMode = 'all' }) {
             type="button"
             onClick={() => fetchBuzz(true)}
             disabled={loading}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition hover:opacity-90 disabled:opacity-60"
-            style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
+            className="cws-btn-green inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold shadow-sm disabled:opacity-60"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             <span>{loading ? '掃描中...' : '立即刷新'}</span>
@@ -511,6 +606,11 @@ export default function CryptoBuzzTab({ initialViewMode = 'all' }) {
           selectedNarrativeId={selectedNarrativeId}
           onSelectNarrative={handleToggleNarrative}
           defaultExpanded={viewMode === 'outlook5y'}
+          trackTokensData={trackTokensData}
+          trackTokensLoading={trackTokensLoading}
+          trackTokensCooldownSec={trackTokensCooldownSec}
+          trackTokensStatusMsg={trackTokensStatusMsg}
+          onRefreshTrackTokens={handleRefreshTrackTokens}
         />
       )}
 
@@ -550,11 +650,14 @@ export default function CryptoBuzzTab({ initialViewMode = 'all' }) {
       {(viewMode === 'all' || viewMode === 'narratives') && (
         <section className="cws-bento p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <TrendingUp className="w-4 h-4" style={{ color: 'var(--accent)' }} />
-              <h3 className="text-sm sm:text-base font-bold">
-                10 大熱門賽道排行榜（Popular Narratives）
-              </h3>
+            <div>
+              <div className="flex items-center gap-2">
+                <TrendingUp className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+                <h3 className="text-sm sm:text-base font-bold">
+                  10 大熱門賽道排行榜（Popular Narratives）
+                </h3>
+              </div>
+              <span className="cws-section-underline" aria-hidden="true" />
             </div>
             <div className="cws-segment-bar text-xs">
               <button
@@ -690,9 +793,12 @@ export default function CryptoBuzzTab({ initialViewMode = 'all' }) {
       {(viewMode === 'all' || viewMode === 'trending') && (
         <section className="cws-bento p-5 space-y-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Sparkles className="w-4 h-4" style={{ color: 'var(--accent)' }} />
-              <h3 className="text-sm sm:text-base font-bold">全球熱搜人氣幣（CoinGecko Trending Top 10）</h3>
+            <div>
+              <div className="flex items-center gap-2">
+                <Sparkles className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+                <h3 className="text-sm sm:text-base font-bold">全球熱搜人氣幣（CoinGecko Trending Top 10）</h3>
+              </div>
+              <span className="cws-section-underline" aria-hidden="true" />
             </div>
             <span className="text-[11px] px-2.5 py-0.5 rounded-full cws-badge-neutral">
               純熱搜觀察・不影響 6 幣實盤

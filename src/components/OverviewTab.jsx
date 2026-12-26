@@ -1096,9 +1096,12 @@ export default function OverviewTab({
       <section className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2.5 px-0.5">
           <div className="flex flex-wrap items-center gap-3">
-            <h2 className="text-sm font-bold tracking-wide" style={{ color: 'var(--text-secondary)' }}>
-              6 幣實盤底倉配置（零槓桿）
-            </h2>
+            <div>
+              <h2 className="text-sm sm:text-base font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+                6 幣實盤底倉配置（零槓桿）
+              </h2>
+              <span className="cws-section-underline" aria-hidden="true" />
+            </div>
             <SegmentedTabs
               items={[
                 { id: 'all', label: '全部 6 幣' },
