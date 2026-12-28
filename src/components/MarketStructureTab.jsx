@@ -464,8 +464,16 @@ export default function MarketStructureTab({
 
   const fetchLiveMacro = useCallback(async (force = false) => {
     const nowMs = Date.now();
-    const cachedAtRaw = Number(localStorage.getItem(MACRO_CACHE_TIME_KEY) || '0');
-    const cachedRaw = localStorage.getItem(MACRO_CACHE_DATA_KEY);
+    let cachedAtRaw = 0;
+    let cachedRaw = null;
+    try {
+      if (typeof localStorage !== 'undefined') {
+        cachedAtRaw = Number(localStorage.getItem(MACRO_CACHE_TIME_KEY) || '0');
+        cachedRaw = localStorage.getItem(MACRO_CACHE_DATA_KEY);
+      }
+    } catch {
+      // ignore storage read errors in restricted browsing modes
+    }
     if (!force && cachedAtRaw > 0 && nowMs - cachedAtRaw < MACRO_TTL_MS && cachedRaw) {
       try {
         const parsed = JSON.parse(cachedRaw);
@@ -572,8 +580,14 @@ export default function MarketStructureTab({
     }
 
     if (payload && (payload.fearGreed || payload.stablecoins || payload.anchors || payload.etfFlows)) {
-      localStorage.setItem(MACRO_CACHE_TIME_KEY, String(nowMs));
-      localStorage.setItem(MACRO_CACHE_DATA_KEY, JSON.stringify(payload));
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem(MACRO_CACHE_TIME_KEY, String(nowMs));
+          localStorage.setItem(MACRO_CACHE_DATA_KEY, JSON.stringify(payload));
+        }
+      } catch {
+        // ignore storage quota/privacy errors so live UI still updates
+      }
       if (mountedRef.current) {
         setLiveMacro(payload);
         setMacroSyncMeta({ status: 'live-synced', timeLabel: fmtTimeClock(nowMs) });

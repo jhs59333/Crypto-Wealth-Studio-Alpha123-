@@ -125,6 +125,38 @@ $n.Dispose()
   }
 }
 
+async function postJsonWithRetry(
+  fetchImpl,
+  url,
+  init,
+  { maxAttempts = 3, retryDelayMs = 600 } = {}
+) {
+  let lastErr = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      const res = await fetchImpl(url, {
+        ...init,
+        signal: AbortSignal.timeout(6000),
+      });
+      const status = Number(res?.status || 0);
+      const shouldRetry = !res?.ok && (status === 429 || status >= 500);
+      if (!shouldRetry || attempt === maxAttempts) {
+        return res;
+      }
+      lastErr = new Error(`HTTP ${status}`);
+    } catch (err) {
+      lastErr = err;
+      if (attempt === maxAttempts) {
+        throw err;
+      }
+    }
+    if (retryDelayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, retryDelayMs * attempt));
+    }
+  }
+  throw lastErr || new Error('request failed');
+}
+
 export async function dispatchMultiChannelPush(
   { title, body, url = '' },
   {
@@ -132,6 +164,7 @@ export async function dispatchMultiChannelPush(
     fetchImpl = fetch,
     dryRun = false,
     winNotify = false,
+    retryDelayMs = 600,
   } = {}
 ) {
   const deliveries = [];
@@ -158,12 +191,16 @@ export async function dispatchMultiChannelPush(
         deliveries.push({ channel: `webhook(${check.hostname})`, ok: true, dryRun: true });
       } else {
         try {
-          const res = await fetchImpl(check.url, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(buildWebhookBody(check.hostname, title, body, url)),
-            signal: AbortSignal.timeout(6000),
-          });
+          const res = await postJsonWithRetry(
+            fetchImpl,
+            check.url,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(buildWebhookBody(check.hostname, title, body, url)),
+            },
+            { retryDelayMs }
+          );
           deliveries.push({
             channel: `webhook(${check.hostname})`,
             ok: res.ok,
@@ -192,16 +229,20 @@ export async function dispatchMultiChannelPush(
       deliveries.push({ channel: 'telegram', ok: true, dryRun: true });
     } else {
       try {
-        const res = await fetchImpl(`https://api.telegram.org/bot${tgToken}/sendMessage`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            chat_id: tgChatId,
-            text: `${title}\n${body}`.slice(0, 4096),
-            disable_web_page_preview: false,
-          }),
-          signal: AbortSignal.timeout(6000),
-        });
+        const res = await postJsonWithRetry(
+          fetchImpl,
+          `https://api.telegram.org/bot${tgToken}/sendMessage`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              chat_id: tgChatId,
+              text: `${title}\n${body}`.slice(0, 4096),
+              disable_web_page_preview: false,
+            }),
+          },
+          { retryDelayMs }
+        );
         deliveries.push({ channel: 'telegram', ok: res.ok, status: res.status });
       } catch (err) {
         deliveries.push({ channel: 'telegram', ok: false, error: err?.message || 'request failed' });
@@ -220,12 +261,16 @@ export async function dispatchMultiChannelPush(
       deliveries.push({ channel: 'bark', ok: true, dryRun: true });
     } else {
       try {
-        const res = await fetchImpl(check.url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ title, body, ...(url ? { url } : {}), group: 'BinanceAlpha' }),
-          signal: AbortSignal.timeout(6000),
-        });
+        const res = await postJsonWithRetry(
+          fetchImpl,
+          check.url,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ title, body, ...(url ? { url } : {}), group: 'BinanceAlpha' }),
+          },
+          { retryDelayMs }
+        );
         deliveries.push({ channel: 'bark', ok: res.ok, status: res.status });
       } catch (err) {
         deliveries.push({ channel: 'bark', ok: false, error: err?.message || 'request failed' });

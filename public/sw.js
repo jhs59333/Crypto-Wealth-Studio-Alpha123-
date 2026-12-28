@@ -58,9 +58,9 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  if (url.pathname.startsWith('/archives/')) {
+  if (url.pathname.startsWith('/archives/') || url.pathname.startsWith('/data/')) {
     event.respondWith(
-      fetch(request)
+      fetch(request, { cache: 'no-cache' })
         .then((response) => {
           if (response.ok && response.type === 'basic') {
             const copy = response.clone();

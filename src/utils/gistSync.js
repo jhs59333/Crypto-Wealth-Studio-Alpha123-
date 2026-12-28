@@ -14,9 +14,37 @@ export function isApplyingRemote() {
   return applyingRemoteCount > 0;
 }
 
+function safeGet(key) {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeSet(key, val) {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(key, val);
+    }
+  } catch {
+    // ignore storage quota/privacy errors
+  }
+}
+
+function dispatchWindowEvent(eventName, detail) {
+  try {
+    if (typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(eventName, { detail }));
+    }
+  } catch {
+    // ignore non-DOM environments
+  }
+}
+
 export function readGistConfig() {
   try {
-    const raw = localStorage.getItem(GIST_CONFIG_KEY);
+    const raw = safeGet(GIST_CONFIG_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
       return {
@@ -41,20 +69,20 @@ export function readGistConfig() {
 
 export function saveGistConfig(patch) {
   const next = { ...readGistConfig(), ...patch };
-  localStorage.setItem(GIST_CONFIG_KEY, JSON.stringify(next));
-  window.dispatchEvent(new CustomEvent(SYNC_STATUS_EVENT, { detail: next }));
+  safeSet(GIST_CONFIG_KEY, JSON.stringify(next));
+  dispatchWindowEvent(SYNC_STATUS_EVENT, next);
   return next;
 }
 
 export function getLocalUpdatedAt() {
-  return localStorage.getItem(LOCAL_UPDATED_AT_KEY) || '';
+  return safeGet(LOCAL_UPDATED_AT_KEY) || '';
 }
 
 export function notifyLocalDataChanged() {
   if (isApplyingRemote()) return;
   const nowIso = new Date().toISOString();
-  localStorage.setItem(LOCAL_UPDATED_AT_KEY, nowIso);
-  window.dispatchEvent(new CustomEvent(LOCAL_CHANGED_EVENT, { detail: { updatedAt: nowIso } }));
+  safeSet(LOCAL_UPDATED_AT_KEY, nowIso);
+  dispatchWindowEvent(LOCAL_CHANGED_EVENT, { updatedAt: nowIso });
 }
 
 function safeParseJson(raw, fallback) {
@@ -72,23 +100,23 @@ function parseTimestampMs(val) {
 }
 
 export function collectLocalSyncPayload() {
-  const accounts = safeParseJson(localStorage.getItem('cws_v17_alpha_accounts'), null);
-  const activeAccount = localStorage.getItem('cws_v17_alpha_active_account') || 'acc-main';
-  const alphaAutoBalance = localStorage.getItem('cws_v17_alpha_auto_balance') === 'true';
-  const utcCutoffRaw = localStorage.getItem('cws_v17_alpha_utc_cutoff');
+  const accounts = safeParseJson(safeGet('cws_v17_alpha_accounts'), null);
+  const activeAccount = safeGet('cws_v17_alpha_active_account') || 'acc-main';
+  const alphaAutoBalance = safeGet('cws_v17_alpha_auto_balance') === 'true';
+  const utcCutoffRaw = safeGet('cws_v17_alpha_utc_cutoff');
   const alphaUtcCutoff = utcCutoffRaw === null ? true : utcCutoffRaw === 'true';
-  const portfolioState = safeParseJson(localStorage.getItem('cws_v17_portfolio_state'), null);
-  const alertConfig = safeParseJson(localStorage.getItem('cws_v17_alert_config'), null);
-  const rawTheme = localStorage.getItem('cws_v17_theme') || 'cyber';
+  const portfolioState = safeParseJson(safeGet('cws_v17_portfolio_state'), null);
+  const alertConfig = safeParseJson(safeGet('cws_v17_alert_config'), null);
+  const rawTheme = safeGet('cws_v17_theme') || 'cyber';
   const theme = rawTheme === 'paper' ? 'paper' : 'cyber';
-  const privacyMode = localStorage.getItem('cws_v17_privacy_mode') === 'true';
-  const currencyPrefs = safeParseJson(localStorage.getItem('cws_v17_currency_prefs'), null);
-  const rawDualInvest = safeParseJson(localStorage.getItem('cws_v17_dual_invest'), null);
+  const privacyMode = safeGet('cws_v17_privacy_mode') === 'true';
+  const currencyPrefs = safeParseJson(safeGet('cws_v17_currency_prefs'), null);
+  const rawDualInvest = safeParseJson(safeGet('cws_v17_dual_invest'), null);
   const dualInvest =
     rawDualInvest && typeof rawDualInvest === 'object' && !Array.isArray(rawDualInvest)
       ? normalizeDualInvestState(rawDualInvest)
       : null;
-  const rawAlphaAnn = safeParseJson(localStorage.getItem('cws_v17_alpha_announcements'), null);
+  const rawAlphaAnn = safeParseJson(safeGet('cws_v17_alpha_announcements'), null);
   const alphaAnnSync =
     rawAlphaAnn && typeof rawAlphaAnn === 'object' && !Array.isArray(rawAlphaAnn)
       ? {
@@ -135,37 +163,37 @@ export function applyCloudSyncData(cloudPayload) {
   applyingRemoteCount += 1;
   try {
     if (Array.isArray(d.cws_v17_alpha_accounts) && d.cws_v17_alpha_accounts.length > 0) {
-      localStorage.setItem('cws_v17_alpha_accounts', JSON.stringify(d.cws_v17_alpha_accounts));
+      safeSet('cws_v17_alpha_accounts', JSON.stringify(d.cws_v17_alpha_accounts));
     }
     if (typeof d.cws_v17_alpha_active_account === 'string' && d.cws_v17_alpha_active_account) {
-      localStorage.setItem('cws_v17_alpha_active_account', d.cws_v17_alpha_active_account);
+      safeSet('cws_v17_alpha_active_account', d.cws_v17_alpha_active_account);
     }
     if (typeof d.cws_v17_alpha_auto_balance === 'boolean') {
-      localStorage.setItem('cws_v17_alpha_auto_balance', String(d.cws_v17_alpha_auto_balance));
+      safeSet('cws_v17_alpha_auto_balance', String(d.cws_v17_alpha_auto_balance));
     }
     if (typeof d.cws_v17_alpha_utc_cutoff === 'boolean') {
-      localStorage.setItem('cws_v17_alpha_utc_cutoff', String(d.cws_v17_alpha_utc_cutoff));
+      safeSet('cws_v17_alpha_utc_cutoff', String(d.cws_v17_alpha_utc_cutoff));
     } else if (d.cws_v17_alpha_utc_cutoff === 'true' || d.cws_v17_alpha_utc_cutoff === 'false') {
-      localStorage.setItem('cws_v17_alpha_utc_cutoff', d.cws_v17_alpha_utc_cutoff);
+      safeSet('cws_v17_alpha_utc_cutoff', d.cws_v17_alpha_utc_cutoff);
     }
     if (d.cws_v17_portfolio_state && typeof d.cws_v17_portfolio_state === 'object' && !Array.isArray(d.cws_v17_portfolio_state)) {
-      localStorage.setItem('cws_v17_portfolio_state', JSON.stringify(d.cws_v17_portfolio_state));
+      safeSet('cws_v17_portfolio_state', JSON.stringify(d.cws_v17_portfolio_state));
     }
     if (d.cws_v17_alert_config && typeof d.cws_v17_alert_config === 'object' && !Array.isArray(d.cws_v17_alert_config)) {
-      localStorage.setItem('cws_v17_alert_config', JSON.stringify(d.cws_v17_alert_config));
+      safeSet('cws_v17_alert_config', JSON.stringify(d.cws_v17_alert_config));
     }
     if (typeof d.cws_v17_theme === 'string' && d.cws_v17_theme) {
-      localStorage.setItem('cws_v17_theme', d.cws_v17_theme === 'paper' ? 'paper' : 'cyber');
+      safeSet('cws_v17_theme', d.cws_v17_theme === 'paper' ? 'paper' : 'cyber');
     }
     if (typeof d.cws_v17_privacy_mode === 'boolean') {
-      localStorage.setItem('cws_v17_privacy_mode', String(d.cws_v17_privacy_mode));
+      safeSet('cws_v17_privacy_mode', String(d.cws_v17_privacy_mode));
     }
     if (d.cws_v17_currency_prefs && typeof d.cws_v17_currency_prefs === 'object' && !Array.isArray(d.cws_v17_currency_prefs)) {
-      localStorage.setItem('cws_v17_currency_prefs', JSON.stringify(d.cws_v17_currency_prefs));
+      safeSet('cws_v17_currency_prefs', JSON.stringify(d.cws_v17_currency_prefs));
     }
     if (d.cws_v17_dual_invest && typeof d.cws_v17_dual_invest === 'object' && !Array.isArray(d.cws_v17_dual_invest)) {
       const migratedDual = normalizeDualInvestState(d.cws_v17_dual_invest);
-      localStorage.setItem('cws_v17_dual_invest', JSON.stringify(migratedDual));
+      safeSet('cws_v17_dual_invest', JSON.stringify(migratedDual));
       emittedDetail = { ...d, cws_v17_dual_invest: migratedDual };
     }
     if (
@@ -173,7 +201,7 @@ export function applyCloudSyncData(cloudPayload) {
       typeof d.cws_v17_alpha_announcements === 'object' &&
       !Array.isArray(d.cws_v17_alpha_announcements)
     ) {
-      const existingAnn = safeParseJson(localStorage.getItem('cws_v17_alpha_announcements'), {}) || {};
+      const existingAnn = safeParseJson(safeGet('cws_v17_alpha_announcements'), {}) || {};
       const mergedSeen = [
         ...new Set([
           ...(Array.isArray(existingAnn.seenIds) ? existingAnn.seenIds : []),
@@ -182,7 +210,7 @@ export function applyCloudSyncData(cloudPayload) {
             : []),
         ].filter((id) => typeof id === 'string' && id)),
       ].slice(-300);
-      localStorage.setItem(
+      safeSet(
         'cws_v17_alpha_announcements',
         JSON.stringify({
           ...existingAnn,
@@ -194,9 +222,9 @@ export function applyCloudSyncData(cloudPayload) {
       );
     }
     if (parseTimestampMs(cloudPayload.updatedAt) > 0) {
-      localStorage.setItem(LOCAL_UPDATED_AT_KEY, cloudPayload.updatedAt);
+      safeSet(LOCAL_UPDATED_AT_KEY, cloudPayload.updatedAt);
     }
-    window.dispatchEvent(new CustomEvent(CLOUD_APPLIED_EVENT, { detail: emittedDetail }));
+    dispatchWindowEvent(CLOUD_APPLIED_EVENT, emittedDetail);
   } finally {
     // Allow slow mobile re-renders/effects to complete before re-enabling local change events
     setTimeout(() => {

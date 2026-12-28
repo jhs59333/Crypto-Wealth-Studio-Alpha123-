@@ -110,7 +110,13 @@ export function saveAlertConfig(next) {
     alphaPollMinutes:
       Number.isFinite(pollMins) && pollMins >= 1 ? Math.min(30, Math.round(pollMins)) : 1,
   };
-  localStorage.setItem(ALERT_CONFIG_KEY, JSON.stringify(normalized));
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(ALERT_CONFIG_KEY, JSON.stringify(normalized));
+    }
+  } catch {
+    // ignore storage quota/privacy errors
+  }
   return normalized;
 }
 

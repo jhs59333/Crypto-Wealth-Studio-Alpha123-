@@ -125,5 +125,6 @@ test('public/sw.js bumps shell cache to v3, bypasses /assets/, and avoids stale 
   const swText = await fs.readFile(swPath, 'utf-8');
   assert.ok(swText.includes("cws-v17-shell-v3"), 'Expected SW cache bumped to cws-v17-shell-v3');
   assert.ok(swText.includes("url.pathname.startsWith('/assets/')"), 'Expected SW to bypass /assets/');
+  assert.ok(swText.includes("url.pathname.startsWith('/data/')"), 'Expected SW to serve /data/ network-first');
   assert.ok(swText.includes("cache: 'no-cache'"), 'Expected navigate fetch to bypass HTTP cache for fresh HTML');
 });

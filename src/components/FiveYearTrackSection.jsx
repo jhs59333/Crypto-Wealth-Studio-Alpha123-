@@ -113,14 +113,18 @@ export default function FiveYearTrackSection({
 
   const openTrackDrawer = (track, focusSymbol = null) => {
     setDrawerTierFilter('全部');
-    setDrawerState({ track, focusSymbol });
+    setDrawerState(track?.id ? { trackId: track.id, focusSymbol } : null);
   };
 
   const closeTrackDrawer = () => {
     setDrawerState(null);
   };
 
-  const activeDrawerTrack = drawerState?.track || null;
+  const activeDrawerTrack = useMemo(() => {
+    if (!drawerState?.trackId) return null;
+    const list = Array.isArray(tracks) ? tracks : [];
+    return list.find((t) => t?.id === drawerState.trackId) || null;
+  }, [drawerState, tracks]);
   const activeDrawerTokens = useMemo(() => {
     if (!activeDrawerTrack) return [];
     const list = ensureTrackRecommendedTokens(activeDrawerTrack, trackTokensData);

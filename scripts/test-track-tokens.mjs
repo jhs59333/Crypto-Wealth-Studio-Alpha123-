@@ -15,10 +15,14 @@ import {
   TRACK_TOKEN_RISK_LEVELS,
   TRACK_TOKEN_TIERS,
   buildDynamicTrackTokens,
+  collectLiveTrackTokens,
   ensureTrackRecommendedTokens,
   mergeTrackTokensPayloads,
   truncateShortNote,
 } from '../src/utils/trackTokensEngine.js';
+import trackTokensApiHandler from '../api/track-recommended-tokens.js';
+import { notifyLocalDataChanged } from '../src/utils/gistSync.js';
+import { saveAlertConfig } from '../src/utils/priceAlerts.js';
 
 const VALID_TIERS = new Set(TRACK_TOKEN_TIERS);
 const VALID_RISKS = new Set(TRACK_TOKEN_RISK_LEVELS);
@@ -186,5 +190,95 @@ test('4. FiveYearTrackSection & SlideOverDrawer SSR render compact 3-row list, s
     assert.ok(drawerHtml.includes('僅供研究追蹤參考，不構成任何投資建議'));
   } finally {
     await vite.close();
+  }
+});
+
+test('5. AI hallucination guard, Binance geo-block fallback, API headers & QuotaExceededError storage safety', async () => {
+  // AI hallucinated symbol must be ignored and replaced by verified pool candidate
+  const guarded = buildDynamicTrackTokens({
+    cgMarkets: [{ id: 'chainlink', current_price: 20, market_cap: 12e9 }],
+    aiOverrides: {
+      tracks: {
+        rwa_institutional_settlement: [
+          {
+            symbol: 'FAKECOIN999',
+            tier: '核心龍頭',
+            riskLevel: '低',
+            allocationRole: '核心長抱',
+            shortNote: '幻覺假幣',
+            buyThesis: 'should never appear',
+            catalyst5Y: 'should never appear',
+          },
+        ],
+      },
+    },
+  });
+  const rwaCore = guarded.tracks.rwa_institutional_settlement.find((t) => t.tier === '核心龍頭');
+  assert.notEqual(rwaCore.symbol, 'FAKECOIN999');
+  assert.equal(rwaCore.symbol, 'LINK');
+
+  // Binance 451 geo-block falls back cleanly to data-api.binance.vision
+  const calledUrls = [];
+  const liveRes = await collectLiveTrackTokens({
+    fetchImpl: async (url) => {
+      const u = String(url);
+      calledUrls.push(u);
+      if (u.includes('api.binance.com')) return { ok: false, status: 451 };
+      if (u.includes('data-api.binance.vision')) {
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return [{ symbol: 'BTCUSDT', lastPrice: '85000', quoteVolume: '123456789', priceChangePercent: '2.5' }];
+          },
+        };
+      }
+      return { ok: false, status: 503 };
+    },
+  });
+  assert.ok(calledUrls.some((u) => u.includes('data-api.binance.vision')));
+  assert.equal(liveRes.isFallback, false);
+  assert.ok(liveRes.dataSources.includes('Binance'));
+
+  // API handler enforces nosniff, 405 on POST, and no-store on ?force=1
+  const makeRes = () => ({
+    statusCode: 200,
+    headers: {},
+    body: null,
+    setHeader(k, v) { this.headers[k.toLowerCase()] = v; },
+    status(c) { this.statusCode = c; return this; },
+    json(b) { this.body = b; return this; },
+    end() { return this; },
+  });
+  const rPost = makeRes();
+  await trackTokensApiHandler({ method: 'POST', query: {} }, rPost);
+  assert.equal(rPost.statusCode, 405);
+  assert.equal(rPost.headers['x-content-type-options'], 'nosniff');
+
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => ({ ok: false, status: 503 });
+  try {
+    const rForce = makeRes();
+    await trackTokensApiHandler({ method: 'GET', query: { force: '1' } }, rForce);
+    assert.equal(rForce.statusCode, 200);
+    assert.equal(rForce.headers['x-content-type-options'], 'nosniff');
+    assert.equal(rForce.headers['cache-control'], 'no-store');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  // Storage safety: QuotaExceededError must never crash notifyLocalDataChanged / saveAlertConfig
+  const prevStorage = globalThis.localStorage;
+  globalThis.localStorage = {
+    getItem() { throw new Error('SecurityError'); },
+    setItem() { throw new Error('QuotaExceededError'); },
+    removeItem() { throw new Error('SecurityError'); },
+  };
+  try {
+    assert.doesNotThrow(() => notifyLocalDataChanged());
+    assert.doesNotThrow(() => saveAlertConfig({ enabled: true }));
+  } finally {
+    if (prevStorage === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = prevStorage;
   }
 });

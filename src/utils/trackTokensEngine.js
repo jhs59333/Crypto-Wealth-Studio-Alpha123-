@@ -713,17 +713,19 @@ function selectThreeTierTokens(pool, lookup, aiTrackOverride = null) {
 
     if (aiPick) {
       const matched = enrichedList.find((e) => e.cand.symbol === String(aiPick.symbol).toUpperCase());
-      const norm = normalizeCandidateToken(
-        {
-          ...aiPick,
-          metrics: matched?.metrics,
-        },
-        matched?.cand
-      );
-      if (norm) {
-        used.add(norm.symbol);
-        selected.push(norm);
-        continue;
+      if (matched) {
+        const norm = normalizeCandidateToken(
+          {
+            ...aiPick,
+            metrics: matched.metrics,
+          },
+          matched.cand
+        );
+        if (norm) {
+          used.add(norm.symbol);
+          selected.push(norm);
+          continue;
+        }
       }
     }
 
@@ -994,7 +996,7 @@ async function maybeRefineWithGemini({ fetchImpl, geminiApiKey, basePayload }) {
     ].join('\n');
 
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timer = controller ? setTimeout(() => controller.abort(), 5500) : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 4200) : null;
     try {
       const res = await fetchImpl(endpoint, {
         method: 'POST',
@@ -1022,6 +1024,22 @@ async function maybeRefineWithGemini({ fetchImpl, geminiApiKey, basePayload }) {
   }
 }
 
+async function fetchBinanceTickersWithFallback(fetchImpl, timeoutMs = 3200) {
+  const hosts = [
+    'https://api.binance.com/api/v3/ticker/24hr',
+    'https://data-api.binance.vision/api/v3/ticker/24hr',
+  ];
+  for (const url of hosts) {
+    try {
+      const rows = await fetchJsonWithTimeout(fetchImpl, url, timeoutMs);
+      if (Array.isArray(rows) && rows.length > 0) return rows;
+    } catch {
+      // Fall through to mirror host on geo-block (451) or transient error
+    }
+  }
+  return [];
+}
+
 /**
  * Collects live public market data (CoinGecko + DeFiLlama + Binance fallback)
  * and builds a fresh dynamic recommended-tokens snapshot.
@@ -1036,12 +1054,11 @@ export async function collectLiveTrackTokens({
     cgIds
   )}&order=market_cap_desc&per_page=100&page=1&sparkline=false&price_change_percentage=24h,7d,30d`;
   const llamaUrl = 'https://api.llama.fi/protocols';
-  const bnUrl = 'https://api.binance.com/api/v3/ticker/24hr';
 
   const [cgRes, llRes, bnRes] = await Promise.allSettled([
-    fetchJsonWithTimeout(fetchImpl, cgUrl, 4500),
-    fetchJsonWithTimeout(fetchImpl, llamaUrl, 3500),
-    fetchJsonWithTimeout(fetchImpl, bnUrl, 3500),
+    fetchJsonWithTimeout(fetchImpl, cgUrl, 4000),
+    fetchJsonWithTimeout(fetchImpl, llamaUrl, 3200),
+    fetchBinanceTickersWithFallback(fetchImpl, 3200),
   ]);
 
   const cgMarkets = cgRes.status === 'fulfilled' && Array.isArray(cgRes.value) ? cgRes.value : [];

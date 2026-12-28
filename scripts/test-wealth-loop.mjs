@@ -8,6 +8,7 @@ import {
   parseWealthLoopArgs,
   runWealthLoopPush,
 } from './notify-wealth-loop.mjs';
+import { dispatchMultiChannelPush } from './watch-binance-alpha-airdrops.mjs';
 
 test('1. parseWealthLoopArgs & evaluateZeroAudit detect GREEN vs P0_ALERT cash breach (< $600)', () => {
   assert.deepEqual(parseWealthLoopArgs(['--dry-run', '--test', '--privacy']), {
@@ -181,4 +182,38 @@ test('5. runWealthLoopPush returns ok=false on delivery failure and normalizes G
   assert.equal(res.ledgerSource, 'gist');
   assert.equal(res.zeroAudit.liveCash, 1888.5);
   assert.ok(res.message.body.includes('1,888.50 U'));
+});
+
+test('6. dispatchMultiChannelPush retries transient fetch failed and skips retry on HTTP 400', async () => {
+  let transientCalls = 0;
+  const retryRes = await dispatchMultiChannelPush(
+    { title: 'Test', body: 'Retry check' },
+    {
+      env: { TELEGRAM_BOT_TOKEN: '123:ABC', TELEGRAM_CHAT_ID: '456' },
+      retryDelayMs: 0,
+      fetchImpl: async () => {
+        transientCalls += 1;
+        if (transientCalls === 1) throw new TypeError('fetch failed');
+        return { ok: true, status: 200 };
+      },
+    }
+  );
+  assert.equal(transientCalls, 2);
+  assert.equal(retryRes[0]?.ok, true);
+
+  let badReqCalls = 0;
+  const noRetryRes = await dispatchMultiChannelPush(
+    { title: 'Test', body: 'No retry on 400' },
+    {
+      env: { TELEGRAM_BOT_TOKEN: '123:ABC', TELEGRAM_CHAT_ID: '456' },
+      retryDelayMs: 0,
+      fetchImpl: async () => {
+        badReqCalls += 1;
+        return { ok: false, status: 400 };
+      },
+    }
+  );
+  assert.equal(badReqCalls, 1);
+  assert.equal(noRetryRes[0]?.ok, false);
+  assert.equal(noRetryRes[0]?.status, 400);
 });

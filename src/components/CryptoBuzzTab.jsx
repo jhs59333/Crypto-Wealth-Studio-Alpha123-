@@ -101,6 +101,9 @@ export default function CryptoBuzzTab({ initialViewMode = 'all' }) {
   const [trackTokensStatusMsg, setTrackTokensStatusMsg] = useState('');
   const trackTokensStatusTimerRef = useRef(null);
   const trackTokensCooldownTimerRef = useRef(null);
+  const mountedRef = useRef(true);
+  const trackTokensInflightRef = useRef(false);
+  const trackTokensAbortRef = useRef(null);
 
   const [viewMode, setViewMode] = useState(initialViewMode || 'all');
 
@@ -176,17 +179,19 @@ export default function CryptoBuzzTab({ initialViewMode = 'all' }) {
   }, []);
 
   const showTrackTokensStatus = useCallback((msg, ms = 4500) => {
+    if (!mountedRef.current) return;
     if (trackTokensStatusTimerRef.current) {
       clearTimeout(trackTokensStatusTimerRef.current);
     }
     setTrackTokensStatusMsg(msg);
     trackTokensStatusTimerRef.current = setTimeout(() => {
       trackTokensStatusTimerRef.current = null;
-      setTrackTokensStatusMsg('');
+      if (mountedRef.current) setTrackTokensStatusMsg('');
     }, ms);
   }, []);
 
   const startTrackTokensCooldown = useCallback(() => {
+    if (!mountedRef.current) return;
     const endMs = Date.now() + TRACK_TOKENS_COOLDOWN_MS;
     if (trackTokensCooldownTimerRef.current) {
       clearInterval(trackTokensCooldownTimerRef.current);
@@ -194,7 +199,7 @@ export default function CryptoBuzzTab({ initialViewMode = 'all' }) {
     setTrackTokensCooldownSec(Math.ceil(TRACK_TOKENS_COOLDOWN_MS / 1000));
     trackTokensCooldownTimerRef.current = setInterval(() => {
       const rem = Math.max(0, Math.ceil((endMs - Date.now()) / 1000));
-      setTrackTokensCooldownSec(rem);
+      if (mountedRef.current) setTrackTokensCooldownSec(rem);
       if (rem <= 0) {
         clearInterval(trackTokensCooldownTimerRef.current);
         trackTokensCooldownTimerRef.current = null;
@@ -203,10 +208,16 @@ export default function CryptoBuzzTab({ initialViewMode = 'all' }) {
   }, []);
 
   const loadWeeklyTrackTokensSnapshot = useCallback(async () => {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 9000) : null;
     try {
-      const res = await fetch(TRACK_TOKENS_SNAPSHOT_URL, { cache: 'no-cache' });
+      const res = await fetch(TRACK_TOKENS_SNAPSHOT_URL, {
+        cache: 'no-cache',
+        signal: controller?.signal,
+      });
       if (!res.ok) return;
       const snap = await res.json();
+      if (!mountedRef.current) return;
       if (!snap || typeof snap !== 'object' || !snap.tracks) return;
       setTrackTokensData((prev) => {
         const merged = mergeTrackTokensPayloads(snap, prev);
@@ -217,16 +228,26 @@ export default function CryptoBuzzTab({ initialViewMode = 'all' }) {
       });
     } catch {
       // Static snapshot optional; static fallback pool still protects rendering
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }, []);
 
   const handleRefreshTrackTokens = useCallback(async () => {
-    if (trackTokensLoading || trackTokensCooldownSec > 0) return;
+    if (trackTokensInflightRef.current || trackTokensLoading || trackTokensCooldownSec > 0) return;
+    trackTokensInflightRef.current = true;
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    trackTokensAbortRef.current = controller;
+    const timer = controller ? setTimeout(() => controller.abort(), 9000) : null;
     setTrackTokensLoading(true);
     try {
-      const res = await fetch(`${TRACK_TOKENS_API_URL}?force=1`, { cache: 'no-store' });
+      const res = await fetch(`${TRACK_TOKENS_API_URL}?force=1`, {
+        cache: 'no-store',
+        signal: controller?.signal,
+      });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = await res.json();
+      if (!mountedRef.current) return;
       if (json && json.tracks && typeof json.tracks === 'object') {
         if (json.isFallback) {
           showTrackTokensStatus('即時資料源暫時異常，保留既有最新名單或以靜態備援顯示。');
@@ -243,13 +264,23 @@ export default function CryptoBuzzTab({ initialViewMode = 'all' }) {
         throw new Error(json?.error || '資料格式異常');
       }
     } catch (err) {
-      showTrackTokensStatus(`更新推薦幣種失敗（${err?.message || '網路異常'}），已保留既有資料。`);
+      if (!mountedRef.current) return;
+      const msg = err?.name === 'AbortError' ? '請求逾時' : err?.message || '網路異常';
+      showTrackTokensStatus(`更新推薦幣種失敗（${msg}），已保留既有資料。`);
     } finally {
-      setTrackTokensLoading(false);
+      if (timer) clearTimeout(timer);
+      if (trackTokensAbortRef.current === controller) {
+        trackTokensAbortRef.current = null;
+      }
+      trackTokensInflightRef.current = false;
+      if (mountedRef.current) {
+        setTrackTokensLoading(false);
+      }
     }
   }, [trackTokensLoading, trackTokensCooldownSec, showTrackTokensStatus, startTrackTokensCooldown]);
 
   useEffect(() => {
+    mountedRef.current = true;
     fetchBuzz(false);
     loadWeeklyTrackTokensSnapshot();
     const intervalId = setInterval(() => {
@@ -272,6 +303,8 @@ export default function CryptoBuzzTab({ initialViewMode = 'all' }) {
       window.addEventListener(FORCE_REALTIME_SYNC_EVENT, onForceSync);
     }
     return () => {
+      mountedRef.current = false;
+      trackTokensAbortRef.current?.abort?.();
       clearInterval(intervalId);
       if (scrollTimerRef.current) {
         clearTimeout(scrollTimerRef.current);
