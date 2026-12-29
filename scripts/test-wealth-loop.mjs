@@ -8,6 +8,13 @@ import {
   parseWealthLoopArgs,
   runWealthLoopPush,
 } from './notify-wealth-loop.mjs';
+import {
+  computeRunwayMetrics,
+  evaluateCrashLetterTrigger,
+  evaluateZeroAudit as evaluateCoreZeroAudit,
+  mergeFrictionLogs,
+  normalizeWealthLoopPrefs,
+} from '../src/utils/wealthLoopCore.js';
 import { dispatchMultiChannelPush } from './watch-binance-alpha-airdrops.mjs';
 
 test('1. parseWealthLoopArgs & evaluateZeroAudit detect GREEN vs P0_ALERT cash breach (< $600)', () => {
@@ -216,4 +223,118 @@ test('6. dispatchMultiChannelPush retries transient fetch failed and skips retry
   assert.equal(badReqCalls, 1);
   assert.equal(noRetryRes[0]?.ok, false);
   assert.equal(noRetryRes[0]?.status, 400);
+});
+
+test('7. wealthLoopCore: computeRunwayMetrics, evaluateCrashLetterTrigger, normalizeWealthLoopPrefs & 4-check Zero Audit', () => {
+  // Unconfigured runway
+  const uncfg = computeRunwayMetrics({ outsideLiquidCashUsd: 10000, monthlyExpenseUsd: 0 });
+  assert.equal(uncfg.configured, false);
+  assert.equal(uncfg.runwayMonths, null);
+
+  // Danger (< 6M) vs Caution (6..target) vs Safe (>= target)
+  assert.equal(computeRunwayMetrics({ outsideLiquidCashUsd: 4000, monthlyExpenseUsd: 1000, enoughTargetMonths: 12 }).status, 'danger');
+  assert.equal(computeRunwayMetrics({ outsideLiquidCashUsd: 8000, monthlyExpenseUsd: 1000, enoughTargetMonths: 12 }).status, 'caution');
+  const safe = computeRunwayMetrics({ outsideLiquidCashUsd: 18000, monthlyExpenseUsd: 1500, enoughTargetMonths: 12 });
+  assert.equal(safe.status, 'safe');
+  assert.equal(safe.runwayMonths, 12);
+  assert.equal(safe.progressPct, 100);
+
+  // Crash Letter triggers
+  const modCrash = evaluateCrashLetterTrigger({ prices: { BTC: { price: 80000 }, ETH: { price: 3600 } } });
+  assert.equal(modCrash.active, true);
+  assert.equal(modCrash.isModerateCrash, true);
+  assert.equal(modCrash.severity, 'medium');
+
+  const deepCrash = evaluateCrashLetterTrigger({ prices: { BTC: { price: 48000 }, ETH: { price: 1500 } } });
+  assert.equal(deepCrash.active, true);
+  assert.equal(deepCrash.isDeepCrash, true);
+  assert.equal(deepCrash.severity, 'high');
+
+  const calm = evaluateCrashLetterTrigger({ prices: { BTC: { price: 110000 }, ETH: { price: 4200 } } });
+  assert.equal(calm.active, false);
+
+  // Prefs normalize & friction log merge dedup
+  const prefs = normalizeWealthLoopPrefs({
+    outsideLiquidCashUsd: -50,
+    monthlyExpenseUsd: 'abc',
+    enoughTargetMonths: 999,
+    frictionLogs: [
+      { id: 'f1', dateKey: '2026-12-28', text: 'A', createdAt: '2026-12-28T08:00:00Z' },
+      { id: 'f1', dateKey: '2026-12-28', text: 'DUP', createdAt: '2026-12-28T08:00:00Z' },
+      { id: 'f2', dateKey: '2026-12-29', text: '   ', createdAt: '2026-12-29T08:00:00Z' },
+    ],
+  });
+  assert.equal(prefs.outsideLiquidCashUsd, 0);
+  assert.equal(prefs.monthlyExpenseUsd, 0);
+  assert.equal(prefs.enoughTargetMonths, 120);
+  assert.equal(prefs.frictionLogs.length, 1);
+
+  const merged = mergeFrictionLogs(
+    prefs.frictionLogs,
+    [{ id: 'f3', dateKey: '2026-12-29', text: 'B', createdAt: '2026-12-29T08:00:00Z' }]
+  );
+  assert.equal(merged.length, 2);
+  assert.equal(merged[0].id, 'f3');
+
+  // Structured 4-check Zero Audit + runway < 3M warning
+  const audit = evaluateCoreZeroAudit({
+    portfolio: { binanceAvailableUsdt: 1200 },
+    decision: { isCurrentRoundMacroAlert: false, openCount: 0, regimeId: 'normal_precision' },
+    staleness: { isStale: false },
+    runway: { configured: true, runwayMonths: 2, enoughTargetMonths: 12 },
+  });
+  assert.equal(audit.status, 'GREEN');
+  assert.equal(audit.checks.length, 4);
+  assert.ok(audit.warnings.some((w) => w.includes('2 個月')));
+});
+
+test('8. Vite SSR WealthLoopDrawer renders cleanly and masks sensitive values in privacyMode', async () => {
+  const { createServer } = await import('vite');
+  const React = (await import('react')).default;
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const vite = await createServer({
+    server: { middlewareMode: true },
+    appType: 'custom',
+    logLevel: 'silent',
+  });
+  try {
+    const mod = await vite.ssrLoadModule('/src/components/WealthLoopDrawer.jsx');
+    const WealthLoopDrawer = mod.default;
+    const baseProps = {
+      open: true,
+      onClose: () => {},
+      zeroAudit: evaluateCoreZeroAudit({
+        portfolio: { binanceAvailableUsdt: 1399.06 },
+        decision: { isCurrentRoundMacroAlert: false, openCount: 0, regimeId: 'normal_precision' },
+        staleness: { isStale: false },
+        runway: computeRunwayMetrics({ outsideLiquidCashUsd: 24000, monthlyExpenseUsd: 2000, enoughTargetMonths: 12 }),
+      }),
+      runway: computeRunwayMetrics({ outsideLiquidCashUsd: 24000, monthlyExpenseUsd: 2000, enoughTargetMonths: 12 }),
+      prefs: normalizeWealthLoopPrefs({ outsideLiquidCashUsd: 24000, monthlyExpenseUsd: 2000, enoughTargetMonths: 12 }),
+      onUpdatePrefs: () => {},
+      crashState: evaluateCrashLetterTrigger({ prices: { BTC: { price: 48600 }, ETH: { price: 1548 } } }),
+      currencyPrefs: { currency: 'USD', usdTwdRate: 32.5, autoRate: true },
+    };
+
+    const normalHtml = renderToStaticMarkup(React.createElement(WealthLoopDrawer, { ...baseProps, privacyMode: false }));
+    assert.ok(normalHtml.includes('1,399.06'));
+    assert.ok(normalHtml.includes('12 個月'));
+    assert.ok(normalHtml.includes('Crash Letter'));
+
+    const privHtml = renderToStaticMarkup(React.createElement(WealthLoopDrawer, { ...baseProps, privacyMode: true }));
+    assert.ok(privHtml.includes('•••••'));
+    assert.equal(privHtml.includes('1,399.06'), false);
+    assert.equal(privHtml.includes('24000'), true); // inside input value attribute, type="password" masks visually
+    assert.ok(privHtml.includes('type="password"'), 'Sensitive runway inputs must switch to type="password" in privacyMode');
+  } finally {
+    await vite.close();
+  }
+});
+
+test('9. RADAR_EVENTS includes full 2027 March-June Tier-1 macro schedule', async () => {
+  const { classifyMacroEventTier } = await import('../src/utils/dualInvestEngine.js');
+  const h1Events = RADAR_EVENTS.filter((ev) => /^2027-0[3-6]-/.test(String(ev.targetIso || '')));
+  assert.ok(h1Events.length >= 15, `Expected >= 15 events in 2027-03..2027-06, got ${h1Events.length}`);
+  const tier1Count = h1Events.filter((ev) => classifyMacroEventTier(ev) === 1).length;
+  assert.ok(tier1Count >= 15, `Expected >= 15 Tier-1 events in 2027-03..2027-06, got ${tier1Count}`);
 });

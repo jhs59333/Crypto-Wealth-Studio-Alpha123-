@@ -19,12 +19,17 @@ import {
 } from '../src/utils/dualInvestEngine.js';
 import { GIST_FILENAME } from '../src/utils/gistSync.js';
 import { normalizePortfolioState } from '../src/utils/portfolioStore.js';
+import {
+  BTC_CYCLE_ATH,
+  ETH_CYCLE_ATH,
+  evaluateZeroAudit,
+} from '../src/utils/wealthLoopCore.js';
 import { fetchSharedGistLedger, formatGistDegradeNotice } from './lib/gistLedger.mjs';
 import { fetchBinanceDualMarketData } from './notify-dual-invest-digest.mjs';
 import { dispatchMultiChannelPush } from './watch-binance-alpha-airdrops.mjs';
 
-const BTC_CYCLE_ATH = 126000;
-const ETH_CYCLE_ATH = 4950;
+export { evaluateZeroAudit };
+
 const HOUR_MS = 3600 * 1000;
 
 export function parseWealthLoopArgs(argv = []) {
@@ -44,47 +49,6 @@ export function parseWealthLoopArgs(argv = []) {
 
 export async function fetchOptionalGistLedger(opts = {}) {
   return fetchSharedGistLedger(opts);
-}
-
-export function evaluateZeroAudit({ portfolio, decision, staleness } = {}) {
-  const reasons = [];
-  const warnings = [];
-  const liveCash = Number(portfolio?.binanceAvailableUsdt ?? decision?.liveAvailableCash ?? 0);
-  const cashOk = Number.isFinite(liveCash) && liveCash >= DCA_RESERVE_USD;
-
-  if (!cashOk) {
-    reasons.push(`幣安可用現金低於 $${DCA_RESERVE_USD} U 定投續航防線`);
-  }
-
-  if (decision?.isCurrentRoundMacroAlert) {
-    if (Number(decision?.openCount || 0) > 0) {
-      reasons.push(`進行中雙幣鎖倉跨過 Tier-1 總經事件（${decision?.currentRoundMacroEvent?.title || 'Macro'}）`);
-    } else {
-      warnings.push(`Tier-1 總經事件鎖倉避險（${decision?.currentRoundMacroEvent?.title || 'Macro'}）`);
-    }
-  } else if (decision?.currentRoundTier2Warning || decision?.nextRoundMacroWarning) {
-    warnings.push('雙幣處 15% 降載警戒模式');
-  }
-
-  if (decision?.regimeId === 'knife_circuit_breaker') {
-    warnings.push('觸發急跌接飛刀熔斷（僅守現貨深水掛單）');
-  }
-
-  if (staleness?.isStale) {
-    warnings.push('14 天內缺少未來 Tier-1 事件，總經行事曆將近過期');
-  }
-
-  const status = reasons.length > 0 ? 'P0_ALERT' : 'GREEN';
-  const badge = status === 'P0_ALERT' ? '🚨 P0 阻斷警報' : '✅ GREEN';
-
-  return {
-    status,
-    badge,
-    cashOk,
-    liveCash,
-    reasons,
-    warnings,
-  };
 }
 
 function fmtUsd(sym, val) {

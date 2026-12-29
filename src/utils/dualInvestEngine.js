@@ -3022,3 +3022,167 @@ export function buildSellHighExecutionTicket({
     clipboardText,
   };
 }
+
+function classifyPerfTranche(rec) {
+  const role = String(rec?.trancheRole || '').toLowerCase();
+  const label = `${role} ${rec?.nodeLabel || ''} ${rec?.note || ''}`.toLowerCase();
+  if (role.includes('near') || label.includes('近防') || label.includes('40%')) return 'near';
+  if (role.includes('deep') || role.includes('far') || label.includes('深防') || label.includes('深水') || label.includes('60%')) return 'deep';
+  return 'other';
+}
+
+/**
+ * Pure performance scorecard summarizer over Dual Investment execution records.
+ * Computes non-exercise win rate, weighted realized APR, cumulative interest,
+ * exercised discount savings, BTC/ETH breakdown, and 40/60 tranche comparison.
+ */
+export function summarizeDualPerformance(records = [], prices = {}, fallbackPrices = {}) {
+  const safeRecords = Array.isArray(records) ? records.filter((r) => r && (r.symbol === 'BTC' || r.symbol === 'ETH')) : [];
+  let openCount = 0;
+  let settledCount = 0;
+  let interestCount = 0;
+  let exercisedCount = 0;
+  let totalUsdtInterestUsd = 0;
+  let sellHighCoinInterestUsd = 0;
+  const sellHighCoinInterestBySym = { BTC: 0, ETH: 0 };
+  let btcAcquired = 0;
+  let ethAcquired = 0;
+  let exercisedCostUsd = 0;
+  let exercisedMarketValueUsd = 0;
+  let exercisedDiscountPctSum = 0;
+  let exercisedDiscountPctCount = 0;
+  let totalSavedUsd = 0;
+  let weightedAprNum = 0;
+  let weightedAprDenom = 0;
+
+  const bySymbol = {
+    BTC: { settledCount: 0, interestCount: 0, exercisedCount: 0, interestUsd: 0, winRatePct: null },
+    ETH: { settledCount: 0, interestCount: 0, exercisedCount: 0, interestUsd: 0, winRatePct: null },
+  };
+  const byTranche = {
+    near: { count: 0, interestCount: 0, exercisedCount: 0, winRatePct: null, interestUsd: 0 },
+    deep: { count: 0, interestCount: 0, exercisedCount: 0, winRatePct: null, interestUsd: 0 },
+    other: { count: 0, interestCount: 0, exercisedCount: 0, winRatePct: null, interestUsd: 0 },
+  };
+
+  for (const r of safeRecords) {
+    if (r.outcome === 'open') {
+      openCount += 1;
+      continue;
+    }
+    if (r.outcome !== 'interest' && r.outcome !== 'exercised') continue;
+
+    settledCount += 1;
+    const sym = r.symbol === 'ETH' ? 'ETH' : 'BTC';
+    const isSellHigh = String(r.side || '').trim().toLowerCase() === 'sell_high';
+    const liveSpot = Number(prices?.[sym]?.price) || Number(fallbackPrices?.[sym]) || 0;
+    const principal = Math.max(0, Number(r.principalUsd) || 0);
+    const tenor = Number(r.tenorDays) > 0 ? Number(r.tenorDays) : TENOR_DAYS;
+    const coinIntQty = Math.max(0, Number(r.earnedCoinQty) || 0);
+    const usdtInt = Math.max(0, Number(r.earnedInterestUsd) || 0);
+    const effIntUsd = isSellHigh && coinIntQty > 0 ? coinIntQty * (liveSpot || Number(r.targetPrice) || 0) : usdtInt;
+
+    if (isSellHigh && coinIntQty > 0) {
+      sellHighCoinInterestBySym[sym] += coinIntQty;
+      sellHighCoinInterestUsd += effIntUsd;
+    }
+    totalUsdtInterestUsd += effIntUsd;
+
+    if (principal > 0) {
+      const explicitApr = Number(r.aprPct);
+      const realizedApr =
+        Number.isFinite(explicitApr) && explicitApr > 0
+          ? explicitApr
+          : effIntUsd > 0
+          ? (effIntUsd / principal) * (DAYS_PER_YEAR / tenor) * 100
+          : 0;
+      if (realizedApr > 0) {
+        weightedAprNum += principal * realizedApr;
+        weightedAprDenom += principal;
+      }
+    }
+
+    const trancheKey = classifyPerfTranche(r);
+    byTranche[trancheKey].count += 1;
+    byTranche[trancheKey].interestUsd += effIntUsd;
+    bySymbol[sym].settledCount += 1;
+    bySymbol[sym].interestUsd += effIntUsd;
+
+    if (r.outcome === 'interest') {
+      interestCount += 1;
+      bySymbol[sym].interestCount += 1;
+      byTranche[trancheKey].interestCount += 1;
+    } else {
+      exercisedCount += 1;
+      bySymbol[sym].exercisedCount += 1;
+      byTranche[trancheKey].exercisedCount += 1;
+
+      if (!isSellHigh) {
+        const qty = Math.max(0, Number(r.acquiredQty) || 0);
+        if (sym === 'BTC') btcAcquired += qty;
+        else ethAcquired += qty;
+        exercisedCostUsd += principal;
+        exercisedMarketValueUsd += qty * (liveSpot || Number(r.targetPrice) || 0);
+
+        const refSpot = Number(r.spotAtEntry) || liveSpot || 0;
+        const effEntry = Number(r.effectiveEntryPrice) > 0 ? Number(r.effectiveEntryPrice) : Number(r.targetPrice) || 0;
+        if (refSpot > 0 && effEntry > 0 && qty > 0) {
+          const pctSaved = ((refSpot - effEntry) / refSpot) * 100;
+          exercisedDiscountPctSum += pctSaved;
+          exercisedDiscountPctCount += 1;
+          totalSavedUsd += (refSpot - effEntry) * qty;
+        }
+      }
+    }
+  }
+
+  for (const sym of ['BTC', 'ETH']) {
+    const s = bySymbol[sym];
+    s.interestUsd = round2(s.interestUsd);
+    s.winRatePct = s.settledCount > 0 ? Number(((s.interestCount / s.settledCount) * 100).toFixed(1)) : null;
+  }
+  for (const k of ['near', 'deep', 'other']) {
+    const t = byTranche[k];
+    t.interestUsd = round2(t.interestUsd);
+    t.winRatePct = t.count > 0 ? Number(((t.interestCount / t.count) * 100).toFixed(1)) : null;
+  }
+
+  const interestWinRatePct =
+    settledCount > 0 ? Number(((interestCount / settledCount) * 100).toFixed(1)) : null;
+  const weightedRealizedApr =
+    weightedAprDenom > 0 ? Number((weightedAprNum / weightedAprDenom).toFixed(1)) : null;
+  const aprAlphaMultiple =
+    weightedRealizedApr !== null && BINANCE_FLEX_APR > 0
+      ? Number((weightedRealizedApr / BINANCE_FLEX_APR).toFixed(1))
+      : null;
+  const exercisedUnrealizedUsd = round2(exercisedMarketValueUsd - exercisedCostUsd);
+  const avgDiscountSavedPct =
+    exercisedDiscountPctCount > 0
+      ? Number((exercisedDiscountPctSum / exercisedDiscountPctCount).toFixed(2))
+      : null;
+
+  return {
+    totalCount: safeRecords.length,
+    openCount,
+    settledCount,
+    interestCount,
+    exercisedCount,
+    interestWinRatePct,
+    totalUsdtInterestUsd: round2(totalUsdtInterestUsd),
+    sellHighCoinInterestUsd: round2(sellHighCoinInterestUsd),
+    sellHighCoinInterestBySym,
+    weightedRealizedApr,
+    flexBenchmarkApr: BINANCE_FLEX_APR,
+    aprAlphaMultiple,
+    btcAcquired,
+    ethAcquired,
+    exercisedUnrealizedUsd,
+    exercisedSavings: {
+      count: exercisedDiscountPctCount,
+      avgDiscountSavedPct,
+      totalSavedUsd: round2(totalSavedUsd),
+    },
+    bySymbol,
+    byTranche,
+  };
+}

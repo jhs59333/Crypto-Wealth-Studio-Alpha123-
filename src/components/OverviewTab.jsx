@@ -44,7 +44,17 @@ import {
   getOpenDualInvestSummary,
   readDualInvestState,
 } from '../utils/dualInvestEngine';
-import { buildDailyAutopilotActions, computeDailyRitualProgress } from '../utils/autopilotEngine';
+import { buildDailyAutopilotActions, computeDailyRitualProgress, evaluateMacroCalendarStaleness } from '../utils/autopilotEngine';
+import { computeDailyDualDecision } from '../utils/dualInvestEngine';
+import {
+  WEALTH_LOOP_UPDATED_EVENT,
+  computeRunwayMetrics,
+  evaluateCrashLetterTrigger,
+  evaluateZeroAudit,
+  normalizeWealthLoopPrefs,
+  readWealthLoopPrefs,
+  saveWealthLoopPrefs,
+} from '../utils/wealthLoopCore';
 import { computeDualMarketSignals } from '../utils/taMetrics';
 import { readDualTwapCache } from '../utils/dualTwap';
 import { ALPHA_UPDATED_EVENT, readAlphaAccounts } from '../utils/alphaStore';
@@ -53,6 +63,7 @@ import DualInvestCountdownBadge from './DualInvestCountdownBadge';
 const DualInvestmentPanel = lazyWithChunkRetry(() => import('./DualInvestmentPanel'));
 import DailyAutopilotBar from './DailyAutopilotBar';
 import DeepWaterOrdersCards from './DeepWaterOrdersCards';
+import WealthLoopDrawer from './WealthLoopDrawer';
 import {
   ConfirmDialog,
   IntradayRangeBar,
@@ -129,6 +140,8 @@ export default function OverviewTab({
   const [alphaAccountsSnap, setAlphaAccountsSnap] = useState(readAlphaAccounts);
   const [dualTwapSnap, setDualTwapSnap] = useState(readDualTwapCache);
   const [dualKlinesCoinsSnap, setDualKlinesCoinsSnap] = useState(readCachedDualKlinesCoins);
+  const [wealthLoopPrefs, setWealthLoopPrefs] = useState(readWealthLoopPrefs);
+  const [wealthLoopOpen, setWealthLoopOpen] = useState(false);
 
   const portfolioMountedRef = useRef(false);
   const skipNextPortfolioSaveRef = useRef(false);
@@ -198,12 +211,20 @@ export default function OverviewTab({
         skipNextPortfolioSaveRef.current = true;
         setPortfolio(normalizePortfolioState(d.cws_v17_portfolio_state));
       }
+      if (d.cws_v17_wealth_loop_prefs && typeof d.cws_v17_wealth_loop_prefs === 'object') {
+        setWealthLoopPrefs(normalizeWealthLoopPrefs(d.cws_v17_wealth_loop_prefs));
+      }
       const nextDual = readDualInvestState();
       setDualStateSnapshot(nextDual);
       setDualOpenSummary(getOpenDualInvestSummary(nextDual.records));
       setAlphaAccountsSnap(readAlphaAccounts());
       setDualTwapSnap(readDualTwapCache());
       setDualKlinesCoinsSnap(readCachedDualKlinesCoins());
+    };
+    const onWealthLoopUpdated = (evt) => {
+      if (evt?.detail && typeof evt.detail === 'object') {
+        setWealthLoopPrefs(normalizeWealthLoopPrefs(evt.detail));
+      }
     };
     const onDualUpdated = (evt) => {
       const nextDual = evt?.detail?.state || readDualInvestState();
@@ -226,6 +247,7 @@ export default function OverviewTab({
     window.addEventListener(CLOUD_APPLIED_EVENT, onCloudApplied);
     window.addEventListener(DUAL_INVEST_UPDATED_EVENT, onDualUpdated);
     window.addEventListener(ALPHA_UPDATED_EVENT, onAlphaUpdated);
+    window.addEventListener(WEALTH_LOOP_UPDATED_EVENT, onWealthLoopUpdated);
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', onVisibilityChange);
     }
@@ -234,6 +256,7 @@ export default function OverviewTab({
       window.removeEventListener(CLOUD_APPLIED_EVENT, onCloudApplied);
       window.removeEventListener(DUAL_INVEST_UPDATED_EVENT, onDualUpdated);
       window.removeEventListener(ALPHA_UPDATED_EVENT, onAlphaUpdated);
+      window.removeEventListener(WEALTH_LOOP_UPDATED_EVENT, onWealthLoopUpdated);
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', onVisibilityChange);
       }
@@ -595,6 +618,62 @@ export default function OverviewTab({
     [portfolio, dualStateSnapshot, prices, radarEvents, alphaAccountsSnap]
   );
 
+  const handleUpdateWealthLoopPrefs = (nextPrefs) => {
+    const saved = saveWealthLoopPrefs(nextPrefs);
+    setWealthLoopPrefs(saved);
+    if (!isApplyingRemote()) {
+      notifyLocalDataChanged();
+    }
+  };
+
+  const runwayMetrics = useMemo(
+    () => computeRunwayMetrics(wealthLoopPrefs),
+    [wealthLoopPrefs]
+  );
+
+  const wealthLoopDualDecision = useMemo(() => {
+    const cachedSignals = dualKlinesCoinsSnap
+      ? {
+          BTC: computeDualMarketSignals(dualKlinesCoinsSnap.BTC || {}, prices?.BTC || {}, 'BTC'),
+          ETH: computeDualMarketSignals(dualKlinesCoinsSnap.ETH || {}, prices?.ETH || {}, 'ETH'),
+        }
+      : {};
+    try {
+      return computeDailyDualDecision({
+        portfolio,
+        prices,
+        radarEvents,
+        openRecords: (dualStateSnapshot?.records || []).filter((r) => r && r.outcome === 'open'),
+        allRecords: dualStateSnapshot?.records || [],
+        marketSignals: cachedSignals,
+        nowMs: Date.now(),
+      });
+    } catch {
+      return null;
+    }
+  }, [portfolio, prices, radarEvents, dualStateSnapshot, dualKlinesCoinsSnap]);
+
+  const wealthLoopStaleness = useMemo(
+    () => evaluateMacroCalendarStaleness(radarEvents, Date.now(), 14),
+    [radarEvents]
+  );
+
+  const zeroAudit = useMemo(
+    () =>
+      evaluateZeroAudit({
+        portfolio,
+        decision: wealthLoopDualDecision,
+        staleness: wealthLoopStaleness,
+        runway: runwayMetrics,
+      }),
+    [portfolio, wealthLoopDualDecision, wealthLoopStaleness, runwayMetrics]
+  );
+
+  const crashState = useMemo(
+    () => evaluateCrashLetterTrigger({ prices, decision: wealthLoopDualDecision }),
+    [prices, wealthLoopDualDecision]
+  );
+
   const handleExecuteAutopilotAction = (action) => {
     if (!action) return;
     if (action.kind === 'dca_pending') {
@@ -918,6 +997,8 @@ export default function OverviewTab({
           <DailyAutopilotBar
             actions={autopilotActions}
             ritualProgress={ritualProgress}
+            zeroAudit={zeroAudit}
+            onOpenWealthLoop={() => setWealthLoopOpen(true)}
             onExecuteAction={handleExecuteAutopilotAction}
           />
 
@@ -2042,6 +2123,18 @@ export default function OverviewTab({
           setConfirmDialog(null);
           fn?.();
         }}
+      />
+
+      <WealthLoopDrawer
+        open={wealthLoopOpen}
+        onClose={() => setWealthLoopOpen(false)}
+        zeroAudit={zeroAudit}
+        runway={runwayMetrics}
+        prefs={wealthLoopPrefs}
+        onUpdatePrefs={handleUpdateWealthLoopPrefs}
+        crashState={crashState}
+        privacyMode={privacyMode}
+        currencyPrefs={currencyPrefs}
       />
     </div>
   );

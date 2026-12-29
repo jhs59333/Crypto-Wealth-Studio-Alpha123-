@@ -10,6 +10,8 @@ import {
   Gift,
   Layers,
   Scale,
+  ShieldAlert,
+  ShieldCheck,
   Target,
   X,
   Zap,
@@ -69,6 +71,8 @@ function writeDismissedIds(next) {
 function DailyAutopilotBar({
   actions = [],
   ritualProgress = null,
+  zeroAudit = null,
+  onOpenWealthLoop = null,
   onExecuteAction,
 }) {
   const [expanded, setExpanded] = useState(() => actions.some((a) => a.severity === 'high'));
@@ -99,39 +103,69 @@ function DailyAutopilotBar({
     }
   };
 
+  const renderZeroAuditPill = () => {
+    if (!zeroAudit) return null;
+    const isP0 = zeroAudit.status === 'P0_ALERT';
+    const warnCount = Array.isArray(zeroAudit.warnings) ? zeroAudit.warnings.length : 0;
+    const cls = isP0 ? 'cws-badge-neg' : warnCount > 0 ? 'cws-badge-warn' : 'cws-badge-pos';
+    const Icon = isP0 ? ShieldAlert : ShieldCheck;
+    const label = isP0
+      ? 'P0 紅線警報'
+      : warnCount > 0
+      ? `Zero Audit (${warnCount})`
+      : 'Zero Audit ✅';
+    return (
+      <button
+        type="button"
+        onClick={() => onOpenWealthLoop?.()}
+        className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold transition hover:opacity-85 ${cls}`}
+        title="開啟 Wealth Operating Loop · Zero Audit 防歸零手冊"
+      >
+        <Icon className="w-3 h-3 shrink-0" />
+        <span>{label}</span>
+      </button>
+    );
+  };
+
   const renderRitualBadges = () => {
-    if (!ritualProgress || !Array.isArray(ritualProgress.items) || ritualProgress.items.length === 0) {
+    const hasRitual =
+      ritualProgress && Array.isArray(ritualProgress.items) && ritualProgress.items.length > 0;
+    if (!hasRitual && !zeroAudit) {
       return null;
     }
     return (
       <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-        <span
-          className={`px-2 py-0.5 rounded-full font-num font-bold ${
-            ritualProgress.allDone ? 'cws-badge-pos' : 'cws-badge-info'
-          }`}
-        >
-          今日閉環 {ritualProgress.completedCount}/{ritualProgress.totalCount}
-        </span>
-        {ritualProgress.items.map((step) =>
-          step.done ? (
-            <span
-              key={step.id}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-semibold cws-badge-pos"
-            >
-              ✓ {step.label}
-            </span>
-          ) : (
-            <button
-              key={step.id}
-              type="button"
-              onClick={() => handleActionClick({ kind: step.actionKind, section: 'overview' })}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-semibold cws-elevated hover:opacity-85 transition"
-              style={{ color: 'var(--text-secondary)' }}
-            >
-              ○ {step.label}
-            </button>
-          )
+        {renderZeroAuditPill()}
+        {hasRitual && (
+          <span
+            className={`px-2 py-0.5 rounded-full font-num font-bold ${
+              ritualProgress.allDone ? 'cws-badge-pos' : 'cws-badge-info'
+            }`}
+          >
+            今日閉環 {ritualProgress.completedCount}/{ritualProgress.totalCount}
+          </span>
         )}
+        {hasRitual &&
+          ritualProgress.items.map((step) =>
+            step.done ? (
+              <span
+                key={step.id}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-semibold cws-badge-pos"
+              >
+                ✓ {step.label}
+              </span>
+            ) : (
+              <button
+                key={step.id}
+                type="button"
+                onClick={() => handleActionClick({ kind: step.actionKind, section: 'overview' })}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-semibold cws-elevated hover:opacity-85 transition"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                ○ {step.label}
+              </button>
+            )
+          )}
       </div>
     );
   };

@@ -926,3 +926,113 @@ test('12. TradingView Bull Market Support Band (20W SMA + 21W EMA) & daily align
   assert.equal(mapped1w[29].sma20W, bmsbBelow.latestSma20W);
   assert.equal(mapped1w[29].ema21W, bmsbBelow.latestEma21W);
 });
+
+test('13. summarizeDualPerformance & DualPerformanceCard SSR privacy masking', async () => {
+  const { summarizeDualPerformance } = await import('../src/utils/dualInvestEngine.js');
+  const empty = summarizeDualPerformance([]);
+  assert.equal(empty.settledCount, 0);
+  assert.equal(empty.interestWinRatePct, null);
+  assert.equal(empty.weightedRealizedApr, null);
+
+  const records = [
+    {
+      id: 'r1',
+      symbol: 'BTC',
+      side: 'buy_low',
+      trancheRole: 'near_income',
+      outcome: 'interest',
+      principalUsd: 200,
+      targetPrice: 46000,
+      aprPct: 120,
+      tenorDays: 1,
+      earnedInterestUsd: 0.66,
+    },
+    {
+      id: 'r2',
+      symbol: 'ETH',
+      side: 'buy_low',
+      trancheRole: 'deep_defense',
+      outcome: 'exercised',
+      principalUsd: 300,
+      targetPrice: 1400,
+      spotAtEntry: 1500,
+      effectiveEntryPrice: 1395,
+      acquiredQty: 0.215,
+      aprPct: 150,
+      tenorDays: 1,
+      earnedInterestUsd: 1.23,
+    },
+    {
+      id: 'r3',
+      symbol: 'BTC',
+      side: 'buy_low',
+      trancheRole: 'single',
+      outcome: 'open',
+      principalUsd: 100,
+      targetPrice: 45000,
+      aprPct: 100,
+      tenorDays: 1,
+      earnedInterestUsd: 0.27,
+    },
+  ];
+  const perf = summarizeDualPerformance(
+    records,
+    { BTC: { price: 48600 }, ETH: { price: 1548 } },
+    { BTC: 48600, ETH: 1548 }
+  );
+  assert.equal(perf.openCount, 1);
+  assert.equal(perf.settledCount, 2);
+  assert.equal(perf.interestCount, 1);
+  assert.equal(perf.exercisedCount, 1);
+  assert.equal(perf.interestWinRatePct, 50);
+  assert.equal(perf.weightedRealizedApr, 138); // (200*120 + 300*150)/500 = 138
+  assert.equal(perf.totalUsdtInterestUsd, 1.89);
+  assert.equal(perf.bySymbol.BTC.winRatePct, 100);
+  assert.equal(perf.bySymbol.ETH.winRatePct, 0);
+  assert.equal(perf.byTranche.near.count, 1);
+  assert.equal(perf.byTranche.deep.count, 1);
+  assert.ok(perf.exercisedSavings.avgDiscountSavedPct > 0);
+  assert.ok(perf.exercisedSavings.totalSavedUsd > 0);
+
+  const { createServer } = await import('vite');
+  const React = (await import('react')).default;
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const vite = await createServer({
+    server: { middlewareMode: true },
+    appType: 'custom',
+    logLevel: 'silent',
+  });
+  try {
+    const mod = await vite.ssrLoadModule('/src/components/DualPerformanceCard.jsx');
+    const DualPerformanceCard = mod.default;
+    const ledgerStats = {
+      settledCount: 2,
+      openCount: 1,
+      interestWinRatePct: 50,
+      totalUsdtInterest: 1.89,
+      sellHighCoinInterestUsd: 0,
+      sellHighCoinInterestBySym: { BTC: 0, ETH: 0 },
+      btcAcquired: 0,
+      ethAcquired: 0.215,
+      exercisedCount: 1,
+      exercisedUnrealizedUsd: 32.82,
+      diagnosis: '策略健檢：正收益 +34.71 U',
+    };
+    const fmtMoney = (v) => `$${Number(v).toFixed(2)}`;
+    const normalHtml = renderToStaticMarkup(
+      React.createElement(DualPerformanceCard, { ledgerStats, perfStats: perf, privacyMode: false, fmtMoney })
+    );
+    assert.ok(normalHtml.includes('138%'));
+    assert.ok(normalHtml.includes('近防 40%'));
+    assert.ok(normalHtml.includes('深防 60%'));
+
+    const privHtml = renderToStaticMarkup(
+      React.createElement(DualPerformanceCard, { ledgerStats, perfStats: perf, privacyMode: true, fmtMoney: () => '•••••' })
+    );
+    assert.ok(privHtml.includes('•••••'));
+    assert.equal(privHtml.includes('138%'), false);
+    assert.equal(privHtml.includes('正收益 +34.71'), false);
+  } finally {
+    await vite.close();
+  }
+});

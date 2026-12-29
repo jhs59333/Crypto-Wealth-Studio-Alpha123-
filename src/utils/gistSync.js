@@ -1,4 +1,9 @@
 import { normalizeDualInvestState } from './dualInvestEngine.js';
+import {
+  WEALTH_LOOP_STORAGE_KEY,
+  mergeFrictionLogs,
+  normalizeWealthLoopPrefs,
+} from './wealthLoopCore.js';
 
 export const GIST_CONFIG_KEY = 'cws_v17_gist_config';
 export const LOCAL_UPDATED_AT_KEY = 'cws_v17_local_updated_at';
@@ -128,6 +133,11 @@ export function collectLocalSyncPayload() {
             typeof rawAlphaAnn.lastCheckedAt === 'string' ? rawAlphaAnn.lastCheckedAt : '',
         }
       : null;
+  const rawWealthLoopPrefs = safeParseJson(safeGet(WEALTH_LOOP_STORAGE_KEY), null);
+  const wealthLoopPrefs =
+    rawWealthLoopPrefs && typeof rawWealthLoopPrefs === 'object' && !Array.isArray(rawWealthLoopPrefs)
+      ? normalizeWealthLoopPrefs(rawWealthLoopPrefs)
+      : null;
 
   const updatedAt = getLocalUpdatedAt() || new Date().toISOString();
   return {
@@ -145,6 +155,7 @@ export function collectLocalSyncPayload() {
       cws_v17_currency_prefs: currencyPrefs,
       cws_v17_dual_invest: dualInvest,
       cws_v17_alpha_announcements: alphaAnnSync,
+      cws_v17_wealth_loop_prefs: wealthLoopPrefs,
     },
   };
 }
@@ -194,7 +205,23 @@ export function applyCloudSyncData(cloudPayload) {
     if (d.cws_v17_dual_invest && typeof d.cws_v17_dual_invest === 'object' && !Array.isArray(d.cws_v17_dual_invest)) {
       const migratedDual = normalizeDualInvestState(d.cws_v17_dual_invest);
       safeSet('cws_v17_dual_invest', JSON.stringify(migratedDual));
-      emittedDetail = { ...d, cws_v17_dual_invest: migratedDual };
+      emittedDetail = { ...emittedDetail, cws_v17_dual_invest: migratedDual };
+    }
+    if (
+      d.cws_v17_wealth_loop_prefs &&
+      typeof d.cws_v17_wealth_loop_prefs === 'object' &&
+      !Array.isArray(d.cws_v17_wealth_loop_prefs)
+    ) {
+      const existingPrefs = normalizeWealthLoopPrefs(
+        safeParseJson(safeGet(WEALTH_LOOP_STORAGE_KEY), null)
+      );
+      const remotePrefs = normalizeWealthLoopPrefs(d.cws_v17_wealth_loop_prefs);
+      const mergedPrefs = normalizeWealthLoopPrefs({
+        ...remotePrefs,
+        frictionLogs: mergeFrictionLogs(existingPrefs.frictionLogs, remotePrefs.frictionLogs),
+      });
+      safeSet(WEALTH_LOOP_STORAGE_KEY, JSON.stringify(mergedPrefs));
+      emittedDetail = { ...emittedDetail, cws_v17_wealth_loop_prefs: mergedPrefs };
     }
     if (
       d.cws_v17_alpha_announcements &&
