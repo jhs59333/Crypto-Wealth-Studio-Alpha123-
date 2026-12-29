@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-28T01:05:00.000Z",
+  "updatedAt": "2026-12-29T01:05:00.000Z",
   "inlineDates": [
     "2026-11-29",
     "2026-11-28",
@@ -10,6 +10,11 @@
     "2026-11"
   ],
   "dates": [
+    {
+      "date": "2026-12-29",
+      "month": "2026-12",
+      "headline": "Mt. Gox 轉移 34,358 BTC ($1.66B) 疊加美軍空襲古巴與對中 AI 晶片管制生效，BTC 急殺破 $48K 爆倉 $319.5M 後穩於 $48.6K；US 10Y 連 5 日鎖 5.04%、12/28 BTC ETF 僅 +$2.1M、恐懼指數續停 13"
+    },
     {
       "date": "2026-12-28",
       "month": "2026-12",
@@ -377,6 +382,17 @@
       "doveConf": 59,
       "hawkConf": 82,
       "neutralConf": 94,
+      "hawkDims": 3,
+      "doveDims": 0,
+      "neutralDims": 3
+    },
+    {
+      "date": "2026-12-29",
+      "month": "2026-12",
+      "headline": "Mt. Gox 轉移 34,358 BTC ($1.66B) 疊加美軍空襲古巴與對中 AI 晶片管制生效，BTC 急殺破 $48K 爆倉 $319.5M 後穩於 $48.6K；US 10Y 連 5 日鎖 5.04%、12/28 BTC ETF 僅 +$2.1M、恐懼指數續停 13",
+      "doveConf": 56,
+      "hawkConf": 84,
+      "neutralConf": 95,
       "hawkDims": 3,
       "doveDims": 0,
       "neutralDims": 3
