@@ -617,6 +617,22 @@ export function mergeSyncPayloads(localPayload, cloudPayload) {
     };
   }
 
+  // 5. Merge Wealth Operating Loop prefs (union frictionLogs by id)
+  const localLoop = localPayload?.data?.cws_v17_wealth_loop_prefs;
+  const cloudLoop = cloudPayload?.data?.cws_v17_wealth_loop_prefs;
+  const hasLocalLoop = localLoop && typeof localLoop === 'object' && !Array.isArray(localLoop);
+  const hasCloudLoop = cloudLoop && typeof cloudLoop === 'object' && !Array.isArray(cloudLoop);
+  if (hasLocalLoop || hasCloudLoop) {
+    const normLocal = hasLocalLoop ? normalizeWealthLoopPrefs(localLoop) : null;
+    const normCloud = hasCloudLoop ? normalizeWealthLoopPrefs(cloudLoop) : null;
+    const priLoop = preferLocal ? (normLocal || normCloud) : (normCloud || normLocal);
+    const secLoop = preferLocal ? (normCloud || normLocal) : (normLocal || normCloud);
+    mergedData.cws_v17_wealth_loop_prefs = normalizeWealthLoopPrefs({
+      ...priLoop,
+      frictionLogs: mergeFrictionLogs(secLoop.frictionLogs, priLoop.frictionLogs),
+    });
+  }
+
   return {
     schemaVersion: primary?.schemaVersion || 'cws_v17_sync_1',
     updatedAt: new Date(Math.max(localMs, cloudMs, Date.now())).toISOString(),
@@ -692,6 +708,21 @@ function normalizeSyncDataForCompare(data) {
         }
       : null;
 
+  const loopRaw =
+    d.cws_v17_wealth_loop_prefs &&
+    typeof d.cws_v17_wealth_loop_prefs === 'object' &&
+    !Array.isArray(d.cws_v17_wealth_loop_prefs)
+      ? normalizeWealthLoopPrefs(d.cws_v17_wealth_loop_prefs)
+      : null;
+  const wealthLoopPrefs = loopRaw
+    ? {
+        ...loopRaw,
+        frictionLogs: [...(loopRaw.frictionLogs || [])].sort((a, b) =>
+          String(a?.id || '').localeCompare(String(b?.id || ''))
+        ),
+      }
+    : null;
+
   return stableSortKeys({
     cws_v17_alpha_accounts: accounts,
     cws_v17_alpha_active_account: d.cws_v17_alpha_active_account || 'acc-main',
@@ -707,6 +738,7 @@ function normalizeSyncDataForCompare(data) {
     cws_v17_currency_prefs: d.cws_v17_currency_prefs || null,
     cws_v17_dual_invest: dualInvest,
     cws_v17_alpha_announcements: annRaw,
+    cws_v17_wealth_loop_prefs: wealthLoopPrefs,
   });
 }
 
@@ -737,6 +769,7 @@ export async function smartSyncWithGist(token, gistId) {
       (localPayload.data.cws_v17_portfolio_state ||
         localPayload.data.cws_v17_alert_config ||
         localPayload.data.cws_v17_currency_prefs ||
+        localPayload.data.cws_v17_wealth_loop_prefs ||
         (localPayload.data.cws_v17_dual_invest?.records || []).length > 0)
   );
 

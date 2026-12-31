@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -43,6 +43,12 @@ export default function WealthLoopDrawer({
   const [showDecisionCards, setShowDecisionCards] = useState(true);
 
   const safePrefs = useMemo(() => normalizeWealthLoopPrefs(prefs), [prefs]);
+  const [targetMonthsDraft, setTargetMonthsDraft] = useState(String(safePrefs.enoughTargetMonths));
+
+  useEffect(() => {
+    setTargetMonthsDraft(String(safePrefs.enoughTargetMonths));
+  }, [safePrefs.enoughTargetMonths]);
+
   const isAlert = zeroAudit?.status === 'P0_ALERT';
   const warningCount = Array.isArray(zeroAudit?.warnings) ? zeroAudit.warnings.length : 0;
 
@@ -98,7 +104,7 @@ export default function WealthLoopDrawer({
       ? 'cws-badge-neutral'
       : runway.status === 'danger'
       ? 'cws-badge-neg'
-      : runway.status === 'cws-badge-warn' || runway.status === 'caution'
+      : runway.status === 'caution'
       ? 'cws-badge-warn'
       : 'cws-badge-pos';
 
@@ -191,9 +197,14 @@ export default function WealthLoopDrawer({
         {Array.isArray(zeroAudit?.warnings) && zeroAudit.warnings.length > 0 && (
           <div className="cws-badge-warn rounded-xl px-3 py-2 text-xs space-y-1">
             <div className="font-bold">風控提醒</div>
-            {zeroAudit.warnings.map((w, i) => (
-              <div key={i}>• {privacyMode ? '請關閉隱私模式檢視詳細數值提醒' : w}</div>
-            ))}
+            {zeroAudit.warnings.map((w, i) => {
+              const isSensitiveWarning = /生活跑道/.test(String(w));
+              return (
+                <div key={i}>
+                  • {privacyMode && isSensitiveWarning ? '交易所外生活跑道偏低（隱私模式已遮罩月數）' : w}
+                </div>
+              );
+            })}
           </div>
         )}
       </section>
@@ -292,8 +303,35 @@ export default function WealthLoopDrawer({
               min="1"
               max="120"
               step="1"
-              value={String(safePrefs.enoughTargetMonths)}
-              onChange={(e) => updateNumericField('enoughTargetMonths', e.target.value)}
+              value={targetMonthsDraft}
+              onChange={(e) => {
+                const raw = e.target.value;
+                setTargetMonthsDraft(raw);
+                if (raw === '' || !onUpdatePrefs) return;
+                const n = Number(raw);
+                if (Number.isFinite(n) && n >= 1) {
+                  onUpdatePrefs(
+                    normalizeWealthLoopPrefs({
+                      ...safePrefs,
+                      enoughTargetMonths: Math.min(120, Math.round(n)),
+                    })
+                  );
+                }
+              }}
+              onBlur={() => {
+                const n = Number(targetMonthsDraft);
+                if (!Number.isFinite(n) || n < 1) {
+                  setTargetMonthsDraft(String(safePrefs.enoughTargetMonths));
+                  return;
+                }
+                const clamped = Math.min(120, Math.round(n));
+                setTargetMonthsDraft(String(clamped));
+                if (onUpdatePrefs && clamped !== safePrefs.enoughTargetMonths) {
+                  onUpdatePrefs(
+                    normalizeWealthLoopPrefs({ ...safePrefs, enoughTargetMonths: clamped })
+                  );
+                }
+              }}
               className="w-full px-2.5 py-2 rounded-xl border font-num outline-none"
               style={{
                 backgroundColor: 'var(--bg-elevated)',
@@ -436,11 +474,11 @@ export default function WealthLoopDrawer({
                     <span>{log.dateKey}</span>
                   </div>
                   <div className="leading-snug" style={{ color: 'var(--text-primary)' }}>
-                    {log.text}
+                    {privacyMode ? '•••••（隱私模式已遮罩）' : log.text}
                   </div>
                   {log.proposal && (
                     <div className="text-[11px] leading-snug" style={{ color: 'var(--accent)' }}>
-                      提案：{log.proposal}
+                      提案：{privacyMode ? '•••••' : log.proposal}
                     </div>
                   )}
                 </div>

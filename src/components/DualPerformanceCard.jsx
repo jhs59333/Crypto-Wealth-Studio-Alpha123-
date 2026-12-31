@@ -95,7 +95,10 @@ export default function DualPerformanceCard({
             if (!s || s.settledCount === 0) return null;
             return (
               <span key={sym} className="cws-badge-neutral px-2.5 py-1 rounded-full font-num">
-                {sym}：{maskText(privacyMode, `${s.settledCount} 輪 · 勝率 ${s.winRatePct ?? 0}% · +$${s.interestUsd.toFixed(2)}`)}
+                {sym}：
+                {privacyMode
+                  ? '•••••'
+                  : `${s.settledCount} 輪 · 勝率 ${s.winRatePct ?? 0}% · +${fmtMoney(s.interestUsd, { decimals: 2 })}`}
               </span>
             );
           })}
@@ -110,8 +113,15 @@ export default function DualPerformanceCard({
             </>
           )}
           {hasSavings && (
-            <span className="cws-badge-pos px-2.5 py-1 rounded-full font-num">
-              接幣平均折讓：{maskText(privacyMode, `${perfStats.exercisedSavings.avgDiscountSavedPct >= 0 ? '+' : ''}${perfStats.exercisedSavings.avgDiscountSavedPct}%（${perfStats.exercisedSavings.totalSavedUsd >= 0 ? '省' : '溢價'} $${Math.abs(perfStats.exercisedSavings.totalSavedUsd).toFixed(2)}）`)}
+            <span
+              className={`${
+                perfStats.exercisedSavings.avgDiscountSavedPct >= 0 ? 'cws-badge-pos' : 'cws-badge-warn'
+              } px-2.5 py-1 rounded-full font-num`}
+            >
+              接幣平均折讓：
+              {privacyMode
+                ? '•••••'
+                : `${perfStats.exercisedSavings.avgDiscountSavedPct >= 0 ? '+' : ''}${perfStats.exercisedSavings.avgDiscountSavedPct}%（${perfStats.exercisedSavings.totalSavedUsd >= 0 ? '省' : '溢價'} ${fmtMoney(Math.abs(perfStats.exercisedSavings.totalSavedUsd), { decimals: 2 })}）`}
             </span>
           )}
         </div>

@@ -30,14 +30,12 @@ import {
 } from '../utils/gistSync';
 import {
   PORTFOLIO_UPDATED_EVENT,
-  computeCashflowAdjustedNetWorthStats,
   getDefaultExchangeForSymbol,
   readPortfolioState,
   recordCashFlow,
   recordRealSell,
   savePortfolioState,
 } from '../utils/portfolioStore';
-import { computeWolfyWave, estimateFallbackTipHeight } from '../utils/wolfyWaveEngine';
 import {
   ALPHA_UPDATED_EVENT,
   readAlphaAccounts,

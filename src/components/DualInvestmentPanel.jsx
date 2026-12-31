@@ -13,16 +13,11 @@ import {
   Clock,
   Coins,
   Copy,
-  Download,
-  Lock,
   PlusCircle,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
-  SlidersHorizontal,
   Sparkles,
-  Trash2,
-  TrendingUp,
   X,
   Zap,
 } from 'lucide-react';
@@ -85,7 +80,6 @@ import {
   summarizeDualPerformance,
   triggerDailyRolloverNotification,
 } from '../utils/dualInvestEngine';
-import { computeWolfyWave, estimateFallbackTipHeight } from '../utils/wolfyWaveEngine';
 import DualTrendRadar from './DualTrendRadar';
 import DualRecordsLedger from './DualRecordsLedger';
 import DualCoinStrategyCard from './DualCoinStrategyCard';
@@ -1227,6 +1221,7 @@ export default function DualInvestmentPanel({
           outcome: 'open',
           principalUsd: ticket.principalUsd,
           targetPrice: ticket.strikePrice,
+          ...(Number(rec?.spot) > 0 ? { spotAtEntry: Number(rec.spot) } : {}),
           aprPct: ticket.aprPct,
           earnedInterestUsd: ticket.estInterest1d,
           acquiredQty: ticket.acquiredQty,
@@ -1377,6 +1372,7 @@ export default function DualInvestmentPanel({
           outcome: 'open',
           principalUsd: ticket.principalUsd,
           targetPrice: ticket.strikePrice,
+          ...(Number(rec?.spot) > 0 ? { spotAtEntry: Number(rec.spot) } : {}),
           aprPct: ticket.aprPct,
           earnedInterestUsd: ticket.estInterestUsd,
           acquiredQty: ticket.coinQty,
@@ -1485,6 +1481,7 @@ export default function DualInvestmentPanel({
               outcome: 'open',
               principalUsd: round2(tr.principalUsd),
               targetPrice: tr.strikePrice,
+              ...(Number(rec?.spot) > 0 ? { spotAtEntry: Number(rec.spot) } : {}),
               aprPct: rec.suggestedAprPct,
               earnedInterestUsd: Number(estInterest1d.toFixed(6)),
               acquiredQty: Number(acqQty.toFixed(8)),
@@ -1697,6 +1694,7 @@ export default function DualInvestmentPanel({
         outcome: 'open',
         principalUsd: round2(d.principal),
         targetPrice: d.effTarget,
+        ...(Number(d?.spot) > 0 ? { spotAtEntry: Number(d.spot) } : {}),
         aprPct: d.apr,
         earnedInterestUsd: Number(d.estInterest1d.toFixed(6)),
         acquiredQty: Number(d.acquiredQty.toFixed(8)),

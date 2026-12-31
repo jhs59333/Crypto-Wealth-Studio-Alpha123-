@@ -2247,6 +2247,10 @@ export function normalizeDualInvestRecord(rec, isLegacySchema = false) {
   const settlementPrice =
     Number.isFinite(rawSettlementPrice) && rawSettlementPrice > 0 ? rawSettlementPrice : null;
 
+  const rawSpotAtEntry = Number(rec.spotAtEntry);
+  const spotAtEntry =
+    Number.isFinite(rawSpotAtEntry) && rawSpotAtEntry > 0 ? rawSpotAtEntry : null;
+
   const rawSide = String(rec.side || '').trim().toLowerCase();
   const side =
     rawSide === 'sell_high' ? 'sell_high' : rawSide === 'buy_low' ? 'buy_low' : '';
@@ -2278,6 +2282,7 @@ export function normalizeDualInvestRecord(rec, isLegacySchema = false) {
     principalUsd: round2(principalUsd),
     targetPrice,
     ...(settlementPrice !== null ? { settlementPrice } : {}),
+    ...(spotAtEntry !== null ? { spotAtEntry } : {}),
     aprPct,
     earnedInterestUsd,
     acquiredQty,
@@ -3082,12 +3087,6 @@ export function summarizeDualPerformance(records = [], prices = {}, fallbackPric
     const usdtInt = Math.max(0, Number(r.earnedInterestUsd) || 0);
     const effIntUsd = isSellHigh && coinIntQty > 0 ? coinIntQty * (liveSpot || Number(r.targetPrice) || 0) : usdtInt;
 
-    if (isSellHigh && coinIntQty > 0) {
-      sellHighCoinInterestBySym[sym] += coinIntQty;
-      sellHighCoinInterestUsd += effIntUsd;
-    }
-    totalUsdtInterestUsd += effIntUsd;
-
     if (principal > 0) {
       const explicitApr = Number(r.aprPct);
       const realizedApr =
@@ -3104,14 +3103,19 @@ export function summarizeDualPerformance(records = [], prices = {}, fallbackPric
 
     const trancheKey = classifyPerfTranche(r);
     byTranche[trancheKey].count += 1;
-    byTranche[trancheKey].interestUsd += effIntUsd;
     bySymbol[sym].settledCount += 1;
-    bySymbol[sym].interestUsd += effIntUsd;
 
     if (r.outcome === 'interest') {
       interestCount += 1;
       bySymbol[sym].interestCount += 1;
       byTranche[trancheKey].interestCount += 1;
+      if (isSellHigh && coinIntQty > 0) {
+        sellHighCoinInterestBySym[sym] += coinIntQty;
+        sellHighCoinInterestUsd += effIntUsd;
+      }
+      totalUsdtInterestUsd += effIntUsd;
+      byTranche[trancheKey].interestUsd += effIntUsd;
+      bySymbol[sym].interestUsd += effIntUsd;
     } else {
       exercisedCount += 1;
       bySymbol[sym].exercisedCount += 1;
@@ -3124,9 +3128,9 @@ export function summarizeDualPerformance(records = [], prices = {}, fallbackPric
         exercisedCostUsd += principal;
         exercisedMarketValueUsd += qty * (liveSpot || Number(r.targetPrice) || 0);
 
-        const refSpot = Number(r.spotAtEntry) || liveSpot || 0;
+        const refSpot = Number(r.spotAtEntry);
         const effEntry = Number(r.effectiveEntryPrice) > 0 ? Number(r.effectiveEntryPrice) : Number(r.targetPrice) || 0;
-        if (refSpot > 0 && effEntry > 0 && qty > 0) {
+        if (Number.isFinite(refSpot) && refSpot > 0 && effEntry > 0 && qty > 0) {
           const pctSaved = ((refSpot - effEntry) / refSpot) * 100;
           exercisedDiscountPctSum += pctSaved;
           exercisedDiscountPctCount += 1;

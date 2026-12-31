@@ -928,11 +928,33 @@ test('12. TradingView Bull Market Support Band (20W SMA + 21W EMA) & daily align
 });
 
 test('13. summarizeDualPerformance & DualPerformanceCard SSR privacy masking', async () => {
-  const { summarizeDualPerformance } = await import('../src/utils/dualInvestEngine.js');
+  const { normalizeDualInvestRecord, summarizeDualPerformance } = await import('../src/utils/dualInvestEngine.js');
   const empty = summarizeDualPerformance([]);
   assert.equal(empty.settledCount, 0);
   assert.equal(empty.interestWinRatePct, null);
   assert.equal(empty.weightedRealizedApr, null);
+
+  // normalizeDualInvestRecord preserves positive spotAtEntry and omits invalid values
+  const withSpot = normalizeDualInvestRecord({
+    id: 'norm-1',
+    symbol: 'ETH',
+    outcome: 'exercised',
+    principalUsd: 300,
+    targetPrice: 1400,
+    spotAtEntry: 1500,
+    aprPct: 150,
+  });
+  assert.equal(withSpot.spotAtEntry, 1500);
+  const withoutSpot = normalizeDualInvestRecord({
+    id: 'norm-2',
+    symbol: 'ETH',
+    outcome: 'exercised',
+    principalUsd: 300,
+    targetPrice: 1400,
+    spotAtEntry: 0,
+    aprPct: 150,
+  });
+  assert.equal(withoutSpot.spotAtEntry, undefined);
 
   const records = [
     {
@@ -963,6 +985,20 @@ test('13. summarizeDualPerformance & DualPerformanceCard SSR privacy masking', a
       earnedInterestUsd: 1.23,
     },
     {
+      id: 'r2-legacy-no-spot',
+      symbol: 'ETH',
+      side: 'buy_low',
+      trancheRole: 'deep_defense',
+      outcome: 'exercised',
+      principalUsd: 100,
+      targetPrice: 1400,
+      effectiveEntryPrice: 1395,
+      acquiredQty: 0.071,
+      aprPct: 150,
+      tenorDays: 1,
+      earnedInterestUsd: 0.41,
+    },
+    {
       id: 'r3',
       symbol: 'BTC',
       side: 'buy_low',
@@ -981,16 +1017,21 @@ test('13. summarizeDualPerformance & DualPerformanceCard SSR privacy masking', a
     { BTC: 48600, ETH: 1548 }
   );
   assert.equal(perf.openCount, 1);
-  assert.equal(perf.settledCount, 2);
+  assert.equal(perf.settledCount, 3);
   assert.equal(perf.interestCount, 1);
-  assert.equal(perf.exercisedCount, 1);
-  assert.equal(perf.interestWinRatePct, 50);
-  assert.equal(perf.weightedRealizedApr, 138); // (200*120 + 300*150)/500 = 138
-  assert.equal(perf.totalUsdtInterestUsd, 1.89);
+  assert.equal(perf.exercisedCount, 2);
+  assert.equal(perf.interestWinRatePct, 33.3);
+  assert.equal(perf.weightedRealizedApr, 140); // (200*120 + 400*150)/600 = 140
+  // Only outcome === 'interest' counts toward USDT interest (matches ledgerStats.totalUsdtInterest)
+  assert.equal(perf.totalUsdtInterestUsd, 0.66);
+  assert.equal(perf.bySymbol.BTC.interestUsd, 0.66);
+  assert.equal(perf.bySymbol.ETH.interestUsd, 0);
   assert.equal(perf.bySymbol.BTC.winRatePct, 100);
   assert.equal(perf.bySymbol.ETH.winRatePct, 0);
   assert.equal(perf.byTranche.near.count, 1);
-  assert.equal(perf.byTranche.deep.count, 1);
+  assert.equal(perf.byTranche.deep.count, 2);
+  // Only r2 (explicit spotAtEntry) counts toward exercisedSavings; legacy record without spotAtEntry is excluded
+  assert.equal(perf.exercisedSavings.count, 1);
   assert.ok(perf.exercisedSavings.avgDiscountSavedPct > 0);
   assert.ok(perf.exercisedSavings.totalSavedUsd > 0);
 
@@ -1006,32 +1047,44 @@ test('13. summarizeDualPerformance & DualPerformanceCard SSR privacy masking', a
     const mod = await vite.ssrLoadModule('/src/components/DualPerformanceCard.jsx');
     const DualPerformanceCard = mod.default;
     const ledgerStats = {
-      settledCount: 2,
+      settledCount: 3,
       openCount: 1,
-      interestWinRatePct: 50,
-      totalUsdtInterest: 1.89,
+      interestWinRatePct: 33.3,
+      totalUsdtInterest: 0.66,
       sellHighCoinInterestUsd: 0,
       sellHighCoinInterestBySym: { BTC: 0, ETH: 0 },
       btcAcquired: 0,
-      ethAcquired: 0.215,
-      exercisedCount: 1,
-      exercisedUnrealizedUsd: 32.82,
-      diagnosis: '策略健檢：正收益 +34.71 U',
+      ethAcquired: 0.286,
+      exercisedCount: 2,
+      exercisedUnrealizedUsd: 42.82,
+      diagnosis: '策略健檢：正收益 +43.48 U',
     };
-    const fmtMoney = (v) => `$${Number(v).toFixed(2)}`;
+    const fmtMoney = (v) => `NT$${(Number(v) * 32).toFixed(0)}`;
     const normalHtml = renderToStaticMarkup(
       React.createElement(DualPerformanceCard, { ledgerStats, perfStats: perf, privacyMode: false, fmtMoney })
     );
-    assert.ok(normalHtml.includes('138%'));
+    assert.ok(normalHtml.includes('140%'));
+    assert.ok(normalHtml.includes('NT$21'), 'bySymbol interest pill should use fmtMoney for TWD conversion');
     assert.ok(normalHtml.includes('近防 40%'));
     assert.ok(normalHtml.includes('深防 60%'));
+
+    // Negative savings (溢價) must use cws-badge-warn, not green cws-badge-pos
+    const negSavingsPerf = {
+      ...perf,
+      exercisedSavings: { count: 1, avgDiscountSavedPct: -1.5, totalSavedUsd: -12.34 },
+    };
+    const warnHtml = renderToStaticMarkup(
+      React.createElement(DualPerformanceCard, { ledgerStats, perfStats: negSavingsPerf, privacyMode: false, fmtMoney })
+    );
+    assert.ok(warnHtml.includes('cws-badge-warn px-2.5 py-1 rounded-full font-num'));
+    assert.ok(warnHtml.includes('溢價'));
 
     const privHtml = renderToStaticMarkup(
       React.createElement(DualPerformanceCard, { ledgerStats, perfStats: perf, privacyMode: true, fmtMoney: () => '•••••' })
     );
     assert.ok(privHtml.includes('•••••'));
-    assert.equal(privHtml.includes('138%'), false);
-    assert.equal(privHtml.includes('正收益 +34.71'), false);
+    assert.equal(privHtml.includes('140%'), false);
+    assert.equal(privHtml.includes('正收益 +43.48'), false);
   } finally {
     await vite.close();
   }

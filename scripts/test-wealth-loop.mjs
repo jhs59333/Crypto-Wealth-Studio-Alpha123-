@@ -305,12 +305,25 @@ test('8. Vite SSR WealthLoopDrawer renders cleanly and masks sensitive values in
       onClose: () => {},
       zeroAudit: evaluateCoreZeroAudit({
         portfolio: { binanceAvailableUsdt: 1399.06 },
-        decision: { isCurrentRoundMacroAlert: false, openCount: 0, regimeId: 'normal_precision' },
+        decision: { isCurrentRoundMacroAlert: false, currentRoundTier2Warning: true, openCount: 0, regimeId: 'normal_precision' },
         staleness: { isStale: false },
         runway: computeRunwayMetrics({ outsideLiquidCashUsd: 24000, monthlyExpenseUsd: 2000, enoughTargetMonths: 12 }),
       }),
       runway: computeRunwayMetrics({ outsideLiquidCashUsd: 24000, monthlyExpenseUsd: 2000, enoughTargetMonths: 12 }),
-      prefs: normalizeWealthLoopPrefs({ outsideLiquidCashUsd: 24000, monthlyExpenseUsd: 2000, enoughTargetMonths: 12 }),
+      prefs: normalizeWealthLoopPrefs({
+        outsideLiquidCashUsd: 24000,
+        monthlyExpenseUsd: 2000,
+        enoughTargetMonths: 12,
+        frictionLogs: [
+          {
+            id: 'fric-secret',
+            dateKey: '2026-12-29',
+            text: '想偷動 $5,000 加碼 ETH',
+            proposal: '鎖住 $5,000 乾粉',
+            createdAt: '2026-12-29T08:00:00Z',
+          },
+        ],
+      }),
       onUpdatePrefs: () => {},
       crashState: evaluateCrashLetterTrigger({ prices: { BTC: { price: 48600 }, ETH: { price: 1548 } } }),
       currencyPrefs: { currency: 'USD', usdTwdRate: 32.5, autoRate: true },
@@ -320,10 +333,14 @@ test('8. Vite SSR WealthLoopDrawer renders cleanly and masks sensitive values in
     assert.ok(normalHtml.includes('1,399.06'));
     assert.ok(normalHtml.includes('12 個月'));
     assert.ok(normalHtml.includes('Crash Letter'));
+    assert.ok(normalHtml.includes('雙幣處 15% 降載警戒模式'));
+    assert.ok(normalHtml.includes('想偷動 $5,000 加碼 ETH'));
 
     const privHtml = renderToStaticMarkup(React.createElement(WealthLoopDrawer, { ...baseProps, privacyMode: true }));
     assert.ok(privHtml.includes('•••••'));
     assert.equal(privHtml.includes('1,399.06'), false);
+    assert.equal(privHtml.includes('$5,000'), false, 'Friction log dollar amounts must be masked in privacyMode');
+    assert.ok(privHtml.includes('雙幣處 15% 降載警戒模式'), 'Non-monetary risk warning must remain visible in privacyMode');
     assert.equal(privHtml.includes('24000'), true); // inside input value attribute, type="password" masks visually
     assert.ok(privHtml.includes('type="password"'), 'Sensitive runway inputs must switch to type="password" in privacyMode');
   } finally {
@@ -337,4 +354,87 @@ test('9. RADAR_EVENTS includes full 2027 March-June Tier-1 macro schedule', asyn
   assert.ok(h1Events.length >= 15, `Expected >= 15 events in 2027-03..2027-06, got ${h1Events.length}`);
   const tier1Count = h1Events.filter((ev) => classifyMacroEventTier(ev) === 1).length;
   assert.ok(tier1Count >= 15, `Expected >= 15 Tier-1 events in 2027-03..2027-06, got ${tier1Count}`);
+});
+
+test('10. gistSync mergeSyncPayloads & smartSyncWithGist handle cws_v17_wealth_loop_prefs changes', async () => {
+  const { mergeSyncPayloads, smartSyncWithGist, LOCAL_UPDATED_AT_KEY, GIST_FILENAME } = await import(
+    '../src/utils/gistSync.js'
+  );
+  const localPayload = {
+    schemaVersion: 'cws_v17_sync_1',
+    updatedAt: '2026-12-30T06:00:00.000Z',
+    data: {
+      cws_v17_wealth_loop_prefs: {
+        schemaVersion: 1,
+        outsideLiquidCashUsd: 24000,
+        monthlyExpenseUsd: 2000,
+        enoughTargetMonths: 18,
+        frictionLogs: [
+          { id: 'f-local', dateKey: '2026-12-30', text: 'Local note', createdAt: '2026-12-30T06:00:00Z' },
+        ],
+      },
+    },
+  };
+  const cloudPayload = {
+    schemaVersion: 'cws_v17_sync_1',
+    updatedAt: '2026-12-30T05:00:00.000Z',
+    data: {
+      cws_v17_wealth_loop_prefs: {
+        schemaVersion: 1,
+        outsideLiquidCashUsd: 18000,
+        monthlyExpenseUsd: 2000,
+        enoughTargetMonths: 12,
+        frictionLogs: [
+          { id: 'f-cloud', dateKey: '2026-12-29', text: 'Cloud note', createdAt: '2026-12-29T05:00:00Z' },
+        ],
+      },
+    },
+  };
+  const merged = mergeSyncPayloads(localPayload, cloudPayload);
+  assert.equal(merged.data.cws_v17_wealth_loop_prefs.outsideLiquidCashUsd, 24000);
+  assert.equal(merged.data.cws_v17_wealth_loop_prefs.enoughTargetMonths, 18);
+  assert.deepEqual(
+    merged.data.cws_v17_wealth_loop_prefs.frictionLogs.map((l) => l.id),
+    ['f-local', 'f-cloud']
+  );
+
+  // Mock localStorage + fetch to verify Runway-only edit triggers PATCH instead of skipping as up-to-date
+  const store = new Map([
+    [LOCAL_UPDATED_AT_KEY, '2026-12-30T06:00:00.000Z'],
+    ['cws_v17_wealth_loop_prefs', JSON.stringify(localPayload.data.cws_v17_wealth_loop_prefs)],
+    ['cws_v17_gist_config', JSON.stringify({ lastSyncedAt: '2026-12-30T05:30:00.000Z' })],
+  ]);
+  const origLS = globalThis.localStorage;
+  const origFetch = globalThis.fetch;
+  let patched = false;
+  globalThis.localStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: (k) => store.delete(k),
+  };
+  globalThis.fetch = async (url, init) => {
+    if (init?.method === 'PATCH') {
+      patched = true;
+      return { ok: true, status: 200, async json() { return {}; } };
+    }
+    return {
+      ok: true,
+      status: 200,
+      async json() {
+        return {
+          files: {
+            [GIST_FILENAME]: { content: JSON.stringify(cloudPayload) },
+          },
+        };
+      },
+    };
+  };
+  try {
+    const res = await smartSyncWithGist('ghp_mock', 'gist-1');
+    assert.equal(res.action, 'pushed');
+    assert.equal(patched, true, 'Wealth Loop prefs-only change must PATCH to Gist');
+  } finally {
+    globalThis.localStorage = origLS;
+    globalThis.fetch = origFetch;
+  }
 });
