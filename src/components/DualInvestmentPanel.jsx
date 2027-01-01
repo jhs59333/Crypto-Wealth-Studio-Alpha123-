@@ -26,6 +26,7 @@ import { formatMoney } from '../utils/currencyStore';
 import { CLOUD_APPLIED_EVENT, isApplyingRemote, notifyLocalDataChanged } from '../utils/gistSync';
 import { computeDualMarketSignals } from '../utils/taMetrics';
 import { FORCE_REALTIME_SYNC_EVENT, isPageVisible } from '../utils/realtimeBus';
+import { readCryptoBuzzCache } from '../utils/cryptoBuzzEngine';
 import {
   fetchSettlementTwapPrice,
   readDualTwapCache,
@@ -392,6 +393,9 @@ export default function DualInvestmentPanel({
   const [derivState, setDerivState] = useState(() => readDerivativesTelemetry());
   const fundingHint = derivState.fundingHint;
   const derivatives = derivState.derivatives;
+  const [whaleRefBadge, setWhaleRefBadge] = useState(
+    () => readCryptoBuzzCache()?.whaleFlow?.dualRefBadge || null
+  );
   const [twapMap, setTwapMap] = useState(() => readTwapSummaryFallback());
   const [manualOpenMap, setManualOpenMap] = useState({ BTC: false, ETH: false });
   const [sellHighOpenMap, setSellHighOpenMap] = useState({ BTC: false, ETH: false });
@@ -451,10 +455,12 @@ export default function DualInvestmentPanel({
     const onVisible = () => {
       if (isPageVisible()) {
         refreshKlines(false);
+        setWhaleRefBadge(readCryptoBuzzCache()?.whaleFlow?.dualRefBadge || null);
       }
     };
     const onForceSync = () => {
       refreshKlines(true);
+      setWhaleRefBadge(readCryptoBuzzCache()?.whaleFlow?.dualRefBadge || null);
     };
     document.addEventListener('visibilitychange', onVisible);
     window.addEventListener(FORCE_REALTIME_SYNC_EVENT, onForceSync);
@@ -2100,6 +2106,20 @@ export default function DualInvestmentPanel({
               <Clock className="w-3 h-3" />
               {slotInfo.entryWindow.label}
             </span>
+            {whaleRefBadge?.show && whaleRefBadge?.label && (
+              <span
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
+                  whaleRefBadge.tone === 'warn'
+                    ? 'cws-badge-warn'
+                    : whaleRefBadge.tone === 'pos'
+                    ? 'cws-badge-pos'
+                    : 'cws-badge-info'
+                }`}
+                title={`${whaleRefBadge.detail || ''}（純情報參考，不影響雙幣風控公式）`}
+              >
+                {whaleRefBadge.label}
+              </span>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2 text-xs">

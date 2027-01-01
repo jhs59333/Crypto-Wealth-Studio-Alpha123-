@@ -6,6 +6,7 @@ import {
   rankCryptoBuzz,
   restoreCashtagsAfterTranslation,
 } from '../src/utils/cryptoBuzzEngine.js';
+import { buildWhaleFlowSummary } from '../src/utils/whaleFlowEngine.js';
 
 function toNonNegInt(val) {
   if (val === null || val === undefined || (typeof val === 'string' && val.trim() === '')) return 0;
@@ -335,6 +336,8 @@ const TELEGRAM_CROWD_CHANNELS = [
   { handle: 'theblockbeats', name: 'TG · 律動社群', reachLabel: '38.6K', maxCount: 5 },
   { handle: 'lookonchainchannel', name: 'TG · Lookonchain', reachLabel: '19.6K', maxCount: 5 },
   { handle: 'ai_9684xtpa', name: 'TG · Ai姨鏈上', reachLabel: '8.3K', maxCount: 5 },
+  { handle: 'EmberCN', name: 'TG · 餘燼 EmberCN', reachLabel: '35K', maxCount: 5 },
+  { handle: 'whale_alert_io', name: 'TG · Whale Alert', reachLabel: '300K+', maxCount: 5 },
 ];
 
 function parseCompactCount(raw) {
@@ -435,6 +438,7 @@ export async function collectCryptoBuzz({ fetchImpl = fetch, translate = true, n
   const aaveGovUrl = 'https://governance.aave.com/top.json?period=weekly';
   const hnCryptoUrl =
     'https://hn.algolia.com/api/v1/search_by_date?query=bitcoin+OR+ethereum+OR+crypto+OR+defi+OR+solana&tags=story&hitsPerPage=6';
+  const llamaStableUrl = 'https://stablecoins.llama.fi/stablecoins?includePrices=false';
 
   const [
     cgTrendRes,
@@ -448,6 +452,7 @@ export async function collectCryptoBuzz({ fetchImpl = fetch, translate = true, n
     ethMagiciansRes,
     aaveGovRes,
     hnRes,
+    llamaStableRes,
     ...tailResults
   ] = await Promise.allSettled([
     fetchImpl(cgTrendingUrl, makeReqOpts()).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`CG trending ${r.status}`)))),
@@ -461,6 +466,9 @@ export async function collectCryptoBuzz({ fetchImpl = fetch, translate = true, n
     fetchImpl(ethMagiciansUrl, makeReqOpts()).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`EthMagicians ${r.status}`)))),
     fetchImpl(aaveGovUrl, makeReqOpts()).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`AaveGov ${r.status}`)))),
     fetchImpl(hnCryptoUrl, makeReqOpts()).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HN ${r.status}`)))),
+    fetchImpl(llamaStableUrl, makeReqOpts(2800)).then((r) =>
+      r.ok ? r.json() : Promise.reject(new Error(`DeFiLlama stable ${r.status}`))
+    ),
     ...TELEGRAM_CROWD_CHANNELS.map((ch) =>
       fetchImpl(`https://t.me/s/${ch.handle}`, makeReqOpts()).then((r) =>
         r.ok ? r.text() : Promise.reject(new Error(`${ch.name} ${r.status}`))
@@ -730,11 +738,27 @@ export async function collectCryptoBuzz({ fetchImpl = fetch, translate = true, n
     }
   }
 
+  const llamaStablecoins =
+    llamaStableRes.status === 'fulfilled' && Array.isArray(llamaStableRes.value?.peggedAssets)
+      ? llamaStableRes.value.peggedAssets
+      : null;
+  if (llamaStablecoins && llamaStablecoins.length > 0) {
+    activeSources.push('DeFiLlama 穩定幣');
+  }
+
+  const whaleFlow = buildWhaleFlowSummary({
+    discussions: rankedInitial.discussions,
+    stablecoins: llamaStablecoins,
+    nowMs,
+  });
+
   const hasAnyLiveData =
     rankedInitial.discussions.length > 0 ||
     rankedInitial.trendingCoins.length > 0 ||
     rankedInitial.breakoutCategories.length > 0 ||
-    binanceTickers.length > 0;
+    binanceTickers.length > 0 ||
+    whaleFlow.events.length > 0 ||
+    Boolean(whaleFlow.stablecoinFlow?.totalCirculatingUsd);
 
   return {
     ok: hasAnyLiveData,
@@ -754,6 +778,7 @@ export async function collectCryptoBuzz({ fetchImpl = fetch, translate = true, n
     trendingCoins: rankedInitial.trendingCoins,
     hotKeywords: rankedInitial.hotKeywords,
     discussions: rankedInitial.discussions,
+    whaleFlow,
   };
 }
 
@@ -795,6 +820,7 @@ export default async function handler(req, res) {
       trendingCoins: [],
       hotKeywords: [],
       discussions: [],
+      whaleFlow: buildWhaleFlowSummary({ discussions: [], stablecoins: null, nowMs: Date.now() }),
       error: err?.message || 'Failed to load crypto buzz',
     });
   }

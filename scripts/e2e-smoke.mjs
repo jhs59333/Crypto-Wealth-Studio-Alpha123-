@@ -334,6 +334,12 @@ async function run() {
       console.log('  ⚠ 5Y track drawer trigger not visible (skipped in offline mode)');
     }
 
+    // 2b. Verify 巨鯨流向 sub-tab inside 幣圈熱點 renders non-empty content
+    await clickButtonByText('巨鯨流向');
+    const whaleLen = await evalJs('document.querySelector("main")?.innerText?.trim().length || 0');
+    assert(whaleLen > 80, `巨鯨流向 sub-tab rendered empty content (${whaleLen} chars)`);
+    console.log(`  ✓ 巨鯨流向 sub-tab rendered (${whaleLen} chars)`);
+
     // 3. Return to 總覽 and test Zero Audit WealthLoopDrawer
     await clickButtonByText('總覽');
     await sleep(300);

@@ -4,7 +4,13 @@ on:
   schedule:
     # UTC 16:00 Sunday == Asia/Taipei (UTC+8) Monday 00:00
     - cron: '0 16 * * 0'
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Dry run without writing snapshot or sending Telegram brief'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -26,13 +32,27 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Fetch live market metrics & update 5Y recommended tokens snapshot
+      - name: Fetch live market metrics, run AI inference & push weekly brief
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-        run: node scripts/update-track-tokens.mjs
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          BARK_URL: ${{ secrets.BARK_URL }}
+          ALPHA_WEBHOOK_URL: ${{ secrets.ALPHA_WEBHOOK_URL }}
+          WEALTH_LOOP_PRIVACY: ${{ secrets.WEALTH_LOOP_PRIVACY || vars.WEALTH_LOOP_PRIVACY }}
+        run: |
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            node scripts/update-track-tokens.mjs --dry-run
+          else
+            node scripts/update-track-tokens.mjs --notify
+          fi
 
       - name: Commit & push updated snapshot if changed
         run: |
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            echo "Dry run; skipping git commit."
+            exit 0
+          fi
           if git diff --quiet public/data/track-recommended-tokens.json; then
             echo "No snapshot changes detected."
             exit 0

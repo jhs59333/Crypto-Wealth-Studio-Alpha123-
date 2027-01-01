@@ -58,11 +58,17 @@ function fmtLivePct(val) {
   return `${n >= 0 ? '+' : ''}${n.toFixed(2)}%`;
 }
 
+const ROTATION_BADGE_META = {
+  new_entry: { label: '🆕 新進', cls: 'cws-badge-pos' },
+  momentum_up: { label: '⬆️ 升溫', cls: 'cws-badge-info' },
+  cooling_watch: { label: '⚠️ 降溫', cls: 'cws-badge-warn' },
+};
+
 function getSourceBadgeText(payload) {
   if (!payload) return '基準備援';
   if (payload.isFallback) return '靜態備援';
-  if (String(payload.source || '').includes('AI')) return '動態 + AI';
-  return '動態規則';
+  if (payload.aiEnriched || String(payload.source || '').includes('AI')) return 'Gemini AI + 動態';
+  return '動態規則引擎';
 }
 
 export default function FiveYearTrackSection({
@@ -426,6 +432,7 @@ export default function FiveYearTrackSection({
                     {recommendedTokens.slice(0, 3).map((tok) => {
                       const tierBadgeCls = TOKEN_TIER_CLASS[tok.tier] || 'cws-badge-neutral';
                       const riskMeta = RISK_META[tok.riskLevel] || RISK_META['高'];
+                      const rotMeta = ROTATION_BADGE_META[tok.rotationStatus];
                       return (
                         <button
                           key={tok.symbol}
@@ -441,6 +448,13 @@ export default function FiveYearTrackSection({
                           <span className="font-num font-bold text-xs shrink-0" style={{ color: 'var(--text-primary)' }}>
                             {tok.symbol}
                           </span>
+                          {rotMeta && (
+                            <span
+                              className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full whitespace-nowrap shrink-0 ${rotMeta.cls}`}
+                            >
+                              {rotMeta.label}
+                            </span>
+                          )}
                           {tok.isPortfolioCore && (
                             <span
                               className="hidden sm:inline text-[9px] font-bold px-1 py-0.2 rounded cws-badge-pos shrink-0"
@@ -465,6 +479,20 @@ export default function FiveYearTrackSection({
                       );
                     })}
                   </div>
+                  {trackTokensData?.trackInsights?.[track.id]?.weeklyPulse && (
+                    <div
+                      className="px-3 py-1.5 border-t text-[11px] leading-snug truncate"
+                      style={{
+                        borderColor: 'var(--border-subtle)',
+                        backgroundColor: 'var(--bg-elevated)',
+                        color: 'var(--text-secondary)',
+                      }}
+                      title={trackTokensData.trackInsights[track.id].weeklyPulse}
+                    >
+                      <strong style={{ color: 'var(--accent)' }}>週評：</strong>
+                      {trackTokensData.trackInsights[track.id].weeklyPulse}
+                    </div>
+                  )}
                 </div>
 
                 {/* Expanded Deep-Dive Thesis */}
@@ -733,9 +761,31 @@ export default function FiveYearTrackSection({
                 trackTokensData?.isFallback ? 'cws-badge-warn' : 'cws-badge-pos'
               }`}
             >
-              {trackTokensData?.source || '基準資料'}
+              {getSourceBadgeText(trackTokensData)}
             </span>
           </div>
+
+          {activeDrawerTrack && trackTokensData?.trackInsights?.[activeDrawerTrack.id]?.weeklyPulse && (
+            <div
+              className="rounded-xl p-3 border text-xs space-y-1"
+              style={{
+                backgroundColor: 'var(--accent-soft)',
+                borderColor: 'var(--border-strong)',
+              }}
+            >
+              <div className="font-bold flex items-center justify-between gap-2" style={{ color: 'var(--accent)' }}>
+                <span>本週結構週評</span>
+                {trackTokensData.trackInsights[activeDrawerTrack.id].removedSymbols?.length > 0 && (
+                  <span className="text-[10px] font-num" style={{ color: 'var(--text-muted)' }}>
+                    移出：{trackTokensData.trackInsights[activeDrawerTrack.id].removedSymbols.join('/')}
+                  </span>
+                )}
+              </div>
+              <p className="leading-relaxed" style={{ color: 'var(--text-primary)' }}>
+                {trackTokensData.trackInsights[activeDrawerTrack.id].weeklyPulse}
+              </p>
+            </div>
+          )}
 
           <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="篩選代幣配置層級">
             {TOKEN_TIER_FILTERS.map((tf) => {
@@ -801,6 +851,11 @@ export default function FiveYearTrackSection({
                       {tok.isPortfolioCore && (
                         <span className="text-[10px] font-bold px-2 py-0.5 rounded-full cws-badge-pos">
                           本系統 6 幣底倉
+                        </span>
+                      )}
+                      {ROTATION_BADGE_META[tok.rotationStatus] && (
+                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${ROTATION_BADGE_META[tok.rotationStatus].cls}`}>
+                          {ROTATION_BADGE_META[tok.rotationStatus].label}
                         </span>
                       )}
                     </div>
@@ -897,6 +952,18 @@ export default function FiveYearTrackSection({
                       {tok.catalyst5Y}
                     </p>
                   </div>
+
+                  {tok.invalidationRule && (
+                    <div className="rounded-lg p-2.5 space-y-0.5 cws-badge-warn">
+                      <div className="font-bold text-[11px] flex items-center gap-1">
+                        <AlertTriangle className="w-3 h-3 shrink-0" />
+                        <span>邏輯證偽條件（何時認錯不看）</span>
+                      </div>
+                      <p className="text-[11.5px] leading-relaxed" style={{ color: 'var(--text-primary)' }}>
+                        {tok.invalidationRule}
+                      </p>
+                    </div>
+                  )}
                 </div>
 
                 {/* Bottom Role Strip */}

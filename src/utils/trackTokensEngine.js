@@ -571,6 +571,38 @@ export function formatSignedPct(val, digits = 1) {
   return `${n >= 0 ? '+' : ''}${n.toFixed(digits)}%`;
 }
 
+const DEFAULT_INVALIDATION_BY_TIER = {
+  核心龍頭: '連續兩季核心網路用量或機構流入轉負，或協議安全出現系統性缺陷即降級重評。',
+  成長中堅: '鏈上市占與協議收入連續兩季衰退，且被競品取代關鍵標準管線即暫停加倉。',
+  高潛力黑馬: 'TVL 或真實交易費連跌逾 50% 或代幣經濟出現惡性稀釋時，移除追蹤清單。',
+};
+
+const VALID_ROTATION_STATUS_SET = new Set(['new_entry', 'momentum_up', 'cooling_watch', 'unchanged']);
+
+function defaultInvalidationRule(tier, symbol) {
+  if (symbol === 'BTC') return '協定安全遭破壞或全球主權/ETF 機構儲備邏輯出現結構性反轉即重評。';
+  if (symbol === 'ETH') return '主網共識失效或 RWA/L2 結算份額連兩季大幅流失予競品時降級。';
+  if (symbol === 'LINK') return '機構預言機/CCIP 跨鏈標準遭大規模取代或協議安全性失效即重評。';
+  return DEFAULT_INVALIDATION_BY_TIER[tier] || DEFAULT_INVALIDATION_BY_TIER['成長中堅'];
+}
+
+function buildDefaultWeeklyPulse(trackId, tokens = [], diffInfo = {}) {
+  const added = Array.isArray(diffInfo.addedSymbols) ? diffInfo.addedSymbols : [];
+  const up = tokens.filter((t) => t.rotationStatus === 'momentum_up').map((t) => t.symbol);
+  const down = tokens.filter((t) => t.rotationStatus === 'cooling_watch').map((t) => t.symbol);
+  if (added.length > 0) {
+    return `本週輪動：${added.join('/')} 新進榜，持續檢視鏈上真實需求與現金流延續性。`;
+  }
+  if (up.length > 0) {
+    return `${up.join('/')} 近 7D 動能轉強，留意估值與基本面 TVL 是否同步擴張。`;
+  }
+  if (down.length > 0) {
+    return `${down.join('/')} 近 7D 動能降溫，維持分批觀察紀律並檢核證偽條件。`;
+  }
+  const lead = tokens[0]?.symbol || '龍頭標的';
+  return `本週維持原定三層名單，以 ${lead} 領軍追蹤結構性採用與機構管線進度。`;
+}
+
 function normalizeCandidateToken(raw, fallback = null) {
   const symbol = String(raw?.symbol || fallback?.symbol || '').toUpperCase().trim();
   if (!symbol) return null;
@@ -595,6 +627,14 @@ function normalizeCandidateToken(raw, fallback = null) {
   const change30dPct = toFiniteOrNull(metricsRaw.change30dPct);
   const tvlUsd = toFiniteOrNull(metricsRaw.tvlUsd);
 
+  const rawInvalidation = String(raw?.invalidationRule || fallback?.invalidationRule || '').trim();
+  const invalidationRule = rawInvalidation
+    ? rawInvalidation.slice(0, 80)
+    : defaultInvalidationRule(tier, symbol);
+  const rotationStatus = VALID_ROTATION_STATUS_SET.has(raw?.rotationStatus)
+    ? raw.rotationStatus
+    : 'unchanged';
+
   return {
     symbol,
     name: String(raw?.name || fallback?.name || symbol).trim(),
@@ -604,6 +644,8 @@ function normalizeCandidateToken(raw, fallback = null) {
     shortNote: truncateShortNote(raw?.shortNote || fallback?.shortNote || raw?.buyThesis || fallback?.buyThesis, 15),
     buyThesis: String(raw?.buyThesis || fallback?.buyThesis || '').trim() || '賽道關鍵基礎設施與流動性承接標的。',
     catalyst5Y: String(raw?.catalyst5Y || fallback?.catalyst5Y || '').trim() || '隨 2026–2031 產業採用率與機構資金流入釋放長線空間。',
+    invalidationRule,
+    rotationStatus,
     isPortfolioCore: PORTFOLIO_CORE_SYMBOLS.has(symbol),
     metrics: {
       priceUsd: priceUsd !== null && priceUsd > 0 ? priceUsd : null,
@@ -818,8 +860,190 @@ export function buildDynamicTrackTokens({
     updatedAtLabel: formatTaipeiMmDdHm(nowMs),
     source: resolvedSource,
     isFallback,
+    aiEnriched: Boolean(aiOverrides),
     tracks,
+    trackInsights: {},
     narrativeFallbacks,
+  };
+}
+
+/**
+ * Pure diff evaluator comparing next vs previous 5Y track token snapshots.
+ * Flags new entries, removed symbols, 7D momentum surges (>= +10%) / cooling (<= -10%).
+ */
+export function computeTrackRotationDiff(nextPayload, prevPayload = null) {
+  const diffByTrack = {};
+  const hasPrevTracks = Boolean(
+    prevPayload && typeof prevPayload === 'object' && prevPayload.tracks && typeof prevPayload.tracks === 'object'
+  );
+
+  for (const trackId of FIVE_YEAR_TRACK_IDS) {
+    const nextList = Array.isArray(nextPayload?.tracks?.[trackId]) ? nextPayload.tracks[trackId] : [];
+    const prevList = hasPrevTracks && Array.isArray(prevPayload.tracks[trackId]) ? prevPayload.tracks[trackId] : [];
+    const prevMap = new Map(prevList.map((t) => [String(t?.symbol || '').toUpperCase(), t]));
+    const nextSet = new Set(nextList.map((t) => String(t?.symbol || '').toUpperCase()));
+
+    const addedSymbols = [];
+    const removedSymbols = [];
+    const statusBySymbol = {};
+
+    for (const token of nextList) {
+      const sym = String(token?.symbol || '').toUpperCase();
+      if (!sym) continue;
+      if (hasPrevTracks && prevList.length > 0 && !prevMap.has(sym)) {
+        addedSymbols.push(sym);
+        statusBySymbol[sym] = 'new_entry';
+      } else {
+        const chg7 = toFiniteOrNull(token?.metrics?.change7dPct);
+        if (chg7 !== null && chg7 >= 10) statusBySymbol[sym] = 'momentum_up';
+        else if (chg7 !== null && chg7 <= -10) statusBySymbol[sym] = 'cooling_watch';
+        else statusBySymbol[sym] = 'unchanged';
+      }
+    }
+
+    if (hasPrevTracks && prevList.length > 0) {
+      for (const prevTok of prevList) {
+        const sym = String(prevTok?.symbol || '').toUpperCase();
+        if (sym && !nextSet.has(sym)) removedSymbols.push(sym);
+      }
+    }
+
+    diffByTrack[trackId] = { addedSymbols, removedSymbols, statusBySymbol };
+  }
+
+  return diffByTrack;
+}
+
+/**
+ * Attaches rotationStatus badges, trackInsights (weeklyPulse, added/removed symbols),
+ * and gracefully preserves prior AI insights when fresh refresh falls back to rules-only.
+ */
+export function attachTrackRotationDiff(nextPayload, prevPayload = null, aiInsightsOverride = null) {
+  if (!nextPayload || typeof nextPayload !== 'object' || !nextPayload.tracks) return nextPayload;
+  const diffByTrack = computeTrackRotationDiff(nextPayload, prevPayload);
+  const nextTracks = {};
+  const nextInsights = {};
+  const isFreshAi = Boolean(nextPayload.aiEnriched || aiInsightsOverride);
+  const canPreservePrevAi = Boolean(!isFreshAi && prevPayload?.aiEnriched);
+
+  for (const trackId of Object.keys(nextPayload.tracks)) {
+    const rawList = Array.isArray(nextPayload.tracks[trackId]) ? nextPayload.tracks[trackId] : [];
+    const diff = diffByTrack[trackId] || { addedSymbols: [], removedSymbols: [], statusBySymbol: {} };
+    const prevTrackMap = new Map(
+      (Array.isArray(prevPayload?.tracks?.[trackId]) ? prevPayload.tracks[trackId] : []).map((t) => [
+        String(t?.symbol || '').toUpperCase(),
+        t,
+      ])
+    );
+
+    const enrichedList = rawList.map((tok) => {
+      const sym = String(tok?.symbol || '').toUpperCase();
+      const prevTok = prevTrackMap.get(sym);
+      const preservedInvalidation =
+        canPreservePrevAi && prevTok?.invalidationRule ? prevTok.invalidationRule : tok?.invalidationRule;
+      return {
+        ...tok,
+        rotationStatus: diff.statusBySymbol[sym] || tok?.rotationStatus || 'unchanged',
+        invalidationRule: String(preservedInvalidation || defaultInvalidationRule(tok?.tier, sym)).slice(0, 80),
+      };
+    });
+
+    nextTracks[trackId] = enrichedList;
+
+    const aiPulseRaw = aiInsightsOverride?.[trackId]?.weeklyPulse;
+    const prevInsight = prevPayload?.trackInsights?.[trackId];
+    const weeklyPulse =
+      typeof aiPulseRaw === 'string' && aiPulseRaw.trim()
+        ? aiPulseRaw.trim().slice(0, 80)
+        : canPreservePrevAi && typeof prevInsight?.weeklyPulse === 'string' && prevInsight.weeklyPulse.trim()
+        ? prevInsight.weeklyPulse.trim().slice(0, 80)
+        : buildDefaultWeeklyPulse(trackId, enrichedList, diff);
+
+    nextInsights[trackId] = {
+      weeklyPulse,
+      addedSymbols: diff.addedSymbols,
+      removedSymbols: diff.removedSymbols,
+      aiEnriched: Boolean(
+        (typeof aiPulseRaw === 'string' && aiPulseRaw.trim()) ||
+          (canPreservePrevAi && prevInsight?.aiEnriched)
+      ),
+    };
+  }
+
+  return {
+    ...nextPayload,
+    aiEnriched: Boolean(isFreshAi || Object.values(nextInsights).some((i) => i.aiEnriched)),
+    tracks: nextTracks,
+    trackInsights: nextInsights,
+  };
+}
+
+/**
+ * Formats a concise <= 25-line Taiwan Traditional Chinese Telegram weekly rotation brief.
+ */
+export function buildWeeklyTrackTokensDigest(
+  winner,
+  previous = null,
+  { privacyMode = false, testMode = false } = {}
+) {
+  const TRACK_SHORT_NAMES = {
+    rwa_institutional_settlement: 'RWA 機構結算',
+    stablecoin_payfi_rails: '穩定幣 / PayFi',
+    sovereign_btc_btcfi: '主權債 / BTCFi',
+    agentic_ai_economy: 'AI Agent M2M',
+    onchain_orderbook_cashflow_defi: 'DeFi 永續/金庫',
+    zk_verifiable_compute_privacy: 'ZK / 合規隱私',
+  };
+
+  const withDiff =
+    winner?.trackInsights && Object.keys(winner.trackInsights).length > 0
+      ? winner
+      : attachTrackRotationDiff(winner, previous);
+
+  const srcBadge = withDiff?.aiEnriched
+    ? 'Gemini AI 動態推演'
+    : withDiff?.isFallback
+    ? '靜態備援'
+    : '動態規則引擎';
+
+  const lines = [
+    `• 更新：${withDiff?.updatedAtLabel || formatTaipeiMmDdHm()} (UTC+8)｜引擎：${srcBadge}`,
+  ];
+
+  let rotatedCount = 0;
+  for (const trackId of FIVE_YEAR_TRACK_IDS) {
+    const tokens = Array.isArray(withDiff?.tracks?.[trackId]) ? withDiff.tracks[trackId] : [];
+    const insight = withDiff?.trackInsights?.[trackId] || {};
+    const added = Array.isArray(insight.addedSymbols) ? insight.addedSymbols : [];
+    const up = tokens.filter((t) => t.rotationStatus === 'momentum_up').map((t) => t.symbol);
+    const down = tokens.filter((t) => t.rotationStatus === 'cooling_watch').map((t) => t.symbol);
+    if (added.length > 0) rotatedCount += 1;
+
+    const tags = [];
+    if (added.length > 0) tags.push(`🆕${added.join('/')}`);
+    if (up.length > 0) tags.push(`⬆️${up.join('/')}`);
+    if (down.length > 0) tags.push(`⚠️${down.join('/')}`);
+    const tagStr = tags.length > 0 ? ` [${tags.join(' ')}]` : '';
+    const syms = tokens.map((t) => t.symbol).join('·');
+    lines.push(`• ${TRACK_SHORT_NAMES[trackId] || trackId}：${syms}${tagStr}`);
+    if (insight.weeklyPulse) {
+      lines.push(`  ↳ ${String(insight.weeklyPulse).slice(0, 60)}`);
+    }
+  }
+
+  lines.push(
+    privacyMode
+      ? `• 備註：週度輪動 ${rotatedCount} 個賽道異動（純研究追蹤，不構成投資建議）`
+      : `• 輪動摘要：本週共 ${rotatedCount} 個賽道有新進榜（僅供研究追蹤，嚴守 6 幣零槓桿）`
+  );
+
+  const prefix = testMode ? '[測試] ' : '';
+  const title = `${prefix}🧭 5 年賽道週度輪動簡報｜${srcBadge}`;
+  return {
+    title,
+    body: lines.slice(0, 22).join('\n'),
+    lineCount: Math.min(22, lines.length),
+    rotatedCount,
   };
 }
 
@@ -972,7 +1196,12 @@ async function fetchJsonWithTimeout(fetchImpl, url, timeoutMs = 4500) {
   }
 }
 
-async function maybeRefineWithGemini({ fetchImpl, geminiApiKey, basePayload }) {
+async function maybeRefineWithGemini({
+  fetchImpl,
+  geminiApiKey,
+  basePayload,
+  timeoutMs = 5200,
+}) {
   if (!geminiApiKey) return null;
   try {
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(
@@ -980,23 +1209,35 @@ async function maybeRefineWithGemini({ fetchImpl, geminiApiKey, basePayload }) {
     )}`;
     const compactTracks = {};
     for (const tid of FIVE_YEAR_TRACK_IDS) {
-      compactTracks[tid] = (basePayload.tracks[tid] || []).map((t) => ({
-        symbol: t.symbol,
-        tier: t.tier,
-        riskLevel: t.riskLevel,
-        marketCapTier: t.metrics?.marketCapTier,
-        change7dPct: t.metrics?.change7dPct,
-        change30dPct: t.metrics?.change30dPct,
-        shortNote: t.shortNote,
-      }));
+      const insight = basePayload.trackInsights?.[tid] || {};
+      compactTracks[tid] = {
+        addedSymbols: insight.addedSymbols || [],
+        removedSymbols: insight.removedSymbols || [],
+        tokens: (basePayload.tracks[tid] || []).map((t) => ({
+          symbol: t.symbol,
+          tier: t.tier,
+          riskLevel: t.riskLevel,
+          marketCapTier: t.metrics?.marketCapTier,
+          change7dPct: t.metrics?.change7dPct,
+          change30dPct: t.metrics?.change30dPct,
+          tvlUsd: t.metrics?.tvlUsd,
+          rotationStatus: t.rotationStatus || 'unchanged',
+          shortNote: t.shortNote,
+        })),
+      };
     }
     const prompt = [
-      '你是加密貨幣產業結構研究員。請根據以下各賽道最新市場數據，針對每個賽道維持「核心龍頭 / 成長中堅 / 高潛力黑馬」三層配置，僅輸出純 JSON 物件格式 {"tracks": { "<trackId>": [ { "symbol", "tier", "riskLevel", "allocationRole", "shortNote"(<=15字繁中), "buyThesis"(<=35字繁中), "catalyst5Y"(<=60字繁中) } ] }}。不可編造不存在的代幣代號。',
+      '你是加密貨幣產業結構研究員（嚴禁預測短期價格漲跌）。請根據以下各賽道最新市場數據、TVL 與本週輪動變化，針對每個賽道維持「核心龍頭 / 成長中堅 / 高潛力黑馬」三層配置，僅輸出純 JSON 物件格式：',
+      '{"tracks":{"<trackId>":[{"symbol","tier","riskLevel","allocationRole","shortNote"(<=15字繁中),"buyThesis"(<=35字繁中),"catalyst5Y"(<=60字繁中),"invalidationRule"(<=45字繁中，具體說明何時認錯不看)}]},"trackInsights":{"<trackId>":{"weeklyPulse"(<=55字繁中，點出本週結構變化與動能重點)}}}',
+      '規則：不可編造不存在的代幣代號，不可輸出投資保證或短期價位預測。',
       JSON.stringify(compactTracks),
     ].join('\n');
 
+    const safeTimeout = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 500
+      ? Number(timeoutMs)
+      : 5200;
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timer = controller ? setTimeout(() => controller.abort(), 4200) : null;
+    const timer = controller ? setTimeout(() => controller.abort(), safeTimeout) : null;
     try {
       const res = await fetchImpl(endpoint, {
         method: 'POST',
@@ -1047,6 +1288,9 @@ async function fetchBinanceTickersWithFallback(fetchImpl, timeoutMs = 3200) {
 export async function collectLiveTrackTokens({
   fetchImpl = globalThis.fetch,
   geminiApiKey = '',
+  previousPayload = null,
+  marketTimeoutMs = 3400,
+  geminiTimeoutMs = 5200,
   nowMs = Date.now(),
 } = {}) {
   const cgIds = getAllCandidateCoinGeckoIds().join(',');
@@ -1055,10 +1299,14 @@ export async function collectLiveTrackTokens({
   )}&order=market_cap_desc&per_page=100&page=1&sparkline=false&price_change_percentage=24h,7d,30d`;
   const llamaUrl = 'https://api.llama.fi/protocols';
 
+  const safeMarketTimeout = Number.isFinite(Number(marketTimeoutMs)) && Number(marketTimeoutMs) > 500
+    ? Number(marketTimeoutMs)
+    : 3400;
+
   const [cgRes, llRes, bnRes] = await Promise.allSettled([
-    fetchJsonWithTimeout(fetchImpl, cgUrl, 4000),
-    fetchJsonWithTimeout(fetchImpl, llamaUrl, 3200),
-    fetchBinanceTickersWithFallback(fetchImpl, 3200),
+    fetchJsonWithTimeout(fetchImpl, cgUrl, safeMarketTimeout),
+    fetchJsonWithTimeout(fetchImpl, llamaUrl, Math.min(safeMarketTimeout, 3200)),
+    fetchBinanceTickersWithFallback(fetchImpl, Math.min(safeMarketTimeout, 3200)),
   ]);
 
   const cgMarkets = cgRes.status === 'fulfilled' && Array.isArray(cgRes.value) ? cgRes.value : [];
@@ -1070,26 +1318,33 @@ export async function collectLiveTrackTokens({
   if (defiLlamaProtocols.length > 0) activeFeeds.push('DeFiLlama');
   if (binanceTickers.length > 0) activeFeeds.push('Binance');
 
-  const basePayload = buildDynamicTrackTokens({
+  const rawBase = buildDynamicTrackTokens({
     cgMarkets,
     defiLlamaProtocols,
     binanceTickers,
     nowMs,
     sourceLabel: activeFeeds.length > 0 ? activeFeeds.join(' + ') : 'static_fallback',
   });
+  const basePayload = attachTrackRotationDiff(rawBase, previousPayload);
 
   if (geminiApiKey && !basePayload.isFallback) {
-    const aiOverrides = await maybeRefineWithGemini({ fetchImpl, geminiApiKey, basePayload });
+    const aiOverrides = await maybeRefineWithGemini({
+      fetchImpl,
+      geminiApiKey,
+      basePayload,
+      timeoutMs: geminiTimeoutMs,
+    });
     if (aiOverrides) {
+      const aiBuilt = buildDynamicTrackTokens({
+        cgMarkets,
+        defiLlamaProtocols,
+        binanceTickers,
+        aiOverrides,
+        nowMs,
+        sourceLabel: `${activeFeeds.join(' + ')} + AI`,
+      });
       return {
-        ...buildDynamicTrackTokens({
-          cgMarkets,
-          defiLlamaProtocols,
-          binanceTickers,
-          aiOverrides,
-          nowMs,
-          sourceLabel: `${activeFeeds.join(' + ')} + AI`,
-        }),
+        ...attachTrackRotationDiff(aiBuilt, previousPayload, aiOverrides.trackInsights || null),
         dataSources: activeFeeds,
       };
     }

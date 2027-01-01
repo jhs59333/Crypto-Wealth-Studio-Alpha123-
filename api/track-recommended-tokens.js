@@ -21,7 +21,11 @@ export default async function handler(req, res) {
   const isForce = String(req?.query?.force || '') === '1';
   try {
     const geminiApiKey = process.env.GEMINI_API_KEY || '';
-    const payload = await collectLiveTrackTokens({ geminiApiKey });
+    const payload = await collectLiveTrackTokens({
+      geminiApiKey,
+      marketTimeoutMs: 3200,
+      geminiTimeoutMs: 5200,
+    });
     res.setHeader(
       'Cache-Control',
       isForce || payload.isFallback

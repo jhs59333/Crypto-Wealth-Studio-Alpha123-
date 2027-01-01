@@ -14,12 +14,16 @@ import {
 import {
   TRACK_TOKEN_RISK_LEVELS,
   TRACK_TOKEN_TIERS,
+  attachTrackRotationDiff,
   buildDynamicTrackTokens,
+  buildWeeklyTrackTokensDigest,
   collectLiveTrackTokens,
+  computeTrackRotationDiff,
   ensureTrackRecommendedTokens,
   mergeTrackTokensPayloads,
   truncateShortNote,
 } from '../src/utils/trackTokensEngine.js';
+import { runUpdateTrackTokens } from './update-track-tokens.mjs';
 import trackTokensApiHandler from '../api/track-recommended-tokens.js';
 import { notifyLocalDataChanged } from '../src/utils/gistSync.js';
 import { saveAlertConfig } from '../src/utils/priceAlerts.js';
@@ -281,4 +285,176 @@ test('5. AI hallucination guard, Binance geo-block fallback, API headers & Quota
     if (prevStorage === undefined) delete globalThis.localStorage;
     else globalThis.localStorage = prevStorage;
   }
+});
+
+test('6. Stage 37: rotation diff, AI weeklyPulse/invalidationRule preservation, timeout fallback & TG digest', async () => {
+  const prevPayload = {
+    updatedAtMs: Date.UTC(2026, 11, 22, 0, 0),
+    updatedAtLabel: '12/22 08:00',
+    isFallback: false,
+    aiEnriched: true,
+    tracks: {
+      rwa_institutional_settlement: [
+        { symbol: 'LINK', tier: '核心龍頭', invalidationRule: 'AI保留證偽規則：CCIP失去機構份額', metrics: { change7dPct: 12.5 } },
+        { symbol: 'ONDO', tier: '成長中堅', metrics: { change7dPct: -12.1 } },
+        { symbol: 'PENDLE', tier: '高潛力黑馬', metrics: { change7dPct: 2.0 } },
+      ],
+    },
+    trackInsights: {
+      rwa_institutional_settlement: {
+        weeklyPulse: 'AI 上週觀察：RWA 機構結算量持續擴張。',
+        aiEnriched: true,
+      },
+    },
+  };
+
+  const nextBase = {
+    updatedAtMs: Date.UTC(2026, 11, 29, 0, 0),
+    updatedAtLabel: '12/29 08:00',
+    isFallback: false,
+    aiEnriched: false,
+    tracks: {
+      rwa_institutional_settlement: [
+        { symbol: 'LINK', tier: '核心龍頭', metrics: { change7dPct: 14.2 } },
+        { symbol: 'ONDO', tier: '成長中堅', metrics: { change7dPct: -13.0 } },
+        { symbol: 'SYRUP', tier: '高潛力黑馬', metrics: { change7dPct: 22.0 } },
+      ],
+    },
+  };
+
+  const diff = computeTrackRotationDiff(nextBase, prevPayload);
+  assert.deepEqual(diff.rwa_institutional_settlement.addedSymbols, ['SYRUP']);
+  assert.deepEqual(diff.rwa_institutional_settlement.removedSymbols, ['PENDLE']);
+  assert.equal(diff.rwa_institutional_settlement.statusBySymbol.SYRUP, 'new_entry');
+  assert.equal(diff.rwa_institutional_settlement.statusBySymbol.LINK, 'momentum_up');
+  assert.equal(diff.rwa_institutional_settlement.statusBySymbol.ONDO, 'cooling_watch');
+
+  // Rule-only refresh must gracefully preserve prior AI weeklyPulse & invalidationRule
+  const merged = attachTrackRotationDiff(nextBase, prevPayload);
+  assert.equal(merged.aiEnriched, true);
+  assert.equal(merged.trackInsights.rwa_institutional_settlement.weeklyPulse, 'AI 上週觀察：RWA 機構結算量持續擴張。');
+  const linkAfter = merged.tracks.rwa_institutional_settlement.find((t) => t.symbol === 'LINK');
+  assert.equal(linkAfter.invalidationRule, 'AI保留證偽規則：CCIP失去機構份額');
+  assert.equal(linkAfter.rotationStatus, 'momentum_up');
+
+  // Gemini AI enrichment with weeklyPulse + invalidationRule + hallucination guard
+  const aiRes = await collectLiveTrackTokens({
+    geminiApiKey: 'test-key-not-real',
+    previousPayload: prevPayload,
+    fetchImpl: async (url) => {
+      const u = String(url);
+      if (u.includes('coingecko.com')) {
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return [{ id: 'chainlink', symbol: 'link', name: 'Chainlink', current_price: 22, market_cap: 14e9, price_change_percentage_7d_in_currency: 15 }];
+          },
+        };
+      }
+      if (u.includes('generativelanguage.googleapis.com')) {
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return {
+              candidates: [
+                {
+                  content: {
+                    parts: [
+                      {
+                        text: JSON.stringify({
+                          tracks: {
+                            rwa_institutional_settlement: [
+                              {
+                                symbol: 'LINK',
+                                tier: '核心龍頭',
+                                riskLevel: '中',
+                                allocationRole: '核心長抱',
+                                shortNote: '跨鏈結算核心標準',
+                                buyThesis: '機構 CCIP 與喂價雙護城河',
+                                catalyst5Y: '全球銀行鏈上結算放量',
+                                invalidationRule: 'CCIP 連兩季遭到金融網路棄用即重評。',
+                              },
+                              {
+                                symbol: 'FAKEHALLUCINATED',
+                                tier: '高潛力黑馬',
+                                riskLevel: '極高',
+                                allocationRole: '小倉博弈',
+                                shortNote: '幻覺假幣',
+                                buyThesis: 'bad',
+                                catalyst5Y: 'bad',
+                              },
+                            ],
+                          },
+                          trackInsights: {
+                            rwa_institutional_settlement: {
+                              weeklyPulse: '本週 RWA 主線聚焦 CCIP 機構試行與美債抵押擴容。',
+                            },
+                          },
+                        }),
+                      },
+                    ],
+                  },
+                },
+              ],
+            };
+          },
+        };
+      }
+      return { ok: false, status: 503 };
+    },
+  });
+  assert.equal(aiRes.aiEnriched, true);
+  assert.ok(aiRes.tracks.rwa_institutional_settlement.every((t) => t.symbol !== 'FAKEHALLUCINATED'));
+  assert.equal(
+    aiRes.trackInsights.rwa_institutional_settlement.weeklyPulse,
+    '本週 RWA 主線聚焦 CCIP 機構試行與美債抵押擴容。'
+  );
+  assert.equal(
+    aiRes.tracks.rwa_institutional_settlement.find((t) => t.symbol === 'LINK').invalidationRule,
+    'CCIP 連兩季遭到金融網路棄用即重評。'
+  );
+
+  // Weekly TG digest uses clean Traditional Chinese names for all 6 tracks (no raw IDs) and <= 25 lines
+  const digest = buildWeeklyTrackTokensDigest(aiRes, prevPayload, { privacyMode: true, testMode: true });
+  assert.ok(digest.title.includes('[測試]'));
+  assert.ok(digest.body.includes('RWA 機構結算'));
+  assert.ok(digest.body.includes('主權債 / BTCFi'));
+  assert.ok(digest.body.includes('AI Agent M2M'));
+  assert.ok(digest.body.includes('DeFi 永續/金庫'));
+  assert.ok(digest.body.includes('ZK / 合規隱私'));
+  assert.equal(digest.body.includes('sovereign_btc_btcfi'), false);
+  assert.equal(digest.body.includes('agentic_ai_economy'), false);
+  assert.ok(digest.lineCount <= 25);
+
+  // FiveYearTrackSection SSR shows weeklyPulse & rotation badges
+  const vite = await createViteServer({
+    server: { middlewareMode: true },
+    appType: 'custom',
+    logLevel: 'silent',
+  });
+  try {
+    const secMod = await vite.ssrLoadModule('/src/components/FiveYearTrackSection.jsx');
+    const signals = computeFiveYearTrackSignals({ hotNarratives: [], discussions: [] });
+    const html = renderToStaticMarkup(
+      React.createElement(secMod.default, {
+        tracks: signals,
+        selectedNarrativeId: 'all',
+        onSelectNarrative: () => {},
+        defaultExpanded: false,
+        trackTokensData: aiRes,
+        onRefreshTrackTokens: () => {},
+      })
+    );
+    assert.ok(html.includes('Gemini AI + 動態'));
+    assert.ok(html.includes('本週 RWA 主線聚焦 CCIP 機構試行與美債抵押擴容。'));
+    assert.ok(html.includes('⬆️ 升溫'));
+  } finally {
+    await vite.close();
+  }
+
+  // Dry-run CLI runner succeeds without mutating repo files or sending TG push
+  const dryRes = await runUpdateTrackTokens({ dryRun: true, testMode: true });
+  assert.ok(dryRes && dryRes.winner && dryRes.digest);
 });

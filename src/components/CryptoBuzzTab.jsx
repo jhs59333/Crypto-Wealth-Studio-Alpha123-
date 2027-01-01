@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   ArrowUpRight,
   ExternalLink,
   Flame,
@@ -22,10 +23,13 @@ import {
   writeCryptoBuzzCache,
 } from '../utils/cryptoBuzzEngine';
 import FiveYearTrackSection from './FiveYearTrackSection';
+import WhaleFlowSection from './WhaleFlowSection';
+import { buildWhaleFlowSummary } from '../utils/whaleFlowEngine';
 import {
   TRACK_TOKENS_API_URL,
   TRACK_TOKENS_COOLDOWN_MS,
   TRACK_TOKENS_SNAPSHOT_URL,
+  attachTrackRotationDiff,
   mergeTrackTokensPayloads,
   readTrackTokensCache,
   writeTrackTokensCache,
@@ -36,6 +40,7 @@ import { SegmentedTabs } from './ui/Primitives';
 const BUZZ_VIEW_TABS = [
   { id: 'all', label: '全部總覽' },
   { id: 'outlook5y', label: '5年爆發推演' },
+  { id: 'whales', label: '巨鯨流向' },
   { id: 'narratives', label: '熱門賽道' },
   { id: 'discussions', label: '百萬社群熱議' },
   { id: 'trending', label: '全球熱搜幣' },
@@ -222,7 +227,12 @@ export default function CryptoBuzzTab({ initialViewMode = 'all' }) {
       setTrackTokensData((prev) => {
         const merged = mergeTrackTokensPayloads(snap, prev);
         if (merged && merged !== prev) {
-          writeTrackTokensCache(merged);
+          const withDiff =
+            merged.trackInsights && Object.keys(merged.trackInsights).length > 0 && !prev?.tracks
+              ? merged
+              : attachTrackRotationDiff(merged, prev);
+          writeTrackTokensCache(withDiff);
+          return withDiff;
         }
         return merged;
       });
@@ -254,7 +264,11 @@ export default function CryptoBuzzTab({ initialViewMode = 'all' }) {
         } else {
           setTrackTokensData((prev) => {
             const merged = mergeTrackTokensPayloads(json, prev);
-            writeTrackTokensCache(merged);
+            if (merged && merged !== prev) {
+              const withDiff = attachTrackRotationDiff(merged, prev);
+              writeTrackTokensCache(withDiff);
+              return withDiff;
+            }
             return merged;
           });
           showTrackTokensStatus(`已更新推薦幣種（${json.updatedAtLabel || '剛剛'} · ${json.source || '動態規則'}）。`);
@@ -352,6 +366,18 @@ export default function CryptoBuzzTab({ initialViewMode = 'all' }) {
       discussions: activePayload.discussions,
     });
   }, [activePayload.fiveYearTracks, activePayload.hotNarratives, activePayload.discussions]);
+
+  const whaleFlow = useMemo(() => {
+    const wf = data?.whaleFlow;
+    if (wf && Array.isArray(wf.events) && wf.stats) {
+      return wf;
+    }
+    return buildWhaleFlowSummary({
+      discussions: data?.discussions || [],
+      stablecoins: null,
+      nowMs: data?.updatedAtMs || Date.now(),
+    });
+  }, [data]);
 
   const filteredDiscussions = useMemo(() => {
     const list = Array.isArray(activePayload.discussions) ? activePayload.discussions : [];
@@ -644,6 +670,46 @@ export default function CryptoBuzzTab({ initialViewMode = 'all' }) {
           trackTokensCooldownSec={trackTokensCooldownSec}
           trackTokensStatusMsg={trackTokensStatusMsg}
           onRefreshTrackTokens={handleRefreshTrackTokens}
+        />
+      )}
+
+      {/* Whale & On-Chain Flow Radar (compact strip in 'all', full section in 'whales') */}
+      {viewMode === 'all' && (
+        <section className="cws-bento px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <span className="inline-flex items-center gap-1.5 font-bold shrink-0" style={{ color: 'var(--accent)' }}>
+              <Activity className="w-4 h-4" />
+              巨鯨與鏈上流向：
+            </span>
+            <span className="px-2 py-0.5 rounded-full font-semibold cws-badge-neutral">
+              {whaleFlow.stats.netBiasLabel}
+            </span>
+            <span className="font-num" style={{ color: 'var(--text-secondary)' }}>
+              轉入所 <strong style={{ color: 'var(--negative)' }}>{whaleFlow.stats.inflowCount}</strong>
+              {' · '}
+              提幣出所 <strong style={{ color: 'var(--positive)' }}>{whaleFlow.stats.outflowCount}</strong>
+              {' · '}
+              鑄造 <strong style={{ color: 'var(--accent)' }}>{whaleFlow.stats.mintCount}</strong>
+              {whaleFlow.stats.core6Count > 0 ? ` · 6 幣相關 ${whaleFlow.stats.core6Count} 筆` : ''}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setViewMode('whales')}
+            className="inline-flex items-center gap-1 font-semibold hover:underline shrink-0"
+            style={{ color: 'var(--accent)' }}
+          >
+            <span>展開巨鯨雷達</span>
+            <ArrowUpRight className="w-3.5 h-3.5" />
+          </button>
+        </section>
+      )}
+
+      {viewMode === 'whales' && (
+        <WhaleFlowSection
+          whaleFlow={whaleFlow}
+          loading={loading}
+          onRefresh={() => fetchBuzz(true)}
         />
       )}
 
