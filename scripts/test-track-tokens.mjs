@@ -416,6 +416,16 @@ test('6. Stage 37: rotation diff, AI weeklyPulse/invalidationRule preservation, 
     'CCIP 連兩季遭到金融網路棄用即重評。'
   );
 
+  // Calling attachTrackRotationDiff WITHOUT 3rd arg (like CryptoBuzzTab after API refresh)
+  // must preserve fresh AI weeklyPulse & aiEnriched flag instead of overwriting with default text
+  const reDiffed = attachTrackRotationDiff(aiRes, prevPayload);
+  assert.equal(reDiffed.aiEnriched, true);
+  assert.equal(reDiffed.trackInsights.rwa_institutional_settlement.aiEnriched, true);
+  assert.equal(
+    reDiffed.trackInsights.rwa_institutional_settlement.weeklyPulse,
+    '本週 RWA 主線聚焦 CCIP 機構試行與美債抵押擴容。'
+  );
+
   // Weekly TG digest uses clean Traditional Chinese names for all 6 tracks (no raw IDs) and <= 25 lines
   const digest = buildWeeklyTrackTokensDigest(aiRes, prevPayload, { privacyMode: true, testMode: true });
   assert.ok(digest.title.includes('[測試]'));

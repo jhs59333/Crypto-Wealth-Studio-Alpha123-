@@ -13,6 +13,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Target,
+  TrendingUp,
   X,
   Zap,
 } from 'lucide-react';
@@ -27,6 +28,7 @@ const KIND_BADGE = {
   macro_calendar_stale: 'cws-badge-warn',
   alpha_airdrop_new: 'cws-badge-pos',
   allocation_drift: 'cws-badge-info',
+  cycle_switch_bull: 'cws-badge-pos',
 };
 
 const KIND_ICON = {
@@ -40,6 +42,7 @@ const KIND_ICON = {
   alpha_checkin_pending: CheckCircle2,
   macro_calendar_stale: CalendarClock,
   allocation_drift: Scale,
+  cycle_switch_bull: TrendingUp,
 };
 
 function getAutopilotDismissKey() {

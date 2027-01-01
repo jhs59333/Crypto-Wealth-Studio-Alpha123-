@@ -85,6 +85,7 @@ export function buildDailyAutopilotActions({
   twapMap = {},
   marketSignals = null,
   derivatives = null,
+  cycleRegime = null,
   nowMs = Date.now(),
   privacyMode = false,
 } = {}) {
@@ -359,6 +360,29 @@ export function buildDailyAutopilotActions({
         payload: { underweight },
       });
     }
+  }
+
+  // Bear-to-Bull cycle switch advisory (WWI bull phase × BTC above weekly 20W/21W BMSB)
+  if (cycleRegime?.isBullTransitionConfirmed) {
+    const upperLabel = Number.isFinite(Number(cycleRegime.bmsbUpper))
+      ? `$${Math.round(Number(cycleRegime.bmsbUpper)).toLocaleString('en-US')}`
+      : '週線支撐帶';
+    const wwiStr = Number.isFinite(Number(cycleRegime.wwiValue))
+      ? Number(cycleRegime.wwiValue).toFixed(3)
+      : '—';
+    actions.push({
+      id: 'cycle-switch-bmsb-wwi',
+      kind: 'cycle_switch_bull',
+      severity: 'medium',
+      title: '週期切換訊號：BTC 站上 20W/21W 牛熊支撐帶 × WWI 牛市段',
+      detail: privacyMode
+        ? 'BTC 已確認站上週線牛熊支撐帶且進入 WWI 牛市段，雙幣 BSM 保守係數已由 1.35 自動放寬至 1.10'
+        : `BTC 已站上週線支撐帶上緣（${upperLabel}）且 WWI = ${wwiStr}（牛市段），雙幣 BSM 左尾係數已放寬 1.35 → 1.10`,
+      actionLabel: '檢視週線支撐帶',
+      tab: 'market',
+      section: 'kline',
+      payload: { cycleRegime },
+    });
   }
 
   return actions;

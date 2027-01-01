@@ -17,6 +17,8 @@ test('1. parseUsdAmountFromText parses English & Chinese USD amounts accurately'
   assert.equal(parseUsdAmountFromText('Moved 18 million dollars in USDC'), 18_000_000);
   assert.equal(parseUsdAmountFromText('某巨鯨向幣安轉入 1.5 億美元 ETH'), 150_000_000);
   assert.equal(parseUsdAmountFromText('地址提幣 5,000 萬美元 USDT'), 50_000_000);
+  assert.equal(parseUsdAmountFromText('50,000,000 #USDT (50,000,000 USD) transferred from Tether Treasury to #Binance'), 50_000_000);
+  assert.equal(parseUsdAmountFromText('1,000 BTC (85,420,000 USD) transferred from unknown wallet to Coinbase'), 85_420_000);
   assert.equal(parseUsdAmountFromText('No monetary amount here, maybe $50 coffee'), null);
 });
 
@@ -56,6 +58,19 @@ test('2. classifyWhaleFlowEvent classifies directions, avoids lowercase link fal
   });
   assert.ok(mint);
   assert.equal(mint.direction, 'stablecoin_mint');
+
+  // Transfer FROM Tether Treasury TO Binance must classify as exchange_inflow, NOT stablecoin_mint
+  const treasuryToBinance = classifyWhaleFlowEvent({
+    id: 'w3b',
+    source: 'TG · Whale Alert',
+    title: '50,000,000 #USDT (50,000,000 USD) transferred from Tether Treasury to #Binance',
+    url: 'https://t.me/whale_alert_io/3b',
+    publishedTs: nowMs - 3500,
+  });
+  assert.ok(treasuryToBinance);
+  assert.equal(treasuryToBinance.direction, 'exchange_inflow');
+  assert.equal(treasuryToBinance.usdValue, 50_000_000);
+  assert.equal(treasuryToBinance.usdLabel, '$50.0M');
 
   // Lowercase English word "link" must NOT match $LINK portfolio ticker
   const lowerLink = classifyWhaleFlowEvent({

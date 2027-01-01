@@ -60,7 +60,7 @@ const OUTFLOW_RE =
   /(transferred\b.*?\bfrom\s+#?(?:binance|coinbase|okx|kraken|bitfinex|bybit|upbit|htx|kucoin|robinhood|exchange)|withdrew|withdrawn|withdrawal\s+from\s+#?(?:binance|coinbase|okx|kraken|bitfinex|bybit|upbit|htx|kucoin|robinhood|exchange)|從.*(?:幣安|binance|coinbase|okx|kraken|交易所|bybit|upbit).*(?:提幣|提出|轉出)|提幣出所|提取)/i;
 
 const STABLE_MINT_RE =
-  /(?:usdt|usdc|usde|pyusd|fdusd|tether|circle).*(?:minted|mint|treasury|鑄造|增發)|(?:minted|mint|鑄造|增發).*(?:usdt|usdc|usde|pyusd|fdusd|tether|circle)/i;
+  /(?:usdt|usdc|usde|pyusd|fdusd|tether|circle).*(?:minted|\bmint\b|burned|\bburn\b|鑄造|增發|銷毀)|(?:minted|\bmint\b|burned|\bburn\b|鑄造|增發|銷毀).*(?:usdt|usdc|usde|pyusd|fdusd|tether|circle)/i;
 
 const ACCUMULATION_RE =
   /(bought|purchased|accumulat|added\s+more|went\s+long|買入|加倉|建倉|掃貨|吸籌|抄底)/i;
@@ -110,6 +110,14 @@ export function parseUsdAmountFromText(text) {
     else if (unit === 'k' || unit === 'thousand') mult = 1e3;
     const val = rawNum * mult;
     if (val >= 100_000 && val <= 1e12) candidates.push(val);
+  }
+
+  // Trailing currency format (Whale Alert): "(85,420,000 USD)", "50,000,000 USDT", "25,000,000 USDC"
+  const trailingRegex = /\b([0-9][0-9,]*(?:\.[0-9]+)?)\s*(?:usd|usdt|usdc|dollars)\b/gi;
+  while ((m = trailingRegex.exec(s)) !== null) {
+    const rawNum = Number(String(m[1] || '').replace(/,/g, ''));
+    if (!Number.isFinite(rawNum) || rawNum <= 0) continue;
+    if (rawNum >= 100_000 && rawNum <= 1e12) candidates.push(rawNum);
   }
 
   // Chinese: 1.2 億美元 / 5,000 萬美元 / 8000萬U / 3.5億美金

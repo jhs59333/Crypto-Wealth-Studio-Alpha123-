@@ -950,7 +950,10 @@ export function attachTrackRotationDiff(nextPayload, prevPayload = null, aiInsig
 
     nextTracks[trackId] = enrichedList;
 
-    const aiPulseRaw = aiInsightsOverride?.[trackId]?.weeklyPulse;
+    const nextExistingInsight = nextPayload.trackInsights?.[trackId];
+    const aiPulseRaw =
+      aiInsightsOverride?.[trackId]?.weeklyPulse ||
+      (nextPayload.aiEnriched && nextExistingInsight?.aiEnriched ? nextExistingInsight.weeklyPulse : null);
     const prevInsight = prevPayload?.trackInsights?.[trackId];
     const weeklyPulse =
       typeof aiPulseRaw === 'string' && aiPulseRaw.trim()

@@ -26,7 +26,7 @@ import { formatMoney } from '../utils/currencyStore';
 import { CLOUD_APPLIED_EVENT, isApplyingRemote, notifyLocalDataChanged } from '../utils/gistSync';
 import { computeDualMarketSignals } from '../utils/taMetrics';
 import { FORCE_REALTIME_SYNC_EVENT, isPageVisible } from '../utils/realtimeBus';
-import { readCryptoBuzzCache } from '../utils/cryptoBuzzEngine';
+import { CRYPTO_BUZZ_UPDATED_EVENT, readCryptoBuzzCache } from '../utils/cryptoBuzzEngine';
 import {
   fetchSettlementTwapPrice,
   readDualTwapCache,
@@ -65,6 +65,7 @@ import {
   ensureBuyLowStrike,
   ensureSellHighStrike,
   evaluateAprEdge,
+  evaluateBmsbWwiCycleRegime,
   evaluateTwapSettlement,
   floor2,
   floorToTick,
@@ -74,6 +75,7 @@ import {
   isLivePriceSource,
   normalizeDualInvestState,
   parseSettlementTimeMs,
+  readCachedBmsbWwiInputs,
   readDualInvestState,
   resolveBtcDeepWaterTarget,
   round2,
@@ -396,6 +398,7 @@ export default function DualInvestmentPanel({
   const [whaleRefBadge, setWhaleRefBadge] = useState(
     () => readCryptoBuzzCache()?.whaleFlow?.dualRefBadge || null
   );
+  const [bmsbWwiCacheSnap, setBmsbWwiCacheSnap] = useState(readCachedBmsbWwiInputs);
   const [twapMap, setTwapMap] = useState(() => readTwapSummaryFallback());
   const [manualOpenMap, setManualOpenMap] = useState({ BTC: false, ETH: false });
   const [sellHighOpenMap, setSellHighOpenMap] = useState({ BTC: false, ETH: false });
@@ -452,23 +455,30 @@ export default function DualInvestmentPanel({
         refreshKlines(false);
       }
     }, DUAL_KLINES_TTL_MS);
+    const onBuzzUpdated = (evt) => {
+      setWhaleRefBadge(evt?.detail?.whaleFlow?.dualRefBadge || readCryptoBuzzCache()?.whaleFlow?.dualRefBadge || null);
+    };
     const onVisible = () => {
       if (isPageVisible()) {
         refreshKlines(false);
         setWhaleRefBadge(readCryptoBuzzCache()?.whaleFlow?.dualRefBadge || null);
+        setBmsbWwiCacheSnap(readCachedBmsbWwiInputs());
       }
     };
     const onForceSync = () => {
       refreshKlines(true);
       setWhaleRefBadge(readCryptoBuzzCache()?.whaleFlow?.dualRefBadge || null);
+      setBmsbWwiCacheSnap(readCachedBmsbWwiInputs());
     };
     document.addEventListener('visibilitychange', onVisible);
     window.addEventListener(FORCE_REALTIME_SYNC_EVENT, onForceSync);
+    window.addEventListener(CRYPTO_BUZZ_UPDATED_EVENT, onBuzzUpdated);
     return () => {
       active = false;
       clearInterval(id);
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener(FORCE_REALTIME_SYNC_EVENT, onForceSync);
+      window.removeEventListener(CRYPTO_BUZZ_UPDATED_EVENT, onBuzzUpdated);
     };
   }, [hasNowOverride]);
 
@@ -615,6 +625,17 @@ export default function DualInvestmentPanel({
   const allRecords = useMemo(() => dualState.records || [], [dualState.records]);
   const openRecords = useMemo(() => allRecords.filter((r) => r.outcome === 'open'), [allRecords]);
 
+  const cycleRegime = useMemo(
+    () =>
+      evaluateBmsbWwiCycleRegime({
+        btcWeeklyCandles: bmsbWwiCacheSnap.btcWeeklyCandles,
+        btcSpot: Number(prices?.BTC?.price || 0),
+        wwiTipHeight: bmsbWwiCacheSnap.wwiTipHeight,
+        nowMs: signalNowMs,
+      }),
+    [bmsbWwiCacheSnap, prices?.BTC?.price, signalNowMs]
+  );
+
   const liveAutoDecision = useMemo(
     () =>
       computeDailyDualDecision({
@@ -630,6 +651,7 @@ export default function DualInvestmentPanel({
         derivatives,
         openRecords,
         allRecords,
+        cycleRegime,
       }),
     [
       prices,
@@ -644,6 +666,7 @@ export default function DualInvestmentPanel({
       derivatives,
       openRecords,
       allRecords,
+      cycleRegime,
     ]
   );
 
@@ -790,6 +813,7 @@ export default function DualInvestmentPanel({
       derivatives,
       openRecords,
       allRecords,
+      cycleRegime,
     });
 
     const persistedAuto = readDualInvestState().autoDecision || {};
@@ -871,6 +895,7 @@ export default function DualInvestmentPanel({
     derivatives,
     openRecords,
     allRecords,
+    cycleRegime,
     onShowDualBanner,
   ]);
 
@@ -987,6 +1012,7 @@ export default function DualInvestmentPanel({
       derivatives: latestDerivatives,
       openRecords,
       allRecords,
+      cycleRegime,
     });
     setDualState((prev) => ({
       ...prev,
@@ -1017,6 +1043,7 @@ export default function DualInvestmentPanel({
       derivatives,
       openRecords,
       allRecords,
+      cycleRegime,
     });
     setDualState((prev) => ({
       ...prev,
@@ -1052,6 +1079,7 @@ export default function DualInvestmentPanel({
       derivatives,
       openRecords,
       allRecords,
+      cycleRegime,
     });
     setDualState((prev) => ({
       ...prev,
@@ -1087,6 +1115,7 @@ export default function DualInvestmentPanel({
       derivatives,
       openRecords,
       allRecords,
+      cycleRegime,
     });
     setDualState((prev) => ({
       ...prev,
@@ -2118,6 +2147,22 @@ export default function DualInvestmentPanel({
                 title={`${whaleRefBadge.detail || ''}（純情報參考，不影響雙幣風控公式）`}
               >
                 {whaleRefBadge.label}
+              </span>
+            )}
+            {cycleRegime?.bmsbReady && (
+              <span
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
+                  cycleRegime.tone === 'pos'
+                    ? 'cws-badge-pos'
+                    : cycleRegime.tone === 'warn'
+                    ? 'cws-badge-warn'
+                    : cycleRegime.tone === 'info'
+                    ? 'cws-badge-info'
+                    : 'cws-badge-neutral'
+                }`}
+                title={`${cycleRegime.label}（20W/21W 支撐帶 $${cycleRegime.bmsbLower}–$${cycleRegime.bmsbUpper} · WWI ${cycleRegime.wwiValue.toFixed(3)}）`}
+              >
+                {cycleRegime.shortLabel}
               </span>
             )}
           </div>

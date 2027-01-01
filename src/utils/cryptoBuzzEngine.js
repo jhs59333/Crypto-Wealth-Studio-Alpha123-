@@ -7,6 +7,7 @@
 import { ensureTrackRecommendedTokens } from './trackTokensEngine.js';
 
 export const BUZZ_CACHE_KEY = 'cws_v17_crypto_buzz_cache';
+export const CRYPTO_BUZZ_UPDATED_EVENT = 'cws-crypto-buzz-updated';
 export const BUZZ_CACHE_TTL_MS = 3 * 60 * 1000;
 
 export const BUZZ_NARRATIVES = [
@@ -1460,6 +1461,9 @@ export function writeCryptoBuzzCache(
   try {
     if (!storage || !payload || typeof payload !== 'object') return;
     storage.setItem(BUZZ_CACHE_KEY, JSON.stringify(payload));
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      window.dispatchEvent(new CustomEvent(CRYPTO_BUZZ_UPDATED_EVENT, { detail: payload }));
+    }
   } catch {
     // ignore storage quota errors
   }

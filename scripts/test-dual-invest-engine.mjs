@@ -14,6 +14,8 @@ import {
 import {
   DAYS_PER_YEAR,
   DEFAULT_REFERENCE_APR,
+  LAMBDA_BEAR_DEFAULT,
+  LAMBDA_BULL_TRANSITION,
   MIN_ORDER_USD,
   PRE_ROLLOVER_NOTIFY_MS,
   applyDualSettlementToPortfolio,
@@ -24,6 +26,7 @@ import {
   computeSellHighGuard,
   createDefaultDualInvestState,
   evaluateAprEdge,
+  evaluateBmsbWwiCycleRegime,
   evaluateFallingKnife,
   evaluateTwapSettlement,
   floorToTick,
@@ -33,6 +36,7 @@ import {
   getPostExerciseStatus,
   isLivePriceSource,
   normalizeDualInvestState,
+  readCachedBmsbWwiInputs,
   reconcileSettledSeedDualRecords,
   resetSessionNotificationClaims,
   settleDualInvestRecord,
@@ -1088,4 +1092,114 @@ test('13. summarizeDualPerformance & DualPerformanceCard SSR privacy masking', a
   } finally {
     await vite.close();
   }
+});
+
+test('14. Stage 38: WWI × weekly BMSB cycle switch relaxes BSM lambda 1.35 -> 1.10 and emits autopilot advisory', async () => {
+  const { buildDailyAutopilotActions } = await import('../src/utils/autopilotEngine.js');
+  const weekMs = 7 * 86400000;
+  const startTs = Date.parse('2026-06-01T00:00:00Z');
+  const weeklyUp = Array.from({ length: 28 }, (_, i) => ({
+    ts: startTs + i * weekMs,
+    open: 50000 + i * 500,
+    high: 51000 + i * 500,
+    low: 49500 + i * 500,
+    close: 50000 + i * 500,
+  }));
+
+  // 1) Bull WWI height (#980,000 is after 971,250 bottom -> bull phase) + spot above BMSB -> lambda = 1.10
+  const bullRegime = evaluateBmsbWwiCycleRegime({
+    btcWeeklyCandles: weeklyUp,
+    btcSpot: 80000,
+    wwiTipHeight: 980000,
+  });
+  assert.equal(bullRegime.bmsbReady, true);
+  assert.equal(bullRegime.bmsbPosition, 'above');
+  assert.equal(bullRegime.wwiPhase, 'bull');
+  assert.equal(bullRegime.isBullTransitionConfirmed, true);
+  assert.equal(bullRegime.lambdaBear, LAMBDA_BULL_TRANSITION);
+  assert.equal(bullRegime.regimeId, 'bull_transition');
+
+  // 2) Above BMSB but BEAR WWI height (#940,000 is inside 918,750..971,250) -> stays defensive 1.35
+  const bearPhaseWatch = evaluateBmsbWwiCycleRegime({
+    btcWeeklyCandles: weeklyUp,
+    btcSpot: 80000,
+    wwiTipHeight: 940000,
+  });
+  assert.equal(bearPhaseWatch.bmsbPosition, 'above');
+  assert.equal(bearPhaseWatch.wwiPhase, 'bear');
+  assert.equal(bearPhaseWatch.isBullTransitionConfirmed, false);
+  assert.equal(bearPhaseWatch.lambdaBear, LAMBDA_BEAR_DEFAULT);
+  assert.equal(bearPhaseWatch.regimeId, 'bmsb_reclaim_watch');
+
+  // 3) Below BMSB even in bull phase -> stays defensive 1.35
+  const belowDefense = evaluateBmsbWwiCycleRegime({
+    btcWeeklyCandles: weeklyUp,
+    btcSpot: 45000,
+    wwiTipHeight: 980000,
+  });
+  assert.equal(belowDefense.bmsbPosition, 'below');
+  assert.equal(belowDefense.isBullTransitionConfirmed, false);
+  assert.equal(belowDefense.lambdaBear, LAMBDA_BEAR_DEFAULT);
+  assert.equal(belowDefense.regimeId, 'bear_defense');
+
+  // 4) Corrupt/missing storage never throws
+  const brokenStorage = { getItem() { return '{not-json'; } };
+  const emptyInputs = readCachedBmsbWwiInputs(brokenStorage);
+  assert.equal(emptyInputs.btcWeeklyCandles, null);
+  assert.equal(emptyInputs.wwiTipHeight, null);
+
+  // 5) computeDailyDualDecision uses lambda=1.10 and yields strictly lower minFairAprPct while preserving floors
+  const basePortfolio = makeOpenGapPortfolio({ binanceAvailableUsdt: 2000 });
+  const quietNow = Date.parse('2026-12-06T22:45:00+08:00');
+  const commonArgs = {
+    prices: { BTC: { price: 80000, change24h: 1.0 }, ETH: { price: 2900, change24h: 0.8 } },
+    portfolio: basePortfolio,
+    radarEvents: [],
+    nowMs: quietNow,
+  };
+  const decBear = computeDailyDualDecision({ ...commonArgs, cycleRegime: belowDefense });
+  const decBull = computeDailyDualDecision({ ...commonArgs, cycleRegime: bullRegime });
+  assert.equal(decBear.lambdaBear, 1.35);
+  assert.equal(decBull.lambdaBear, 1.1);
+  assert.ok(decBull.coins.BTC.minFairAprPct <= decBear.coins.BTC.minFairAprPct);
+  assert.ok(decBull.coins.BTC.strikePrice < 80000);
+  assert.ok(decBull.coins.BTC.discountPct >= 2.2);
+
+  // 6) buildDailyAutopilotActions emits cycle_switch_bull only when confirmed & masks BMSB price in privacyMode
+  const actsNormal = buildDailyAutopilotActions({
+    portfolio: basePortfolio,
+    dualState: createDefaultDualInvestState(),
+    prices: commonArgs.prices,
+    radarEvents: [],
+    cycleRegime: bullRegime,
+    nowMs: quietNow,
+    privacyMode: false,
+  });
+  const bullAct = actsNormal.find((a) => a.kind === 'cycle_switch_bull');
+  assert.ok(bullAct);
+  assert.equal(bullAct.tab, 'market');
+  assert.ok(bullAct.detail.includes('1.35 → 1.10'));
+
+  const actsPriv = buildDailyAutopilotActions({
+    portfolio: basePortfolio,
+    dualState: createDefaultDualInvestState(),
+    prices: commonArgs.prices,
+    radarEvents: [],
+    cycleRegime: bullRegime,
+    nowMs: quietNow,
+    privacyMode: true,
+  });
+  const bullActPriv = actsPriv.find((a) => a.kind === 'cycle_switch_bull');
+  assert.ok(bullActPriv);
+  assert.equal(bullActPriv.detail.includes('$'), false);
+
+  const actsBear = buildDailyAutopilotActions({
+    portfolio: basePortfolio,
+    dualState: createDefaultDualInvestState(),
+    prices: commonArgs.prices,
+    radarEvents: [],
+    cycleRegime: belowDefense,
+    nowMs: quietNow,
+  });
+  assert.equal(actsBear.some((a) => a.kind === 'cycle_switch_bull'), false);
 });

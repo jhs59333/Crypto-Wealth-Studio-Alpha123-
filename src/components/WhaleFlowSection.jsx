@@ -157,13 +157,14 @@ export default function WhaleFlowSection({
       )}
 
       {/* Filter Pills */}
-      <div className="flex flex-wrap items-center gap-1.5">
+      <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="篩選巨鯨流向類型">
         {DIRECTION_FILTERS.map((f) => {
           const active = filter === f.id;
           return (
             <button
               key={f.id}
               type="button"
+              aria-pressed={active}
               onClick={() => setFilter(f.id)}
               className="px-3 py-1 rounded-full text-xs font-semibold border transition"
               style={
@@ -248,7 +249,7 @@ export default function WhaleFlowSection({
                   <a
                     href={ev.url}
                     target="_blank"
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                     className="inline-flex items-center gap-1 font-semibold hover:underline"
                     style={{ color: 'var(--accent)' }}
                   >

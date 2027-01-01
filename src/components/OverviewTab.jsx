@@ -41,9 +41,12 @@ import {
 } from '../utils/portfolioStore';
 import {
   DUAL_INVEST_UPDATED_EVENT,
+  evaluateBmsbWwiCycleRegime,
   getOpenDualInvestSummary,
+  readCachedBmsbWwiInputs,
   readDualInvestState,
 } from '../utils/dualInvestEngine';
+import { FORCE_REALTIME_SYNC_EVENT, isPageVisible } from '../utils/realtimeBus';
 import { buildDailyAutopilotActions, computeDailyRitualProgress, evaluateMacroCalendarStaleness } from '../utils/autopilotEngine';
 import { computeDailyDualDecision } from '../utils/dualInvestEngine';
 import {
@@ -140,6 +143,7 @@ export default function OverviewTab({
   const [alphaAccountsSnap, setAlphaAccountsSnap] = useState(readAlphaAccounts);
   const [dualTwapSnap, setDualTwapSnap] = useState(readDualTwapCache);
   const [dualKlinesCoinsSnap, setDualKlinesCoinsSnap] = useState(readCachedDualKlinesCoins);
+  const [bmsbWwiCacheSnap, setBmsbWwiCacheSnap] = useState(readCachedBmsbWwiInputs);
   const [wealthLoopPrefs, setWealthLoopPrefs] = useState(readWealthLoopPrefs);
   const [wealthLoopOpen, setWealthLoopOpen] = useState(false);
 
@@ -220,6 +224,7 @@ export default function OverviewTab({
       setAlphaAccountsSnap(readAlphaAccounts());
       setDualTwapSnap(readDualTwapCache());
       setDualKlinesCoinsSnap(readCachedDualKlinesCoins());
+      setBmsbWwiCacheSnap(readCachedBmsbWwiInputs());
     };
     const onWealthLoopUpdated = (evt) => {
       if (evt?.detail && typeof evt.detail === 'object') {
@@ -232,15 +237,21 @@ export default function OverviewTab({
       setDualOpenSummary(getOpenDualInvestSummary(nextDual.records));
       setDualTwapSnap(readDualTwapCache());
       setDualKlinesCoinsSnap(readCachedDualKlinesCoins());
+      setBmsbWwiCacheSnap(readCachedBmsbWwiInputs());
     };
     const onAlphaUpdated = () => {
       setAlphaAccountsSnap(readAlphaAccounts());
     };
+    const onForceSync = () => {
+      setBmsbWwiCacheSnap(readCachedBmsbWwiInputs());
+      setDualKlinesCoinsSnap(readCachedDualKlinesCoins());
+    };
     const onVisibilityChange = () => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      if (isPageVisible()) {
         setAlphaAccountsSnap(readAlphaAccounts());
         setDualTwapSnap(readDualTwapCache());
         setDualKlinesCoinsSnap(readCachedDualKlinesCoins());
+        setBmsbWwiCacheSnap(readCachedBmsbWwiInputs());
       }
     };
     window.addEventListener(PORTFOLIO_UPDATED_EVENT, onPortfolioUpdated);
@@ -248,6 +259,7 @@ export default function OverviewTab({
     window.addEventListener(DUAL_INVEST_UPDATED_EVENT, onDualUpdated);
     window.addEventListener(ALPHA_UPDATED_EVENT, onAlphaUpdated);
     window.addEventListener(WEALTH_LOOP_UPDATED_EVENT, onWealthLoopUpdated);
+    window.addEventListener(FORCE_REALTIME_SYNC_EVENT, onForceSync);
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', onVisibilityChange);
     }
@@ -257,6 +269,7 @@ export default function OverviewTab({
       window.removeEventListener(DUAL_INVEST_UPDATED_EVENT, onDualUpdated);
       window.removeEventListener(ALPHA_UPDATED_EVENT, onAlphaUpdated);
       window.removeEventListener(WEALTH_LOOP_UPDATED_EVENT, onWealthLoopUpdated);
+      window.removeEventListener(FORCE_REALTIME_SYNC_EVENT, onForceSync);
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', onVisibilityChange);
       }
@@ -571,6 +584,16 @@ export default function OverviewTab({
     });
   };
 
+  const cycleRegime = useMemo(
+    () =>
+      evaluateBmsbWwiCycleRegime({
+        btcWeeklyCandles: bmsbWwiCacheSnap.btcWeeklyCandles,
+        btcSpot: Number(prices?.BTC?.price || 0),
+        wwiTipHeight: bmsbWwiCacheSnap.wwiTipHeight,
+      }),
+    [bmsbWwiCacheSnap, prices?.BTC?.price]
+  );
+
   const autopilotActions = useMemo(() => {
     const unreadIds = Array.isArray(alphaAnnState?.unreadIds) ? alphaAnnState.unreadIds : [];
     const alphaItems = Array.isArray(alphaAnnState?.items) ? alphaAnnState.items : [];
@@ -590,6 +613,7 @@ export default function OverviewTab({
       alphaAccounts: alphaAccountsSnap,
       twapMap: dualTwapSnap,
       marketSignals: cachedSignals,
+      cycleRegime,
       nowMs: Date.now(),
       privacyMode,
     });
@@ -602,6 +626,7 @@ export default function OverviewTab({
     alphaAccountsSnap,
     dualTwapSnap,
     dualKlinesCoinsSnap,
+    cycleRegime,
     privacyMode,
   ]);
 
@@ -646,12 +671,13 @@ export default function OverviewTab({
         openRecords: (dualStateSnapshot?.records || []).filter((r) => r && r.outcome === 'open'),
         allRecords: dualStateSnapshot?.records || [],
         marketSignals: cachedSignals,
+        cycleRegime,
         nowMs: Date.now(),
       });
     } catch {
       return null;
     }
-  }, [portfolio, prices, radarEvents, dualStateSnapshot, dualKlinesCoinsSnap]);
+  }, [portfolio, prices, radarEvents, dualStateSnapshot, dualKlinesCoinsSnap, cycleRegime]);
 
   const wealthLoopStaleness = useMemo(
     () => evaluateMacroCalendarStaleness(radarEvents, Date.now(), 14),
@@ -703,6 +729,10 @@ export default function OverviewTab({
     }
     if (action.kind === 'macro_calendar_stale') {
       onJumpToMarket?.('macro');
+      return;
+    }
+    if (action.kind === 'cycle_switch_bull') {
+      onJumpToMarket?.('kline');
       return;
     }
     if (action.kind === 'alpha_airdrop_unread' || action.kind === 'alpha_checkin_pending') {

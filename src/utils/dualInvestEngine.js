@@ -5,7 +5,8 @@ import {
   SETTLED_DUAL_SEED_RECORDS,
 } from '../data/marketSnapshot.js';
 import { createDefaultDeepWaterOrders, reconcileSpotFillSeeds, recordCashFlow } from './portfolioStore.js';
-import { computeDualMarketSignals } from './taMetrics.js';
+import { computeDualMarketSignals, calcBullMarketSupportBand } from './taMetrics.js';
+import { computeWolfyWave, estimateFallbackTipHeight } from './wolfyWaveEngine.js';
 
 export const DUAL_INVEST_STORAGE_KEY = 'cws_v17_dual_invest';
 export const DUAL_INVEST_UPDATED_EVENT = 'cws-dual-invest-updated';
@@ -37,7 +38,116 @@ export const LOW_REMAINING_GAP_RATIO = 0.15;
 export const MIN_APR_LIMIT_BETTER_PCT = 25;
 export const MIN_NET_INTEREST_USD = 0.5;
 export const LAMBDA_BEAR_DEFAULT = 1.35;
+export const LAMBDA_BULL_TRANSITION = 1.1;
 export const EXERCISE_COOLDOWN_MS = 48 * 3600 * 1000;
+
+/**
+ * Safely reads cached BTC 1W candles & Wolfy Wave tip height for zero-request cycle detection.
+ * Deliberately ignores the 60s intraday TTL on 1W candles so weekly structure persists across tabs.
+ */
+export function readCachedBmsbWwiInputs(storage = typeof localStorage !== 'undefined' ? localStorage : null) {
+  let btcWeeklyCandles = null;
+  let wwiTipHeight = null;
+  try {
+    if (storage) {
+      const rawK = storage.getItem('cws_v17_klines_cache_v2');
+      if (rawK) {
+        const parsedK = JSON.parse(rawK);
+        const wCandles = parsedK?.['1W']?.coins?.BTC?.candles;
+        if (Array.isArray(wCandles) && wCandles.length >= 21) {
+          btcWeeklyCandles = wCandles;
+        }
+      }
+    }
+  } catch {
+    // ignore SecurityError / malformed JSON
+  }
+  try {
+    if (storage) {
+      const rawW = storage.getItem('cws_v17_wolfy_wave_cache');
+      if (rawW) {
+        const parsedW = JSON.parse(rawW);
+        const tip = Number(parsedW?.tipHeight);
+        if (Number.isFinite(tip) && tip > 0) {
+          wwiTipHeight = Math.round(tip);
+        }
+      }
+    }
+  } catch {
+    // ignore SecurityError / malformed JSON
+  }
+  return { btcWeeklyCandles, wwiTipHeight };
+}
+
+/**
+ * Evaluates Bear-to-Bull cycle regime by combining BTC weekly Bull Market Support Band (20W SMA + 21W EMA)
+ * with Wolfy Wave Index (WWI) block phase. Only relaxes BSM left-tail lambda from 1.35 to 1.10 when
+ * BTC is confirmed ABOVE the weekly band AND WWI is in the bull block phase.
+ */
+export function evaluateBmsbWwiCycleRegime({
+  btcWeeklyCandles = null,
+  btcSpot = null,
+  wwiTipHeight = null,
+  nowMs = Date.now(),
+} = {}) {
+  const bmsb = calcBullMarketSupportBand(btcWeeklyCandles, btcSpot);
+  const tipHeight =
+    Number.isFinite(Number(wwiTipHeight)) && Number(wwiTipHeight) > 0
+      ? Math.round(Number(wwiTipHeight))
+      : estimateFallbackTipHeight(nowMs);
+  const wwi = computeWolfyWave(tipHeight);
+
+  const bmsbReady = Boolean(
+    bmsb.position !== 'unknown' &&
+      Number.isFinite(Number(bmsb.bandUpper)) &&
+      Number(bmsb.bandUpper) > 0 &&
+      Number.isFinite(Number(bmsb.bandLower)) &&
+      Number(bmsb.bandLower) > 0
+  );
+  const isBullTransitionConfirmed = Boolean(bmsbReady && bmsb.position === 'above' && wwi.phase === 'bull');
+  const lambdaBear = isBullTransitionConfirmed ? LAMBDA_BULL_TRANSITION : LAMBDA_BEAR_DEFAULT;
+
+  let regimeId = 'bear_defense';
+  let label = '熊市防禦（維持 λ=1.35）';
+  let shortLabel = 'BMSB 下方 · λ1.35';
+  let tone = 'neutral';
+
+  if (isBullTransitionConfirmed) {
+    regimeId = 'bull_transition';
+    label = '牛市切換確認（BMSB 上方 × WWI 牛市段 · λ=1.10）';
+    shortLabel = '🐂 牛市切換 · λ1.10';
+    tone = 'pos';
+  } else if (bmsbReady && bmsb.position === 'above') {
+    regimeId = 'bmsb_reclaim_watch';
+    label = '站上支撐帶觀察（WWI 尚未入牛 · 維持 λ=1.35）';
+    shortLabel = 'BMSB 上方觀察 · λ1.35';
+    tone = 'info';
+  } else if (bmsbReady && bmsb.position === 'inside') {
+    regimeId = 'bmsb_test';
+    label = '測試週線牛熊支撐帶（維持 λ=1.35）';
+    shortLabel = 'BMSB 測試帶 · λ1.35';
+    tone = 'warn';
+  }
+
+  return {
+    regimeId,
+    label,
+    shortLabel,
+    tone,
+    bmsbReady,
+    isBullTransitionConfirmed,
+    bmsbPosition: bmsb.position,
+    bmsbUpper: Number.isFinite(Number(bmsb.bandUpper)) ? round2(bmsb.bandUpper) : null,
+    bmsbLower: Number.isFinite(Number(bmsb.bandLower)) ? round2(bmsb.bandLower) : null,
+    sma20W: Number.isFinite(Number(bmsb.latestSma20W)) ? round2(bmsb.latestSma20W) : null,
+    ema21W: Number.isFinite(Number(bmsb.latestEma21W)) ? round2(bmsb.latestEma21W) : null,
+    wwiPhase: wwi.phase,
+    wwiValue: Number(wwi.wwi),
+    wwiZoneLabel: wwi.zone?.label || '',
+    tipHeight,
+    lambdaBear,
+  };
+}
 
 export const MACRO_LOCK_BUFFER_MS = 2 * 3600 * 1000;
 export const PRE_ROLLOVER_NOTIFY_MS = 10 * 60 * 1000; // 15:50 CST (10m before 16:00 CST)
@@ -1297,7 +1407,12 @@ export function computeDailyDualDecision({
   allRecords = [],
   allowTier1DeepOverride = false,
   allowLowGapDeepOverride = false,
+  cycleRegime = null,
 } = {}) {
+  const effectiveLambdaBear =
+    cycleRegime?.isBullTransitionConfirmed && Number.isFinite(Number(cycleRegime.lambdaBear))
+      ? Number(cycleRegime.lambdaBear)
+      : LAMBDA_BEAR_DEFAULT;
   const safeNow = resolveSafeNowMs(nowMs);
   const slot = getDailySettlementSlot(safeNow);
 
@@ -1821,6 +1936,7 @@ export function computeDailyDualDecision({
         strikePrice,
         sigmaEffPct: sig.sigmaEffPct,
         tauDays: slot.tauDays,
+        lambdaBear: effectiveLambdaBear,
       });
       const estInterest1d = round2(usd * (legAprPct / 100) * (TENOR_DAYS / DAYS_PER_YEAR));
       const flex1d = round2(usd * (BINANCE_FLEX_APR / 100) * (TENOR_DAYS / DAYS_PER_YEAR));
@@ -2094,6 +2210,8 @@ export function computeDailyDualDecision({
     canSwitchEthToDeepWater: ethStrikes.canSwitchEthDeep,
     ethSupportStrike: ethStrikes.ethSupportStrike,
     marketTrend16h,
+    lambdaBear: effectiveLambdaBear,
+    cycleRegime: cycleRegime || null,
     reasonText,
     coins: {
       BTC: btcDecision,
