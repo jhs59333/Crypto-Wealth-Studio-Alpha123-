@@ -105,10 +105,18 @@ export default function DualCoinStrategyCard({
           </span>
           <span
             className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
-              hasActiveOrder ? 'cws-badge-pos' : 'cws-badge-warn'
+              hasActiveOrder ? (rec.isYieldDefense ? 'cws-badge-info' : 'cws-badge-pos') : 'cws-badge-warn'
             }`}
           >
-            {hasActiveOrder ? '可開雙幣低買' : rec.gapQty <= 0 ? '目標已補齊 · 轉防守/生息' : '低缺口／風控觀望'}
+            {hasActiveOrder
+              ? rec.isYieldDefense
+                ? rec.isDustFull
+                  ? '極端深水純收息（目標已滿）'
+                  : '極端深水純收息'
+                : '可開雙幣低買'
+              : rec.isDustFull || rec.gapQty <= 0
+              ? '目標已補齊 · 轉防守/生息'
+              : '低缺口／風控觀望'}
           </span>
           <span className="text-xs font-num font-bold" style={{ color: 'var(--text-primary)' }}>
             現價 {formatPriceUsd(sym, rec.spot)}
@@ -359,7 +367,7 @@ export default function DualCoinStrategyCard({
         <div className="rounded-xl p-3 cws-badge-warn space-y-1.5 text-xs">
           <div className="font-bold">{rec.skipReason}</div>
           <div className="text-[11px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-            {rec.gapQty <= 0
+            {rec.isDustFull || rec.gapQty <= 0
               ? `✅ ${sym} 已達成目標顆數，依紀律不重複開自動低買。上方「近防／深防／極端」點位為即時波動算出之安全接針參考（可直接點「帶入試算」或「複製」手動加碼／掛現貨單），主倉則靜待反彈至高賣安全線以上再開高賣賺息。`
               : rec.lowGapGuard
               ? `💡 剩餘缺口低於 15%，建議優先保留給現貨深水限價單接極端插針；若幣安實盤 APR 高於門檻 ${rec.minFairAprPct.toFixed(0)}% 且希望以雙幣接最後缺口，可點擊上方「帶入試算」於下方手動申購。`
@@ -370,7 +378,9 @@ export default function DualCoinStrategyCard({
         <div className="space-y-2">
           <div className="flex flex-wrap items-center justify-between text-xs">
             <span className="font-semibold" style={{ color: 'var(--text-secondary)' }}>
-              本輪建議拆單配置（共 {fmtMoney(rec.principalUsd)} · 預估 1D 息 +{fmtMoney(rec.estInterest1d, { decimals: 2 })}）：
+              {rec.isYieldDefense
+                ? `極端深水純收息模式（單輪上限 ${fmtMoney(rec.yieldDefenseEffectiveCapUsd)}）· 本輪配置 ${fmtMoney(rec.principalUsd)} · 預估 1D 息 +${fmtMoney(rec.estInterest1d, { decimals: 2 })}：`
+                : `本輪建議拆單配置（共 ${fmtMoney(rec.principalUsd)} · 預估 1D 息 +${fmtMoney(rec.estInterest1d, { decimals: 2 })}）：`}
             </span>
             {isEthSwitchable && (
               <button

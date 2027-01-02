@@ -86,6 +86,7 @@ import {
 import DualTrendRadar from './DualTrendRadar';
 import DualRecordsLedger from './DualRecordsLedger';
 import DualCoinStrategyCard from './DualCoinStrategyCard';
+import DualYieldDefenseBar from './DualYieldDefenseBar';
 import { ConfirmDialog } from './ui/Primitives';
 
 export {
@@ -646,6 +647,8 @@ export default function DualInvestmentPanel({
         ethUseDeepWater: Boolean(dualState.autoDecision?.ethUseDeepWater),
         allowTier1DeepOverride: Boolean(dualState.autoDecision?.allowTier1DeepOverride),
         allowLowGapDeepOverride: Boolean(dualState.autoDecision?.allowLowGapDeepOverride),
+        yieldDefenseEnabled: dualState.autoDecision?.yieldDefenseEnabled !== false,
+        yieldDefenseCapBySym: dualState.autoDecision?.yieldDefenseCapBySym,
         customAprs,
         marketSignals,
         derivatives,
@@ -661,6 +664,8 @@ export default function DualInvestmentPanel({
       dualState.autoDecision?.ethUseDeepWater,
       dualState.autoDecision?.allowTier1DeepOverride,
       dualState.autoDecision?.allowLowGapDeepOverride,
+      dualState.autoDecision?.yieldDefenseEnabled,
+      dualState.autoDecision?.yieldDefenseCapBySym,
       customAprs,
       marketSignals,
       derivatives,
@@ -751,7 +756,10 @@ export default function DualInvestmentPanel({
     const overrideChanged =
       stored &&
       (Boolean(stored.allowLowGapDeepOverride) !== liveAutoDecision.allowLowGapDeepOverride ||
-        Boolean(stored.allowTier1DeepOverride) !== liveAutoDecision.allowTier1DeepOverride);
+        Boolean(stored.allowTier1DeepOverride) !== liveAutoDecision.allowTier1DeepOverride ||
+        Boolean(stored.yieldDefenseEnabled) !== liveAutoDecision.yieldDefenseEnabled ||
+        Number(stored?.yieldDefenseCapBySym?.BTC ?? 100) !== Number(liveAutoDecision?.yieldDefenseCapBySym?.BTC ?? 100) ||
+        Number(stored?.yieldDefenseCapBySym?.ETH ?? 100) !== Number(liveAutoDecision?.yieldDefenseCapBySym?.ETH ?? 100));
     const nextWarnChanged =
       stored &&
       (stored?.nextRoundMacroWarning?.id || '') !== (liveAutoDecision?.nextRoundMacroWarning?.id || '');
@@ -808,6 +816,8 @@ export default function DualInvestmentPanel({
       ethUseDeepWater: Boolean(auto.ethUseDeepWater),
       allowTier1DeepOverride: Boolean(auto.allowTier1DeepOverride),
       allowLowGapDeepOverride: Boolean(auto.allowLowGapDeepOverride),
+      yieldDefenseEnabled: auto.yieldDefenseEnabled !== false,
+      yieldDefenseCapBySym: auto.yieldDefenseCapBySym,
       customAprs,
       marketSignals,
       derivatives,
@@ -1007,6 +1017,8 @@ export default function DualInvestmentPanel({
       ethUseDeepWater: Boolean(dualState.autoDecision?.ethUseDeepWater),
       allowTier1DeepOverride: Boolean(dualState.autoDecision?.allowTier1DeepOverride),
       allowLowGapDeepOverride: Boolean(dualState.autoDecision?.allowLowGapDeepOverride),
+      yieldDefenseEnabled: dualState.autoDecision?.yieldDefenseEnabled !== false,
+      yieldDefenseCapBySym: dualState.autoDecision?.yieldDefenseCapBySym,
       customAprs,
       marketSignals: latestSignals,
       derivatives: latestDerivatives,
@@ -1038,6 +1050,8 @@ export default function DualInvestmentPanel({
       ethUseDeepWater: nextOverride,
       allowTier1DeepOverride: Boolean(dualState.autoDecision?.allowTier1DeepOverride),
       allowLowGapDeepOverride: Boolean(dualState.autoDecision?.allowLowGapDeepOverride),
+      yieldDefenseEnabled: dualState.autoDecision?.yieldDefenseEnabled !== false,
+      yieldDefenseCapBySym: dualState.autoDecision?.yieldDefenseCapBySym,
       customAprs,
       marketSignals,
       derivatives,
@@ -1074,6 +1088,8 @@ export default function DualInvestmentPanel({
       ethUseDeepWater: Boolean(dualState.autoDecision?.ethUseDeepWater),
       allowTier1DeepOverride: nextOverride,
       allowLowGapDeepOverride: Boolean(dualState.autoDecision?.allowLowGapDeepOverride),
+      yieldDefenseEnabled: dualState.autoDecision?.yieldDefenseEnabled !== false,
+      yieldDefenseCapBySym: dualState.autoDecision?.yieldDefenseCapBySym,
       customAprs,
       marketSignals,
       derivatives,
@@ -1110,6 +1126,8 @@ export default function DualInvestmentPanel({
       ethUseDeepWater: Boolean(dualState.autoDecision?.ethUseDeepWater),
       allowTier1DeepOverride: Boolean(dualState.autoDecision?.allowTier1DeepOverride),
       allowLowGapDeepOverride: nextOverride,
+      yieldDefenseEnabled: dualState.autoDecision?.yieldDefenseEnabled !== false,
+      yieldDefenseCapBySym: dualState.autoDecision?.yieldDefenseCapBySym,
       customAprs,
       marketSignals,
       derivatives,
@@ -1132,6 +1150,46 @@ export default function DualInvestmentPanel({
         ? '已解鎖「缺口 < 15% 深水防線單檔」（嚴禁近價、仍受接飛刀與總經鎖保護）'
         : '已恢復「剩餘缺口 < 15% 停開雙幣」保守鎖定'
     );
+  };
+
+  const handleToggleYieldDefense = () => {
+    const next = !(dualState.autoDecision?.yieldDefenseEnabled !== false);
+    const evalMs = hasNowOverride ? effectiveNowMs : Date.now();
+    const curSlot = getDailySettlementSlot(evalMs);
+    const fresh = computeDailyDualDecision({
+      prices,
+      portfolio,
+      radarEvents,
+      nowMs: evalMs,
+      ethUseDeepWater: Boolean(dualState.autoDecision?.ethUseDeepWater),
+      allowTier1DeepOverride: Boolean(dualState.autoDecision?.allowTier1DeepOverride),
+      allowLowGapDeepOverride: Boolean(dualState.autoDecision?.allowLowGapDeepOverride),
+      yieldDefenseEnabled: next,
+      yieldDefenseCapBySym: dualState.autoDecision?.yieldDefenseCapBySym,
+      customAprs,
+      marketSignals,
+      derivatives,
+      openRecords,
+      allRecords,
+      cycleRegime,
+    });
+    setDualState((prev) => ({
+      ...prev,
+      autoDecision: { ...(prev.autoDecision || {}), yieldDefenseEnabled: next, lastEvaluatedSettlementDate: curSlot.cycleDateKey, lastEvaluatedAt: fresh.evaluatedAt, recommendation: fresh },
+    }));
+    showToast(next ? '已啟用滿倉／低缺口「極端深水純收息模式」' : '已關閉「極端深水純收息模式」');
+  };
+
+  const handleUpdateYieldDefenseCap = (sym, rawValue) => {
+    const n = rawValue === '' ? 0 : Math.max(0, Math.min(1_000_000, Number(rawValue)));
+    if (!Number.isFinite(n)) return;
+    setDualState((prev) => {
+      const prevCaps = prev.autoDecision?.yieldDefenseCapBySym || { BTC: 100, ETH: 100 };
+      return {
+        ...prev,
+        autoDecision: { ...(prev.autoDecision || {}), yieldDefenseCapBySym: { ...prevCaps, [sym]: n } },
+      };
+    });
   };
 
   const handleCopyBuyLowTicket = ({ sym, strikePrice, principalUsd, aprPct, trancheLabel }) => {
@@ -1164,13 +1222,15 @@ export default function DualInvestmentPanel({
   const handleQuickOpenBuyLowLeg = ({ sym, strikePrice, principalUsd, aprPct, trancheLabel, role = 'far' }) => {
     const rec = activeDecision.coins?.[sym];
     if (!rec) return;
-    if (rec.gapQty <= 0) {
-      showToast(`${sym} 目標底倉已補齊，依紀律不重複開低買單`);
-      return;
-    }
-    if (rec.lowGapGuard && !activeDecision.allowLowGapDeepOverride) {
-      showToast(`⛔ ${sym} 剩餘缺口低於 15%，請先開啟「低缺口深水低買解鎖」或於下方手動申購`);
-      return;
+    if (!rec.isYieldDefense) {
+      if (rec.gapQty <= 0) {
+        showToast(`${sym} 目標底倉已補齊，依紀律不重複開低買單`);
+        return;
+      }
+      if (rec.lowGapGuard && !activeDecision.allowLowGapDeepOverride) {
+        showToast(`⛔ ${sym} 剩餘缺口低於 15%，請先開啟「低缺口深水低買解鎖」或於下方手動申購`);
+        return;
+      }
     }
     if (rec.knifeStatus?.triggered) {
       showToast(`⛔ ${sym} 接飛刀熔斷觸發中，禁止開立雙幣低買`);
@@ -1204,7 +1264,7 @@ export default function DualInvestmentPanel({
     }
 
     const deepTick = resolveActiveDeepTick(sym, rec.spot, portfolio);
-    const isDeepEligible = ticket.strikePrice <= deepTick;
+    const isDeepEligible = !rec.isYieldDefense && ticket.strikePrice <= deepTick;
     const cashCap = Math.max(
       0,
       Number(isDeepEligible ? activeDecision.deployableCashWithDeepWater : activeDecision.deployableCashCap) || 0
@@ -2298,7 +2358,15 @@ export default function DualInvestmentPanel({
           </div>
         )}
 
-        {(activeDecision.hasLowGapUnlockCandidate || activeDecision.allowLowGapDeepOverride) && (
+        <DualYieldDefenseBar
+          enabled={activeDecision.yieldDefenseEnabled}
+          capBySym={dualState.autoDecision?.yieldDefenseCapBySym}
+          privacyMode={privacyMode}
+          onUpdateCap={handleUpdateYieldDefenseCap}
+          onToggle={handleToggleYieldDefense}
+        />
+
+        {((!activeDecision.yieldDefenseEnabled && activeDecision.hasLowGapUnlockCandidate) || activeDecision.allowLowGapDeepOverride) && (
           <div className="rounded-xl p-3 cws-badge-info flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="space-y-0.5">
               <div className="font-bold flex items-center gap-1.5">

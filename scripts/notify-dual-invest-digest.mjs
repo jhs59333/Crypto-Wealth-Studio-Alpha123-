@@ -4,6 +4,7 @@ import { COINS_CONFIG, PORTFOLIO_BASELINE, RADAR_EVENTS } from '../src/data/mark
 import { evaluateMacroCalendarStaleness } from '../src/utils/autopilotEngine.js';
 import {
   CST_OFFSET_MS,
+  DEFAULT_YIELD_DEFENSE_CAP_BY_SYM,
   classifyMacroEventTier,
   computeDailyDualDecision,
   ensureBuyLowStrike,
@@ -299,7 +300,11 @@ export function buildDualInvestDigestMessage({
     const chgStr = `${chg >= 0 ? '+' : ''}${chg.toFixed(2)}%`;
     const allocStr =
       !coin.isSkipped && Number(coin.principalUsd) >= 10
-        ? privacyMode
+        ? coin.isYieldDefense
+          ? privacyMode
+            ? `極端深水收息 ••••• @ ${fmtStrike(sym, coin.strikePrice)}`
+            : `極端深水收息 $${Number(coin.principalUsd).toFixed(2)} U @ ${fmtStrike(sym, coin.strikePrice)}`
+          : privacyMode
           ? '建議投入 •••••'
           : `建議投入 $${Number(coin.principalUsd).toFixed(2)} U`
         : `觀望 (${coin.skipReason || '未達下單條件'})`;
@@ -372,6 +377,8 @@ export async function runDualDigest({
   portfolio: overridePortfolio = null,
   openRecords: overrideOpenRecords = null,
   allRecords: overrideAllRecords = null,
+  yieldDefenseEnabled: overrideYieldDefenseEnabled,
+  yieldDefenseCapBySym: overrideYieldDefenseCapBySym,
   radarEvents = RADAR_EVENTS,
   prices: overridePrices = null,
   marketSignals: overrideSignals = null,
@@ -424,6 +431,15 @@ export async function runDualDigest({
     ? overrideAllRecords
     : gistData.allRecords || [];
 
+  const resolvedYieldDefenseEnabled =
+    overrideYieldDefenseEnabled !== undefined
+      ? Boolean(overrideYieldDefenseEnabled)
+      : gistData.dualAutoDecision?.yieldDefenseEnabled !== false;
+  const resolvedYieldDefenseCapBySym =
+    overrideYieldDefenseCapBySym ||
+    gistData.dualAutoDecision?.yieldDefenseCapBySym ||
+    DEFAULT_YIELD_DEFENSE_CAP_BY_SYM;
+
   const slot = getDailySettlementSlot(safeNow);
   const decision = computeDailyDualDecision({
     prices: marketData.prices,
@@ -433,6 +449,8 @@ export async function runDualDigest({
     marketSignals: marketData.marketSignals,
     openRecords: resolvedOpenRecords,
     allRecords: resolvedAllRecords,
+    yieldDefenseEnabled: resolvedYieldDefenseEnabled,
+    yieldDefenseCapBySym: resolvedYieldDefenseCapBySym,
   });
   const staleness = evaluateMacroCalendarStaleness(radarEvents, safeNow, 14);
 

@@ -676,7 +676,7 @@ test('9. Vite SSR Verification: Consolidated Panel, OverviewTab, App & zero-leak
         })
       );
       assert.ok(filledDualHtml.includes('今日自動買低／高賣推薦點位'));
-      assert.ok(filledDualHtml.includes('目標已補齊'));
+      assert.ok(filledDualHtml.includes('極端深水純收息'));
       assert.ok(filledDualHtml.includes('極端深水線'));
       assert.ok(filledDualHtml.includes('安全線'));
       assert.equal(filledDualHtml.includes('NaN'), false);

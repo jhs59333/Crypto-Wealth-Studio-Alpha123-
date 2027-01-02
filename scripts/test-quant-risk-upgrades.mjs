@@ -104,8 +104,8 @@ test('2. P0-4: Autopilot honors marketSignals knife breaker, hard target caps & 
     radarEvents: QUIET_EVENTS,
     nowMs: Date.parse('2026-12-10T22:45:00+08:00'),
     marketSignals: {
-      BTC: { drop1hPct: -2.5, drawdown4hPct: 4.5, atr4hPct: 2.0 },
-      ETH: { drop1hPct: -1.0, drawdown4hPct: 2.0, atr4hPct: 2.0 },
+      BTC: { sigmaEffPct: 3.5, change1hPct: -2.5, drawdown4hPct: 4.5, atr4hPct: 2.0, position24h: 0.1 },
+      ETH: { sigmaEffPct: 4.2, change1hPct: -1.0, drawdown4hPct: 2.0, atr4hPct: 2.0, position24h: 0.3 },
     },
   });
   assert.equal(

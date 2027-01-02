@@ -7,12 +7,14 @@ import { createServer as createViteServer } from 'vite';
 import { PORTFOLIO_BASELINE, RADAR_EVENTS } from '../src/data/marketSnapshot.js';
 import { computeDualMarketSignals } from '../src/utils/taMetrics.js';
 import {
+  DEFAULT_YIELD_DEFENSE_CAP_BY_SYM,
   DUAL_INVEST_STORAGE_KEY,
   buildBuyLowExecutionTicket,
   computeDailyDualDecision,
   createDefaultDualInvestState,
   normalizeDualInvestState,
 } from '../src/utils/dualInvestEngine.js';
+import { runDualDigest } from './notify-dual-invest-digest.mjs';
 
 function makeCalmSignals() {
   return {
@@ -190,6 +192,146 @@ test('4. Vite SSR renders DualInvestmentPanel cleanly with low-gap deep unlock e
     } finally {
       globalThis.localStorage = prevStorage;
     }
+  } finally {
+    await vite.close();
+  }
+});
+
+test('5. Stage 39: Extreme Deep-Water Yield-Defense mode (default ON, per-coin caps, Tier-2 halving, hard safety locks & TG digest)', async () => {
+  const def = createDefaultDualInvestState();
+  assert.equal(def.autoDecision.yieldDefenseEnabled, true);
+  assert.deepEqual(def.autoDecision.yieldDefenseCapBySym, DEFAULT_YIELD_DEFENSE_CAP_BY_SYM);
+
+  const nowMs = Date.parse('2026-12-11T22:45:00+08:00');
+  const calmPrices = {
+    BTC: { price: 49115, change24h: 0.2, high24h: 50000, low24h: 48200, source: 'ws' },
+    ETH: { price: 1615, change24h: 1.1, high24h: 1630, low24h: 1560, source: 'ws' },
+  };
+  const calmSignals = {
+    BTC: computeDualMarketSignals({}, calmPrices.BTC, 'BTC'),
+    ETH: computeDualMarketSignals({}, calmPrices.ETH, 'ETH'),
+  };
+
+  // Both BTC (dust-full) and ETH (<15% gap) activate Yield-Defense at exact extreme deep line
+  const ydDec = computeDailyDualDecision({
+    prices: calmPrices,
+    portfolio: PORTFOLIO_BASELINE,
+    radarEvents: [],
+    nowMs,
+    marketSignals: calmSignals,
+    yieldDefenseEnabled: true,
+    yieldDefenseCapBySym: { BTC: 100, ETH: 100 },
+  });
+  for (const sym of ['BTC', 'ETH']) {
+    const c = ydDec.coins[sym];
+    assert.equal(c.isYieldDefense, true, `${sym} should enter Yield-Defense`);
+    assert.equal(c.isSkipped, false);
+    assert.equal(c.principalUsd, 100);
+    assert.equal(c.tranches.length, 1);
+    assert.equal(c.tranches[0].label, '極端深水收息單檔');
+    assert.equal(c.tranches[0].strikePrice, c.referenceStrikes.deep.strikePrice);
+    assert.ok(c.tranches[0].strikePrice < calmPrices[sym].price);
+  }
+  assert.equal(ydDec.coins.BTC.isDustFull, true);
+  assert.equal(ydDec.coins.BTC.tranches[0].strikePrice % 250, 0);
+  assert.equal(ydDec.coins.ETH.tranches[0].strikePrice % 5, 0);
+
+  // BTC=0 pauses BTC cleanly with target-filled reason (never low-gap <15% text)
+  const btcZero = computeDailyDualDecision({
+    prices: calmPrices,
+    portfolio: PORTFOLIO_BASELINE,
+    radarEvents: [],
+    nowMs,
+    marketSignals: calmSignals,
+    yieldDefenseEnabled: true,
+    yieldDefenseCapBySym: { BTC: 0, ETH: 100 },
+  });
+  assert.equal(btcZero.coins.BTC.isSkipped, true);
+  assert.equal(btcZero.coins.BTC.isYieldDefense, false);
+  assert.equal(btcZero.coins.BTC.skipReason.includes('剩餘缺口低於 15%'), false);
+  assert.equal(btcZero.coins.ETH.isYieldDefense, true);
+  assert.equal(btcZero.coins.ETH.principalUsd, 100);
+
+  // Tier-2 macro halves caps ($100 -> $50)
+  const tier2Dec = computeDailyDualDecision({
+    prices: calmPrices,
+    portfolio: PORTFOLIO_BASELINE,
+    radarEvents: [
+      { id: 't2-ism', title: '美國 ISM 服務業 PMI', targetIso: '2026-12-12T10:00:00+08:00', level: 'Tier-2' },
+    ],
+    nowMs,
+    marketSignals: calmSignals,
+    yieldDefenseEnabled: true,
+    yieldDefenseCapBySym: { BTC: 100, ETH: 100 },
+  });
+  assert.equal(tier2Dec.regimeId, 'macro_caution');
+  assert.equal(tier2Dec.coins.BTC.principalUsd, 50);
+  assert.equal(tier2Dec.coins.ETH.principalUsd, 50);
+
+  // Tier-1 lock & falling-knife breaker STILL strictly block Yield-Defense
+  const tier1Dec = computeDailyDualDecision({
+    prices: calmPrices,
+    portfolio: PORTFOLIO_BASELINE,
+    radarEvents: [
+      { id: 't1-cpi', title: '美國 CPI 消費者物價指數', targetIso: '2026-12-12T10:00:00+08:00', level: '一級通膨催化劑' },
+    ],
+    nowMs,
+    marketSignals: calmSignals,
+    yieldDefenseEnabled: true,
+    yieldDefenseCapBySym: { BTC: 100, ETH: 100 },
+  });
+  assert.equal(tier1Dec.coins.BTC.isSkipped, true);
+  assert.equal(tier1Dec.coins.ETH.isSkipped, true);
+  assert.equal(tier1Dec.coins.BTC.principalUsd, 0);
+
+  // TG digest reflects 極端深水收息 in calm window & masks money in privacyMode
+  const digestCalm = await runDualDigest({
+    window: '2230',
+    dryRun: true,
+    nowMs,
+    portfolio: PORTFOLIO_BASELINE,
+    radarEvents: [],
+    prices: calmPrices,
+    marketSignals: calmSignals,
+    privacyMode: false,
+  });
+  assert.ok(digestCalm.message.body.includes('極端深水收息 $100.00 U'));
+
+  const digestPriv = await runDualDigest({
+    window: '2230',
+    dryRun: true,
+    nowMs,
+    portfolio: PORTFOLIO_BASELINE,
+    radarEvents: [],
+    prices: calmPrices,
+    marketSignals: calmSignals,
+    privacyMode: true,
+  });
+  assert.ok(digestPriv.message.body.includes('極端深水收息 •••••'));
+  assert.equal(digestPriv.message.body.includes('$100.00'), false);
+
+  // SSR privacy check: cap inputs render as type="password" in privacyMode
+  const vite = await createViteServer({
+    server: { middlewareMode: true },
+    appType: 'custom',
+    logLevel: 'silent',
+  });
+  try {
+    const panelMod = await vite.ssrLoadModule('/src/components/DualInvestmentPanel.jsx');
+    const html = renderToStaticMarkup(
+      React.createElement(panelMod.default, {
+        prices: calmPrices,
+        portfolio: PORTFOLIO_BASELINE,
+        radarEvents: [],
+        privacyMode: true,
+        nowMsOverride: nowMs,
+      })
+    );
+    assert.ok(html.includes('極端深水純收息模式'));
+    assert.ok(html.includes('type="password"'));
+    assert.ok(html.includes('極端深水收息單輪上限'));
+    assert.equal(html.includes('1,399'), false);
+    assert.equal(html.includes('NaN'), false);
   } finally {
     await vite.close();
   }

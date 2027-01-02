@@ -39,7 +39,23 @@ export const MIN_APR_LIMIT_BETTER_PCT = 25;
 export const MIN_NET_INTEREST_USD = 0.5;
 export const LAMBDA_BEAR_DEFAULT = 1.35;
 export const LAMBDA_BULL_TRANSITION = 1.1;
+export const DEFAULT_YIELD_DEFENSE_CAP_BY_SYM = { BTC: 100, ETH: 100 };
 export const EXERCISE_COOLDOWN_MS = 48 * 3600 * 1000;
+
+function parseYieldDefenseCap(rawVal, fallbackUsd = 100) {
+  if (rawVal === '' || rawVal === null || rawVal === undefined) return fallbackUsd;
+  const n = Number(rawVal);
+  if (!Number.isFinite(n) || n < 0) return fallbackUsd;
+  return round2(Math.min(1_000_000, n));
+}
+
+function normalizeYieldDefenseCapBySym(raw) {
+  const obj = raw && typeof raw === 'object' ? raw : {};
+  return {
+    BTC: parseYieldDefenseCap(obj.BTC, DEFAULT_YIELD_DEFENSE_CAP_BY_SYM.BTC),
+    ETH: parseYieldDefenseCap(obj.ETH, DEFAULT_YIELD_DEFENSE_CAP_BY_SYM.ETH),
+  };
+}
 
 /**
  * Safely reads cached BTC 1W candles & Wolfy Wave tip height for zero-request cycle detection.
@@ -1407,8 +1423,11 @@ export function computeDailyDualDecision({
   allRecords = [],
   allowTier1DeepOverride = false,
   allowLowGapDeepOverride = false,
+  yieldDefenseEnabled = false,
+  yieldDefenseCapBySym = null,
   cycleRegime = null,
 } = {}) {
+  const resolvedYieldCaps = normalizeYieldDefenseCapBySym(yieldDefenseCapBySym);
   const effectiveLambdaBear =
     cycleRegime?.isBullTransitionConfirmed && Number.isFinite(Number(cycleRegime.lambdaBear))
       ? Number(cycleRegime.lambdaBear)
@@ -1478,6 +1497,8 @@ export function computeDailyDualDecision({
       : 0;
   const btcLowGapGuard = btcTargetQty > 0 && btcGapQty / btcTargetQty < LOW_REMAINING_GAP_RATIO;
   const ethLowGapGuard = ethTargetQty > 0 && ethGapQty / ethTargetQty < LOW_REMAINING_GAP_RATIO;
+  const btcIsDustFull = btcGapQty <= 0 || (btcTargetQty > 0 && btcGapQty * btcSpot < 1);
+  const ethIsDustFull = ethGapQty <= 0 || (ethTargetQty > 0 && ethGapQty * ethSpot < 1);
 
   const btcDeepTarget = resolveBtcDeepWaterTarget(btcSpot, portfolio);
   const ethDeepTarget = resolveEthDeepWaterTarget(ethSpot, portfolio);
@@ -1716,11 +1737,36 @@ export function computeDailyDualDecision({
   const rawBtcStrikes = computeCoinStrikes('BTC');
   const rawEthStrikes = computeCoinStrikes('ETH');
 
-  const applyLowGapDeepOverride = (sym, baseStrikes, spot, gap, lowGap) => {
+  const resolveDeepRefStrike = (sym, spot, farStrike) => {
+    const tick = getTickSize(sym);
+    const deepTickTarget = sym === 'BTC' ? btcDeepTarget.tick : ethDeepTarget.tick;
+    const fallbackDeep = ensureBuyLowStrike(
+      spot * (sym === 'BTC' ? 0.92 : 0.9),
+      spot,
+      tick,
+      sym
+    );
+    const maxAllowedDeep =
+      farStrike > tick
+        ? ensureBuyLowStrike(farStrike - tick, spot, tick, sym)
+        : farStrike;
+    const dMinSym = sym === 'BTC' ? 0.022 : 0.032;
+    const minDiscDeepLimit = ensureBuyLowStrike(spot * (1 - dMinSym), spot, tick, sym);
+    const deepLineCandidate =
+      spot > deepTickTarget &&
+      deepTickTarget < farStrike &&
+      deepTickTarget <= minDiscDeepLimit
+        ? deepTickTarget
+        : Math.min(maxAllowedDeep, fallbackDeep);
+    return ensureBuyLowStrike(deepLineCandidate, spot, tick, sym);
+  };
+
+  const applyLowGapDeepOverride = (sym, baseStrikes, spot, gap, lowGap, isDustFull) => {
     const unlocked = Boolean(
       allowLowGapDeepOverride &&
         lowGap &&
         gap > 0 &&
+        !isDustFull &&
         !knifeBySym[sym].triggered &&
         (!currentTier1 || allowTier1DeepOverride) &&
         deployRatio > 0
@@ -1743,23 +1789,75 @@ export function computeDailyDualDecision({
     };
   };
 
-  const btcStrikes = applyLowGapDeepOverride('BTC', rawBtcStrikes, btcSpot, btcGapQty, btcLowGapGuard);
-  const ethStrikes = applyLowGapDeepOverride('ETH', rawEthStrikes, ethSpot, ethGapQty, ethLowGapGuard);
+  const applyYieldDefenseMode = (sym, strikes, spot, lowGap, isDustFull) => {
+    const rawCap = resolvedYieldCaps[sym];
+    const effectiveCap = floor2(rawCap * (isCautionMacro ? 0.5 : 1));
+    const eligible = Boolean(
+      yieldDefenseEnabled &&
+        (isDustFull || lowGap) &&
+        !strikes.isLowGapDeepUnlocked &&
+        !knifeBySym[sym].triggered &&
+        (!currentTier1 || allowTier1DeepOverride) &&
+        deployRatio > 0 &&
+        effectiveCap >= MIN_ORDER_USD
+    );
+    if (!eligible) {
+      return {
+        ...strikes,
+        isYieldDefense: false,
+        yieldDefenseEffectiveCapUsd: effectiveCap,
+        yieldDefenseRawCapUsd: rawCap,
+      };
+    }
+    const deepRefStrike = resolveDeepRefStrike(sym, spot, strikes.farStrike);
+    return {
+      ...strikes,
+      farStrike: deepRefStrike,
+      alertStrike: deepRefStrike,
+      isSingleStrike: true,
+      isDeepWater: true,
+      isYieldDefense: true,
+      yieldDefenseBaseFarStrike: strikes.farStrike,
+      yieldDefenseEffectiveCapUsd: effectiveCap,
+      yieldDefenseRawCapUsd: rawCap,
+    };
+  };
+
+  const btcStrikes = applyYieldDefenseMode(
+    'BTC',
+    applyLowGapDeepOverride('BTC', rawBtcStrikes, btcSpot, btcGapQty, btcLowGapGuard, btcIsDustFull),
+    btcSpot,
+    btcLowGapGuard,
+    btcIsDustFull
+  );
+  const ethStrikes = applyYieldDefenseMode(
+    'ETH',
+    applyLowGapDeepOverride('ETH', rawEthStrikes, ethSpot, ethGapQty, ethLowGapGuard, ethIsDustFull),
+    ethSpot,
+    ethLowGapGuard,
+    ethIsDustFull
+  );
 
   const isBlockedForCoin = (sym) => {
     const gap = sym === 'BTC' ? btcGapQty : ethGapQty;
     const lowGap = sym === 'BTC' ? btcLowGapGuard : ethLowGapGuard;
-    const lowGapUnlocked = sym === 'BTC' ? btcStrikes.isLowGapDeepUnlocked : ethStrikes.isLowGapDeepUnlocked;
-    if (gap <= 0) return true;
-    if (lowGap && !lowGapUnlocked) return true;
+    const isDustFull = sym === 'BTC' ? btcIsDustFull : ethIsDustFull;
+    const strikes = sym === 'BTC' ? btcStrikes : ethStrikes;
     if (currentTier1 && !allowTier1DeepOverride) return true;
     if (knifeBySym[sym].triggered) return true;
     if (deployRatio <= 0) return true;
+    if (strikes.isYieldDefense) return false;
+    if (gap <= 0 || isDustFull) return true;
+    if (lowGap && !strikes.isLowGapDeepUnlocked) return true;
     return false;
   };
 
   const rawCoinBudget = (sym, gapQty, primaryStrike) => {
     if (isBlockedForCoin(sym) || primaryStrike <= 0) return 0;
+    const strikes = sym === 'BTC' ? btcStrikes : ethStrikes;
+    if (strikes.isYieldDefense) {
+      return Math.max(0, strikes.yieldDefenseEffectiveCapUsd);
+    }
     return floor2(gapQty * primaryStrike * deployRatio);
   };
 
@@ -1775,10 +1873,13 @@ export function computeDailyDualDecision({
   );
 
   // Layered 50% deep-water reserve protection:
-  // Non-deep legs (near 40% or coins above their active deep tick) are strictly capped at freeCashStandard.
-  // Only coins with rawBudget > 0 and strike <= activeDeepTick may unlock the 50% deep-water reserve.
+  // Non-deep legs (and Yield-Defense orders) are strictly capped at freeCashStandard.
+  // Only gap-filling coins with rawBudget > 0 and strike <= activeDeepTick may unlock the 50% deep-water reserve.
   const splitCoinParts = (sym, rawBudget, strikes) => {
     if (rawBudget <= 0) return { nonDeep: 0, deep: 0 };
+    if (strikes.isYieldDefense) {
+      return { nonDeep: rawBudget, deep: 0 };
+    }
     const deepTick = sym === 'BTC' ? btcDeepTarget.tick : ethDeepTarget.tick;
     if (strikes.isSingleStrike || rawBudget < MIN_SPLIT_COIN_USD) {
       return strikes.farStrike <= deepTick
@@ -1813,13 +1914,13 @@ export function computeDailyDualDecision({
 
   const btcFinalBudget = round2(btcNonDeepAlloc + btcDeepAlloc);
   const ethFinalBudget = round2(ethNonDeepAlloc + ethDeepAlloc);
-  const btcUnlockDeep = btcRawBudget > 0 && btcStrikes.farStrike <= btcDeepTarget.tick;
-  const ethUnlockDeep = ethRawBudget > 0 && ethStrikes.farStrike <= ethDeepTarget.tick;
+  const btcUnlockDeep = btcRawBudget > 0 && !btcStrikes.isYieldDefense && btcStrikes.farStrike <= btcDeepTarget.tick;
+  const ethUnlockDeep = ethRawBudget > 0 && !ethStrikes.isYieldDefense && ethStrikes.farStrike <= ethDeepTarget.tick;
   const totalCashCap = btcUnlockDeep || ethUnlockDeep ? freeCashBeforeDeepWater : freeCashStandard;
   const rawTotal = btcRawBudget + ethRawBudget;
   const isCashCapped = rawTotal > 0 && btcFinalBudget + ethFinalBudget < rawTotal - 0.01;
 
-  const buildTranchesAndCoin = (sym, nonDeepAlloc, deepAlloc, strikes, gapQty, lowGapGuard, spot, change24h) => {
+  const buildTranchesAndCoin = (sym, nonDeepAlloc, deepAlloc, strikes, gapQty, lowGapGuard, isDustFull, spot, change24h) => {
     const budgetUsd = round2(nonDeepAlloc + deepAlloc);
     const sig = resolvedSignals[sym];
     const knife = knifeBySym[sym];
@@ -1968,7 +2069,9 @@ export function computeDailyDualDecision({
     const farIsDeep = strikes.farStrike <= deepTick;
     const tranches = [];
     if (effectiveBudget >= MIN_ORDER_USD) {
-      if (strikes.isSingleStrike || effectiveBudget < MIN_SPLIT_COIN_USD) {
+      if (strikes.isYieldDefense) {
+        tranches.push(makeTranche('deep', '極端深水收息單檔', effectiveBudget, strikes.farStrike));
+      } else if (strikes.isSingleStrike || effectiveBudget < MIN_SPLIT_COIN_USD) {
         const singleLabel = strikes.isLowGapDeepUnlocked
           ? '低缺口深水單檔'
           : strikes.isDeepWater
@@ -2001,39 +2104,29 @@ export function computeDailyDualDecision({
 
     const totalCoinPrincipal = round2(tranches.reduce((s, t) => s + t.principalUsd, 0));
     const primaryTranche = tranches[0] || makeTranche('reference', '觀望參考檔', 0, strikes.farStrike);
-    const deepTickTarget = sym === 'BTC' ? btcDeepTarget.tick : ethDeepTarget.tick;
-    const fallbackDeep = ensureBuyLowStrike(
-      spot * (sym === 'BTC' ? 0.92 : 0.9),
-      spot,
-      tick,
-      sym
-    );
-    const maxAllowedDeep =
-      strikes.farStrike > tick
-        ? ensureBuyLowStrike(strikes.farStrike - tick, spot, tick, sym)
-        : strikes.farStrike;
-    const dMinSym = sym === 'BTC' ? 0.022 : 0.032;
-    const minDiscDeepLimit = ensureBuyLowStrike(spot * (1 - dMinSym), spot, tick, sym);
-    const deepLineCandidate =
-      spot > deepTickTarget &&
-      deepTickTarget < strikes.farStrike &&
-      deepTickTarget <= minDiscDeepLimit
-        ? deepTickTarget
-        : Math.min(maxAllowedDeep, fallbackDeep);
-    const deepRefStrike = ensureBuyLowStrike(deepLineCandidate, spot, tick, sym);
+    const refFarBase = strikes.isYieldDefense && strikes.yieldDefenseBaseFarStrike
+      ? strikes.yieldDefenseBaseFarStrike
+      : strikes.farStrike;
+    const deepRefStrike = strikes.isYieldDefense
+      ? strikes.farStrike
+      : resolveDeepRefStrike(sym, spot, refFarBase);
     const referenceStrikes = {
       near: makeTranche('ref_near', '近防收息點位', 0, strikes.nearStrike),
-      far: makeTranche('ref_far', currentTier1 ? '深水防線點位' : '深防接針點位', 0, strikes.farStrike),
+      far: makeTranche('ref_far', currentTier1 ? '深水防線點位' : '深防接針點位', 0, refFarBase),
       deep: makeTranche('ref_deep', '極端深水線', 0, deepRefStrike),
     };
     const totalEstInterest1d = round2(tranches.reduce((s, t) => s + t.estInterest1d, 0));
     const totalFlex1d = round2(tranches.reduce((s, t) => s + t.flex1d, 0));
 
     let skipReason = '';
-    if (gapQty <= 0) skipReason = '目標顆數已補齊（扣除在途進行中單據）／無待補缺口';
-    else if (lowGapGuard) skipReason = '剩餘缺口低於 15%，自動停止雙幣低買並保留給現貨深水單';
-    else if (currentTier1 && !allowTier1DeepOverride) skipReason = `Tier-1 數據封鎖（${currentTier1.title}）➔ 本輪 0% NO-TRADE`;
+    if (currentTier1 && !allowTier1DeepOverride) skipReason = `Tier-1 數據封鎖（${currentTier1.title}）➔ 本輪 0% NO-TRADE`;
     else if (knife.triggered) skipReason = `接飛刀熔斷觸發：${knife.reasons.join('；')}`;
+    else if (yieldDefenseEnabled && (isDustFull || lowGapGuard) && !strikes.isLowGapDeepUnlocked && strikes.yieldDefenseRawCapUsd === 0) {
+      skipReason = '極端深水收息上限已設為 $0（暫停該幣）';
+    } else if (yieldDefenseEnabled && (isDustFull || lowGapGuard) && !strikes.isLowGapDeepUnlocked && strikes.yieldDefenseEffectiveCapUsd < MIN_ORDER_USD) {
+      skipReason = '警戒模式減半後低於幣安最低申購額 $10，本輪暫停該幣';
+    } else if (isDustFull) skipReason = '目標顆數已補齊（扣除在途進行中單據）／無待補缺口';
+    else if (lowGapGuard) skipReason = '剩餘缺口低於 15%，自動停止雙幣低買並保留給現貨深水單';
     else if (totalCoinPrincipal < MIN_ORDER_USD) skipReason = '現金保留給定投／深水保護／低於幣安最低申購額 $10';
 
     const farLegRef =
@@ -2057,6 +2150,10 @@ export function computeDailyDualDecision({
       strikePrice: primaryTranche.strikePrice,
       discountPct: primaryTranche.discountPct,
       isDeepWater: strikes.isDeepWater,
+      isDustFull,
+      isYieldDefense: Boolean(strikes.isYieldDefense && totalCoinPrincipal >= MIN_ORDER_USD),
+      yieldDefenseCapUsd: strikes.yieldDefenseRawCapUsd,
+      yieldDefenseEffectiveCapUsd: strikes.yieldDefenseEffectiveCapUsd,
       lowGapGuard,
       isLowGapDeepUnlocked: Boolean(strikes.isLowGapDeepUnlocked),
       belowMinimum,
@@ -2092,6 +2189,7 @@ export function computeDailyDualDecision({
     btcStrikes,
     btcGapQty,
     btcLowGapGuard,
+    btcIsDustFull,
     btcSpot,
     btcChange24h
   );
@@ -2102,9 +2200,17 @@ export function computeDailyDualDecision({
     ethStrikes,
     ethGapQty,
     ethLowGapGuard,
+    ethIsDustFull,
     ethSpot,
     ethChange24h
   );
+
+  const yieldDefenseCoins = [btcDecision, ethDecision].filter((c) => c.isYieldDefense).map((c) => c.symbol);
+  if (yieldDefenseCoins.length > 0) {
+    reasonText += ` 滿倉／低缺口幣（${yieldDefenseCoins.join('、')}）已自動轉入「極端深水純收息模式」${
+      isCautionMacro ? '（警戒模式單輪上限減半）' : ''
+    }，僅動用自由閒置現金（嚴守定投與深水預備金隔離）。`;
+  }
 
   const totalAllocatedUsd = round2(btcDecision.principalUsd + ethDecision.principalUsd);
   const remainingFreeAfterUsd = round2(Math.max(0, freeCashBeforeDeepWater - totalAllocatedUsd));
@@ -2152,9 +2258,11 @@ export function computeDailyDualDecision({
     isCashCapped,
     allowTier1DeepOverride: Boolean(allowTier1DeepOverride),
     allowLowGapDeepOverride: Boolean(allowLowGapDeepOverride),
+    yieldDefenseEnabled: Boolean(yieldDefenseEnabled),
+    yieldDefenseCapBySym: resolvedYieldCaps,
     hasLowGapUnlockCandidate: Boolean(
-      (btcGapQty > 0 && btcLowGapGuard && btcGapQty * btcStrikes.farStrike * Math.max(deployRatio, 0.15) >= MIN_ORDER_USD) ||
-        (ethGapQty > 0 && ethLowGapGuard && ethGapQty * ethStrikes.farStrike * Math.max(deployRatio, 0.15) >= MIN_ORDER_USD)
+      (!btcIsDustFull && btcGapQty > 0 && btcLowGapGuard && btcGapQty * btcStrikes.farStrike * Math.max(deployRatio, 0.15) >= MIN_ORDER_USD) ||
+        (!ethIsDustFull && ethGapQty > 0 && ethLowGapGuard && ethGapQty * ethStrikes.farStrike * Math.max(deployRatio, 0.15) >= MIN_ORDER_USD)
     ),
     isCurrentRoundMacroAlert: Boolean(currentTier1),
     currentRoundMacroEvent: currentTier1
@@ -2240,6 +2348,8 @@ export function createDefaultAutoDecisionState() {
     ethUseDeepWater: false,
     allowTier1DeepOverride: false,
     allowLowGapDeepOverride: false,
+    yieldDefenseEnabled: true,
+    yieldDefenseCapBySym: { ...DEFAULT_YIELD_DEFENSE_CAP_BY_SYM },
     lastEvaluatedSettlementDate: '',
     lastEvaluatedAt: '',
     lastNotifiedPreDate: '',
@@ -2437,6 +2547,8 @@ function normalizeAutoDecisionState(raw, isLegacySchema = false) {
     ethUseDeepWater: Boolean(raw.ethUseDeepWater),
     allowTier1DeepOverride: Boolean(raw.allowTier1DeepOverride),
     allowLowGapDeepOverride: Boolean(raw.allowLowGapDeepOverride),
+    yieldDefenseEnabled: raw.yieldDefenseEnabled !== false,
+    yieldDefenseCapBySym: normalizeYieldDefenseCapBySym(raw.yieldDefenseCapBySym),
     lastEvaluatedSettlementDate: isLegacySchema || !isCurrentRec ? '' : lastEvaluatedSettlementDate,
     lastEvaluatedAt: isCurrentRec && typeof raw.lastEvaluatedAt === 'string' ? raw.lastEvaluatedAt : '',
     lastNotifiedPreDate:

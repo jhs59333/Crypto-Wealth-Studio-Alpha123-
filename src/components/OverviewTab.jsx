@@ -671,6 +671,8 @@ export default function OverviewTab({
         openRecords: (dualStateSnapshot?.records || []).filter((r) => r && r.outcome === 'open'),
         allRecords: dualStateSnapshot?.records || [],
         marketSignals: cachedSignals,
+        yieldDefenseEnabled: dualStateSnapshot?.autoDecision?.yieldDefenseEnabled !== false,
+        yieldDefenseCapBySym: dualStateSnapshot?.autoDecision?.yieldDefenseCapBySym,
         cycleRegime,
         nowMs: Date.now(),
       });

@@ -234,6 +234,8 @@ export function buildDailyAutopilotActions({
       ethUseDeepWater: Boolean(dualState?.autoDecision?.ethUseDeepWater),
       allowTier1DeepOverride: Boolean(dualState?.autoDecision?.allowTier1DeepOverride),
       allowLowGapDeepOverride: Boolean(dualState?.autoDecision?.allowLowGapDeepOverride),
+      yieldDefenseEnabled: dualState?.autoDecision?.yieldDefenseEnabled !== false,
+      yieldDefenseCapBySym: dualState?.autoDecision?.yieldDefenseCapBySym,
       openRecords,
       allRecords: records,
       marketSignals,
