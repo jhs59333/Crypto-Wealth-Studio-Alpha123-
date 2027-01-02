@@ -10,6 +10,7 @@ import { evaluateMacroCalendarStaleness } from '../src/utils/autopilotEngine.js'
 import {
   CST_OFFSET_MS,
   DCA_RESERVE_USD,
+  DEFAULT_YIELD_DEFENSE_CAP_BY_SYM,
   classifyMacroEventTier,
   computeDailyDualDecision,
   ensureBuyLowStrike,
@@ -168,6 +169,8 @@ export function buildWealthLoopMessage({
       ? `${zeroAudit.badge}：${zeroAudit.reasons.join('；')}（暫停進攻，優先修復）`
       : zeroAudit?.warnings?.length > 0
       ? `${zeroAudit.badge}（注意：${zeroAudit.warnings.join('；')}）`
+      : privacyMode
+      ? `${zeroAudit?.badge || '✅ GREEN'}（零槓桿｜現金緩衝合規｜無違規鎖倉）`
       : `${zeroAudit?.badge || '✅ GREEN'}（零槓桿｜現金緩衝 ≥ $${DCA_RESERVE_USD} U｜無違規鎖倉）`;
 
   // Deep-water limit order check against live spot
@@ -221,7 +224,11 @@ export function buildWealthLoopMessage({
     strikes[sym] = { spot, nearStrike, deepStrike, tick };
     const statusWord =
       !c.isSkipped && Number(c.principalUsd) >= 10
-        ? privacyMode
+        ? c.isYieldDefense
+          ? privacyMode
+            ? '極端深水防守'
+            : `極端深水 $${Number(c.principalUsd).toFixed(0)} U`
+          : privacyMode
           ? '建議分層開單'
           : `建議 $${Number(c.principalUsd).toFixed(0)} U`
         : c.lowGapGuard
@@ -255,9 +262,12 @@ export function buildWealthLoopMessage({
   } else if (ledgerSource !== 'gist') {
     frictionText = 'GitHub Actions 未綁定私有 Gist 帳本，現金與開倉單暫依快照基準推算';
     refineProposal = '+ [在 Repo Secrets 補入 CWS_GIST_TOKEN / CWS_GIST_ID，讓 16:00 TG 日報直讀最新實盤餘額]';
+  } else if (btcCoin?.isYieldDefense || ethCoin?.isYieldDefense) {
+    frictionText = '滿倉／低缺口期間若完全停擺雙幣，自由乾粉僅領低利活期';
+    refineProposal = '+ [極端深水防守模式已啟用：僅於極端插針區單檔收息，不碰定投與 50% 深水預備金]';
   } else {
-    frictionText = 'BTC 已達 100% 目標且 ETH 缺口 <15%，過多 USDT 閒置於一般活期';
-    refineProposal = '+ [僅當實盤 APR ≥25% 且日息 ≥$0.50 U 時，才手動解鎖 ETH ≤深水防線 15% 單檔]';
+    frictionText = '雙幣低買與現貨深水掛單需持續核對可用現金與實盤 APR 門檻';
+    refineProposal = '+ [極端深水防守模式維持待命，遇 Tier-1 / 接飛刀自動 0% 空手避險]';
   }
 
   const testPrefix = testMode ? '[測試] ' : '';
@@ -307,6 +317,8 @@ export async function runWealthLoopPush({
   radarEvents = RADAR_EVENTS,
   prices: overridePrices = null,
   marketSignals: overrideSignals = null,
+  yieldDefenseEnabled: overrideYieldDefenseEnabled,
+  yieldDefenseCapBySym: overrideYieldDefenseCapBySym,
   fetchImpl = fetch,
   env = process.env,
 } = {}) {
@@ -344,6 +356,15 @@ export async function runWealthLoopPush({
   const allRecords = Array.isArray(gistData.dualRecords) ? gistData.dualRecords : [];
   const openRecords = allRecords.filter((r) => r && r.outcome === 'open');
 
+  const resolvedYieldDefenseEnabled =
+    overrideYieldDefenseEnabled !== undefined
+      ? Boolean(overrideYieldDefenseEnabled)
+      : gistData.dualAutoDecision?.yieldDefenseEnabled !== false;
+  const resolvedYieldDefenseCapBySym =
+    overrideYieldDefenseCapBySym ||
+    gistData.dualAutoDecision?.yieldDefenseCapBySym ||
+    DEFAULT_YIELD_DEFENSE_CAP_BY_SYM;
+
   const slot = getDailySettlementSlot(safeNow);
   const decision = computeDailyDualDecision({
     prices: marketData.prices,
@@ -353,6 +374,8 @@ export async function runWealthLoopPush({
     marketSignals: marketData.marketSignals,
     openRecords,
     allRecords,
+    yieldDefenseEnabled: resolvedYieldDefenseEnabled,
+    yieldDefenseCapBySym: resolvedYieldDefenseCapBySym,
   });
   const staleness = evaluateMacroCalendarStaleness(radarEvents, safeNow, 14);
   const zeroAudit = evaluateZeroAudit({ portfolio, decision, staleness, nowMs: safeNow });

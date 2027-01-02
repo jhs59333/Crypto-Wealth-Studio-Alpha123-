@@ -41,10 +41,15 @@ import {
   readAlphaAccounts,
   summarizeAlphaLedger,
 } from '../utils/alphaStore';
+import {
+  DUAL_INVEST_UPDATED_EVENT,
+  readDualInvestState,
+} from '../utils/dualInvestEngine';
 import { computeGapAdjustedDcaWeights } from '../utils/rebalanceDcaHelper';
 import { lazyWithChunkRetry } from '../utils/chunkRetry';
 const CsvReconcileModal = lazyWithChunkRetry(() => import('./CsvReconcileModal'));
 import NetWorthStackedChart from './NetWorthStackedChart';
+import MonthlyCashflowCard from './MonthlyCashflowCard';
 import WealthTakeProfitLadder from './WealthTakeProfitLadder';
 import WealthLedgerCards from './WealthLedgerCards';
 import { ConfirmDialog, SegmentedTabs } from './ui/Primitives';
@@ -240,6 +245,7 @@ export default function WealthLedgerTab({
 }) {
   const [portfolio, setPortfolio] = useState(readPortfolioState);
   const [alphaAccounts, setAlphaAccounts] = useState(readAlphaAccounts);
+  const [dualRecords, setDualRecords] = useState(() => readDualInvestState().records || []);
 
   // Chart overlay toggle
   const [showAlphaOverlay, setShowAlphaOverlay] = useState(true);
@@ -322,6 +328,9 @@ export default function WealthLedgerTab({
     const syncAlpha = () => {
       setAlphaAccounts(readAlphaAccounts());
     };
+    const syncDual = () => {
+      setDualRecords(readDualInvestState().records || []);
+    };
     const syncCloud = () => {
       const nextP = readPortfolioState();
       setPortfolio(nextP);
@@ -332,14 +341,17 @@ export default function WealthLedgerTab({
       const nextTp = nextP.takeProfitPlans?.[tpSymbolRef.current];
       setTpDraft(Array.isArray(nextTp) ? nextTp : []);
       setAlphaAccounts(readAlphaAccounts());
+      setDualRecords(readDualInvestState().records || []);
     };
 
     window.addEventListener(PORTFOLIO_UPDATED_EVENT, syncPortfolio);
     window.addEventListener(ALPHA_UPDATED_EVENT, syncAlpha);
+    window.addEventListener(DUAL_INVEST_UPDATED_EVENT, syncDual);
     window.addEventListener(CLOUD_APPLIED_EVENT, syncCloud);
     return () => {
       window.removeEventListener(PORTFOLIO_UPDATED_EVENT, syncPortfolio);
       window.removeEventListener(ALPHA_UPDATED_EVENT, syncAlpha);
+      window.removeEventListener(DUAL_INVEST_UPDATED_EVENT, syncDual);
       window.removeEventListener(CLOUD_APPLIED_EVENT, syncCloud);
     };
   }, []);
@@ -1219,6 +1231,17 @@ export default function WealthLedgerTab({
           </div>
         </div>
       </section>
+
+      {/* SECTION 1B: 月度被動現金流總表 */}
+      <MonthlyCashflowCard
+        dualRecords={dualRecords}
+        alphaAccounts={alphaAccounts}
+        tradeHistory={portfolio.tradeHistory}
+        prices={prices}
+        dailyDcaTotalUsd={wealthMetrics.totalDailyDca}
+        currencyPrefs={currencyPrefs}
+        privacyMode={privacyMode}
+      />
 
       {/* SECTION 2: 90 日三層堆疊資產曲線（純手寫 SVG） */}
       <section className="cws-panel rounded-2xl p-4 sm:p-5 space-y-3">

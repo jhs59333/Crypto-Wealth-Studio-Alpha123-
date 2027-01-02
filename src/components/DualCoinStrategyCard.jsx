@@ -515,18 +515,27 @@ export default function DualCoinStrategyCard({
             </div>
 
             {(() => {
-              const wwiSnap = computeWolfyWave(estimateFallbackTipHeight());
-              const wwiVal = Number(wwiSnap?.wwi ?? 0.5);
-              const wwiLabel =
-                wwiVal < 0.25
-                  ? '週期冰點築底，謹防過早賤賣底倉'
-                  : wwiVal > 0.75
-                  ? '進入主升／過熱區，優先分批止盈或搭高賣'
-                  : '中性過渡區，維持成本底線保護';
+              const cycle = activeDecision?.cycleRegime;
+              const hasLiveCycle = Boolean(cycle && Number.isFinite(Number(cycle.wwiValue)));
+              const fallbackSnap = hasLiveCycle ? null : computeWolfyWave(estimateFallbackTipHeight());
+              const wwiVal = hasLiveCycle ? Number(cycle.wwiValue) : Number(fallbackSnap?.wwi ?? 0.5);
+              const isBullTransition = Boolean(cycle?.isBullTransitionConfirmed);
+              const wwiLabel = isBullTransition
+                ? '牛市切換確認（站上 BMSB）— 優先分批保護型高賣'
+                : cycle?.bmsbPosition === 'above'
+                ? '站上 BMSB 支撐帶觀察 — 謹慎試開遠檔高賣'
+                : wwiVal < 0.25
+                ? '週期冰點築底，謹防過早賤賣底倉'
+                : wwiVal > 0.75
+                ? '進入主升／過熱區，優先分批止盈或搭高賣'
+                : '中性過渡區，維持成本底線保護';
               return (
                 <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] px-2.5 py-1.5 rounded-lg" style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-secondary)' }}>
-                  <span>狼波週期紀律錨點（WWI <strong className="font-num">{wwiVal.toFixed(2)}</strong>）</span>
-                  <span className="font-semibold" style={{ color: wwiVal > 0.75 ? 'var(--warning)' : wwiVal < 0.25 ? 'var(--positive)' : 'var(--accent)' }}>
+                  <span>
+                    狼波 × BMSB 紀律錨點（WWI <strong className="font-num">{wwiVal.toFixed(2)}</strong>
+                    {hasLiveCycle && cycle.bmsbPosition !== 'unknown' ? ` · ${cycle.shortLabel || cycle.bmsbPosition}` : ''}）
+                  </span>
+                  <span className="font-semibold" style={{ color: isBullTransition || wwiVal > 0.75 ? 'var(--warning)' : wwiVal < 0.25 ? 'var(--positive)' : 'var(--accent)' }}>
                     {wwiLabel}
                   </span>
                 </div>
@@ -618,19 +627,26 @@ export default function DualCoinStrategyCard({
             {/* Custom Sell-High Qty & Strike Workbench */}
             {(() => {
               const avail = Number(rec.sellHighPlan?.availableSellHighQty || 0);
-              const customSh = sellHighCustomMap[sym] || { strikePrice: '', coinQty: '' };
+              const customSh = sellHighCustomMap[sym] || { strikePrice: null, coinQty: null };
               const defaultStrike =
                 rec.sellHighPlan?.near?.strikePrice ||
                 rec.sellHighGuard?.suggestedNearStrike ||
                 ensureSellHighStrike((rec.spot || 0) * 1.03, rec.spot, rec.tickSize, sym);
+              const defaultQty = Number((avail * 0.5).toFixed(sym === 'BTC' ? 5 : 4));
+              const strikeIsSet = customSh.strikePrice !== null && customSh.strikePrice !== undefined;
+              const qtyIsSet = customSh.coinQty !== null && customSh.coinQty !== undefined;
               const effShStrike =
-                customSh.strikePrice !== '' && Number(customSh.strikePrice) > 0
+                strikeIsSet && customSh.strikePrice !== '' && Number(customSh.strikePrice) > 0
                   ? Number(customSh.strikePrice)
+                  : strikeIsSet && customSh.strikePrice === ''
+                  ? 0
                   : defaultStrike;
               const effShQty =
-                customSh.coinQty !== '' && Number(customSh.coinQty) >= 0
+                qtyIsSet && customSh.coinQty !== '' && Number(customSh.coinQty) >= 0
                   ? Number(customSh.coinQty)
-                  : Number((avail * 0.5).toFixed(sym === 'BTC' ? 5 : 4));
+                  : qtyIsSet && customSh.coinQty === ''
+                  ? 0
+                  : defaultQty;
               const shCustomTicket = buildSellHighExecutionTicket({
                 sym,
                 strikePrice: effShStrike,
@@ -646,7 +662,7 @@ export default function DualCoinStrategyCard({
               const setShCustom = (patch) =>
                 setSellHighCustomMap((p) => ({
                   ...p,
-                  [sym]: { ...(p[sym] || { strikePrice: '', coinQty: '' }), ...patch },
+                  [sym]: { ...(p[sym] || { strikePrice: null, coinQty: null }), ...patch },
                 }));
 
               return (
@@ -686,8 +702,11 @@ export default function DualCoinStrategyCard({
                         type={privacyMode ? 'password' : 'number'}
                         min="0"
                         step={sym === 'BTC' ? '0.0001' : '0.001'}
-                        value={customSh.coinQty !== '' ? customSh.coinQty : String(effShQty)}
+                        value={qtyIsSet ? customSh.coinQty : String(defaultQty)}
                         onChange={(e) => setShCustom({ coinQty: e.target.value })}
+                        onBlur={() => {
+                          if (customSh.coinQty === '') setShCustom({ coinQty: null });
+                        }}
                         className="w-full rounded-lg px-2 py-1 text-xs font-num cws-input"
                       />
                     </div>
@@ -699,8 +718,11 @@ export default function DualCoinStrategyCard({
                         type={privacyMode ? 'password' : 'number'}
                         min="0"
                         step={rec.tickSize}
-                        value={customSh.strikePrice !== '' ? customSh.strikePrice : String(effShStrike || '')}
+                        value={strikeIsSet ? customSh.strikePrice : String(defaultStrike || '')}
                         onChange={(e) => setShCustom({ strikePrice: e.target.value })}
+                        onBlur={() => {
+                          if (customSh.strikePrice === '') setShCustom({ strikePrice: null });
+                        }}
                         className="w-full rounded-lg px-2 py-1 text-xs font-num cws-input"
                       />
                     </div>

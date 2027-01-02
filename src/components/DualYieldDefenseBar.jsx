@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { ShieldCheck } from 'lucide-react';
 
 export default function DualYieldDefenseBar({
@@ -8,6 +8,39 @@ export default function DualYieldDefenseBar({
   onUpdateCap,
   onToggle,
 }) {
+  const btcCap = capBySym?.BTC ?? 100;
+  const ethCap = capBySym?.ETH ?? 100;
+  const [capDraft, setCapDraft] = useState({
+    BTC: String(btcCap),
+    ETH: String(ethCap),
+  });
+
+  useEffect(() => {
+    setCapDraft((prev) => ({
+      BTC: prev.BTC === '' ? '' : Number(prev.BTC) === Number(btcCap) ? prev.BTC : String(btcCap),
+      ETH: prev.ETH === '' ? '' : Number(prev.ETH) === Number(ethCap) ? prev.ETH : String(ethCap),
+    }));
+  }, [btcCap, ethCap]);
+
+  const handleDraftChange = (sym, raw) => {
+    setCapDraft((prev) => ({ ...prev, [sym]: raw }));
+    if (raw === '') return;
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      onUpdateCap?.(sym, raw);
+    }
+  };
+
+  const handleDraftBlur = (sym) => {
+    const raw = capDraft[sym];
+    const parsed = raw === '' ? 0 : Number(raw);
+    const normalized = Number.isFinite(parsed)
+      ? Math.max(0, Math.min(1_000_000, Math.round(parsed)))
+      : 0;
+    setCapDraft((prev) => ({ ...prev, [sym]: String(normalized) }));
+    onUpdateCap?.(sym, String(normalized));
+  };
+
   const helperText = privacyMode
     ? '單檔鎖定極端深水線滾息（0 = 停開該幣；Tier-2 減半；Tier-1 / 接飛刀 0%；嚴守定投與深水預備金隔離）'
     : '單檔鎖定極端深水線滾息（0 = 停開該幣；Tier-2 減半；Tier-1 / 接飛刀 0%；不動用 $600 定投與 50% 深水預備金）';
@@ -40,8 +73,9 @@ export default function DualYieldDefenseBar({
               min="0"
               step="10"
               aria-label={`${s} 極端深水收息單輪上限`}
-              value={capBySym?.[s] ?? 100}
-              onChange={(e) => onUpdateCap?.(s, e.target.value)}
+              value={capDraft[s]}
+              onChange={(e) => handleDraftChange(s, e.target.value)}
+              onBlur={() => handleDraftBlur(s)}
               className="cws-input rounded-lg px-2 py-1 w-20 text-xs"
             />
           </label>

@@ -1403,8 +1403,26 @@ export default function DualInvestmentPanel({
       return;
     }
     const availableQty = Number(rec.sellHighPlan?.availableSellHighQty || 0);
+    if (!Number.isFinite(Number(coinQty)) || Number(coinQty) <= 0) {
+      showToast(`⛔ 請輸入有效的 ${sym} 高賣投入顆數`);
+      return;
+    }
     if (Number(coinQty) > availableQty + 1e-8) {
       showToast(`⛔ ${sym} 高賣投入顆數超出未鎖定可用持倉`);
+      return;
+    }
+    const rawStrike = Number(strikePrice);
+    const minSafeStrike = Number(rec.sellHighGuard?.minSellHighStrike || 0);
+    if (!Number.isFinite(rawStrike) || rawStrike <= Number(rec.spot || 0)) {
+      showToast(`⛔ ${sym} 高賣目標價必須嚴格高於即時現價`);
+      return;
+    }
+    if (minSafeStrike > 0 && rawStrike < minSafeStrike) {
+      showToast(
+        privacyMode
+          ? `⛔ ${sym} 高賣價低於成本保護地板，嚴禁虧本賣飛`
+          : `⛔ ${sym} 高賣價低於成本保護地板 (${formatPriceUsd(sym, minSafeStrike)})，嚴禁虧本賣飛`
+      );
       return;
     }
 
@@ -1556,7 +1574,11 @@ export default function DualInvestmentPanel({
               Math.abs(Number(r.targetPrice) - tr.strikePrice) < 0.01
           );
           if (!alreadyOpenSame) {
-            const rate1d = (rec.suggestedAprPct / 100) * (TENOR_DAYS / DAYS_PER_YEAR);
+            const legAprPct =
+              Number.isFinite(Number(tr.aprPct)) && Number(tr.aprPct) > 0
+                ? Number(tr.aprPct)
+                : rec.suggestedAprPct;
+            const rate1d = (legAprPct / 100) * (TENOR_DAYS / DAYS_PER_YEAR);
             const estInterest1d = tr.principalUsd * rate1d;
             const acqQty = (tr.principalUsd + estInterest1d) / tr.strikePrice;
             const effEntry = acqQty > 0 ? tr.principalUsd / acqQty : 0;
@@ -1577,7 +1599,7 @@ export default function DualInvestmentPanel({
               principalUsd: round2(tr.principalUsd),
               targetPrice: tr.strikePrice,
               ...(Number(rec?.spot) > 0 ? { spotAtEntry: Number(rec.spot) } : {}),
-              aprPct: rec.suggestedAprPct,
+              aprPct: legAprPct,
               earnedInterestUsd: Number(estInterest1d.toFixed(6)),
               acquiredQty: Number(acqQty.toFixed(8)),
               effectiveEntryPrice: Number(effEntry.toFixed(4)),
